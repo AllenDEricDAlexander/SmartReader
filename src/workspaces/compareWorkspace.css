@@ -13,9 +13,10 @@
   justify-content: space-between;
   gap: 20px;
   flex: 0 0 auto;
-  padding: 20px 24px;
+  padding: 18px 24px;
   border-bottom: 1px solid var(--sr-border);
-  background: var(--sr-surface);
+  background: var(--sr-header-bg, var(--sr-surface));
+  backdrop-filter: blur(10px);
 }
 
 .library-compare-header span {
@@ -52,8 +53,8 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   flex: 1;
   min-height: 0;
-  gap: 12px;
-  padding: 12px;
+  gap: 14px;
+  padding: 14px;
 }
 
 .library-compare-pane {
@@ -63,8 +64,9 @@
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--sr-border);
-  border-radius: 9px;
+  border-radius: var(--sr-radius, 12px);
   background: var(--sr-surface);
+  box-shadow: var(--sr-shadow-sm);
 }
 
 .library-compare-selector {
