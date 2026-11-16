@@ -117,7 +117,12 @@ export function createAiStreamTransport(
       }
     };
     const onAbort = () => cancel('AI_HTTP_CANCELLED');
-    const timer = setTimeout(() => cancel('AI_HTTP_TIMEOUT'), request.timeoutMs);
+    let timer: ReturnType<typeof setTimeout>;
+    const waitForNextEvent = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => cancel('AI_HTTP_TIMEOUT'), request.timeoutMs);
+    };
+    waitForNextEvent();
     const finish = () => {
       if (settled || !commandFinished || !streamEnded) return;
       settled = true;
@@ -128,6 +133,7 @@ export function createAiStreamTransport(
     try {
       const channel = createChannel<AiStreamEvent>((event) => {
         if (settled) return;
+        waitForNextEvent();
         try {
           onEvent(event);
           if (event.kind === 'end') {

@@ -577,10 +577,14 @@ export class LibraryService {
     await this.initializeAiConversations();
     return this.mutate((tx) => {
       const history = tx.snapshot.aiConversations!;
-      if (groupId !== null && !history.groups?.some((group) => group.id === groupId)) throw new Error('会话分组不存在。');
+      const group = history.groups?.find((item) => item.id === groupId);
+      if (groupId !== null && !group) throw new Error('会话分组不存在。');
       const selection = history.entries.find((item) => item.id === history.activeId)?.selection ?? this.defaultAiSelection(tx.snapshot.ai);
       const entry = this.newAiConversation(null, selection);
-      if (groupId !== null) entry.groupId = groupId;
+      if (group) {
+        entry.groupId = group.id;
+        if (group.collapsed) group.collapsed = false;
+      }
       tx.snapshot.aiConversations!.entries.push(entry);
       tx.snapshot.aiConversations!.activeId = entry.id;
       return entry.id;

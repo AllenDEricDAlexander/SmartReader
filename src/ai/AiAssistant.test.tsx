@@ -5,6 +5,7 @@ import { LibraryService } from '../library/libraryService';
 import { emptyMetadata, type LibrarySnapshot } from '../library/libraryModels';
 import { AiService, type AiAnswer } from './aiService';
 import { AiAssistant } from './AiAssistant';
+import { normalizeAiTransportError } from './aiTransport';
 
 async function setup(configured = true) {
   let data: LibrarySnapshot | null = null;
@@ -643,6 +644,19 @@ describe('AI research assistant', () => {
     expect(messages.map((message) => message.role)).toEqual(['system', 'user']);
     expect(JSON.stringify(messages)).not.toContain('未成功的问题');
     expect(JSON.stringify(messages)).not.toContain('未完成的回答');
+    ai.dispose();
+  });
+
+  it('restores a timed-out question to the draft and sends only the retry as model history', async () => {
+    const { library, ai, completion } = await setup();
+    completion.mockRejectedValueOnce(normalizeAiTransportError('AI_HTTP_TIMEOUT'));
+    render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} />);
+    ask('等待模型的同一个问题');
+    expect(await screen.findByRole('alert')).toHaveTextContent('AI 请求超时');
+    expect(screen.getByLabelText('科研问题')).toHaveValue('等待模型的同一个问题');
+    fireEvent.click(screen.getByRole('button', { name: '检索并提问' }));
+    await screen.findByText('注意力可以改善记忆。[S1]');
+    expect(completion.mock.calls[1][2].map((message: { role: string }) => message.role)).toEqual(['system', 'user']);
     ai.dispose();
   });
 

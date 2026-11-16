@@ -369,16 +369,21 @@ async fn stream_request(
     request: ValidatedRequest,
     events: Channel<AiStreamEvent>,
 ) -> Result<(), AiHttpError> {
-    let mut response = client
-        .post(request.url)
-        .header(AUTHORIZATION, request.authorization)
-        .header(CONTENT_TYPE, "application/json")
-        .header(ACCEPT, "text/event-stream")
-        .timeout(request.timeout)
-        .body(request.body)
-        .send()
-        .await
-        .map_err(safe_network_error)?;
+    // The stream can run longer than the timeout as long as data keeps arriving.
+    // Bound the initial response wait and each subsequent read independently.
+    let mut response = tokio::time::timeout(
+        request.timeout,
+        client
+            .post(request.url)
+            .header(AUTHORIZATION, request.authorization)
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "text/event-stream")
+            .body(request.body)
+            .send(),
+    )
+    .await
+    .map_err(|_| AiHttpError::Timeout)?
+    .map_err(safe_network_error)?;
     events
         .send(AiStreamEvent::Status {
             status: response.status().as_u16(),
@@ -388,7 +393,11 @@ async fn stream_request(
     // A chunk boundary can split a multi-byte character, so incomplete UTF-8
     // tails are held back instead of being forwarded or lossily replaced.
     let mut pending: Vec<u8> = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(safe_network_error)? {
+    while let Some(chunk) = tokio::time::timeout(request.timeout, response.chunk())
+        .await
+        .map_err(|_| AiHttpError::Timeout)?
+        .map_err(safe_network_error)?
+    {
         total += chunk.len();
         if total > MAX_RESPONSE_BYTES {
             return Err(AiHttpError::ResponseTooLarge);
@@ -718,6 +727,48 @@ mod tests {
             json!(["论文摘录"])
         );
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn streaming_timeout_measures_inactivity_between_chunks() {
+        for stalled in [false, true] {
+            let (url, worker) = server(move |mut stream| {
+                read_request(&mut stream);
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    )
+                    .unwrap();
+                stream.write_all(b"3\r\nabc\r\n").unwrap();
+                thread::sleep(Duration::from_millis(if stalled { 1_200 } else { 600 }));
+                if !stalled {
+                    stream.write_all(b"3\r\ndef\r\n").unwrap();
+                    thread::sleep(Duration::from_millis(600));
+                    stream.write_all(b"3\r\nghi\r\n0\r\n\r\n").unwrap();
+                }
+            });
+            let mut input = request(
+                url,
+                if stalled {
+                    "idle-stream"
+                } else {
+                    "active-stream"
+                },
+            );
+            input.timeout_ms = 1_000;
+            input.body["stream"] = json!(true);
+            let (channel, collected) = stream_channel();
+            let result = tauri::async_runtime::block_on(test_state().stream(input, channel));
+            worker.join().unwrap();
+            if stalled {
+                assert!(matches!(result, Err(AiHttpError::Timeout)));
+            } else {
+                result.unwrap();
+                let events = collected.lock().unwrap().join("");
+                assert!(events.contains("ghi"));
+                assert!(events.ends_with("{\"kind\":\"end\"}"));
+            }
+        }
     }
 
     #[test]

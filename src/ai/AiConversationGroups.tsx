@@ -1,15 +1,27 @@
-import { ChevronDown, ChevronRight, GripVertical } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ChevronDown, ChevronRight, Ellipsis, GripVertical, Plus } from 'lucide-react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { errorMessage } from '../library/libraryService';
 import type { AiService } from './aiService';
 
-export function AiConversationGroups({ ai, disabled, selectedId, onSelect, historyListId }: {
-  ai: AiService; disabled: boolean; selectedId: string | null | undefined; onSelect(id: string | null | undefined): void; historyListId: string;
+export function AiConversationGroups({ ai, disabled, selectedId, onSelect, historyPanel, searching, visibleGroupIds, renderConversations, onCreateConversation }: {
+  ai: AiService;
+  disabled: boolean;
+  selectedId: string | null | undefined;
+  onSelect(id: string | null | undefined): void;
+  historyPanel: RefObject<HTMLElement>;
+  searching: boolean;
+  visibleGroupIds: ReadonlySet<string>;
+  renderConversations(groupId: string): ReactNode;
+  onCreateConversation(groupId: string): void;
 }) {
   const activity = useSyncExternalStore(ai.subscribe, ai.getView);
   const groups = activity.conversationGroups ?? [];
   const conversations = activity.conversations ?? [];
   const selected = groups.find((group) => group.id === selectedId);
+  const visibleGroups = groups.filter((group) => (selectedId === undefined || selectedId === group.id)
+    && (!searching || visibleGroupIds.has(group.id)));
+  const listId = useId();
+  const [menu, setMenu] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string | null; name: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -19,7 +31,6 @@ export function AiConversationGroups({ ai, disabled, selectedId, onSelect, histo
   } | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
   const handles = useRef(new Map<string, HTMLButtonElement>());
-  const orderPanel = useRef<HTMLDetailsElement>(null);
   const groupList = useRef<HTMLUListElement>(null);
   const pointer = useRef({ x: 0, y: 0 });
   const target = groups.find((group) => group.id === pendingDelete);
@@ -35,13 +46,13 @@ export function AiConversationGroups({ ai, disabled, selectedId, onSelect, histo
 
   useEffect(() => {
     if (!disabled && focusId) {
-      if (orderPanel.current?.open) handles.current.get(focusId)?.focus();
+      handles.current.get(focusId)?.focus();
       setFocusId(null);
     }
   }, [disabled, focusId, groups]);
 
   function groupTargetAtPoint(x: number, y: number): string | undefined {
-    const row = document.elementFromPoint(x, y)?.closest<HTMLLIElement>('li[data-ai-group-id]');
+    const row = document.elementFromPoint(x, y)?.closest<HTMLDivElement>('[data-ai-group-id]');
     return row && groupList.current?.contains(row) ? row.dataset.aiGroupId : undefined;
   }
 
@@ -49,7 +60,7 @@ export function AiConversationGroups({ ai, disabled, selectedId, onSelect, histo
     if (!drag?.active) return;
     let frame: number;
     const scroll = () => {
-      const list = groupList.current;
+      const list = historyPanel.current;
       if (list) {
         const rect = list.getBoundingClientRect();
         const { x, y } = pointer.current;
@@ -70,7 +81,7 @@ export function AiConversationGroups({ ai, disabled, selectedId, onSelect, histo
 
   function choose(id: string | null | undefined) {
     onSelect(id);
-    setEditing(null); setPendingDelete(null); setError(null); setNotice(null); setDrag(null);
+    setEditing(null); setPendingDelete(null); setError(null); setNotice(null); setDrag(null); setMenu(null);
   }
 
   async function moveGroup(id: string, targetId: string, order = groups.map((group) => group.id)) {
@@ -95,8 +106,8 @@ export function AiConversationGroups({ ai, disabled, selectedId, onSelect, histo
     setError(null); setNotice(null);
     try {
       if (editing.id === null) {
-        const group = await ai.createConversationGroup(editing.name);
-        onSelect(group.id);
+        await ai.createConversationGroup(editing.name);
+        onSelect(undefined);
       } else await ai.renameConversationGroup(editing.id, editing.name);
       setEditing(null);
     } catch (failure) { setError(errorMessage(failure)); }
@@ -130,80 +141,9 @@ export function AiConversationGroups({ ai, disabled, selectedId, onSelect, histo
       <option value="">未分组（{count(null)}）</option>
       {groups.map((group) => <option key={group.id} value={group.id}>{group.name}（{count(group.id)}）</option>)}
     </select></label>
-    <details className="ai-group-manager">
-      <summary><span>管理分组</span><small>{groups.length ? `${groups.length} 个分组` : '尚未分组'}</small></summary>
-      <div className="ai-group-manager-body">
-      <div className="ai-history-group-actions">
-      <button type="button" disabled={disabled} onClick={() => { setError(null); setPendingDelete(null); setEditing({ id: null, name: '' }); }}>新建分组</button>
-      <button type="button" disabled={disabled || !selected} onClick={() => {
-        if (selected) { setError(null); setPendingDelete(null); setEditing({ id: selected.id, name: selected.name }); }
-      }}>重命名分组</button>
-      <button type="button" disabled={disabled || !selected} onClick={() => {
-        if (selected) { setError(null); setEditing(null); setPendingDelete(selected.id); }
-      }}>删除分组</button>
-    </div>
-    {groups.length ? <ul className="ai-group-collapse-list" aria-label="分组展开状态">
-      {groups.map((group) => <li key={group.id}>
-        <button type="button" disabled={disabled} className={selectedId === group.id ? 'is-active' : ''}
-          aria-label={`${group.collapsed ? '展开' : '折叠'}分组 ${group.name}`} aria-expanded={!group.collapsed}
-          aria-controls={historyListId} title={group.name} onClick={() => void setCollapsed(group.id, !group.collapsed)}>
-          {group.collapsed ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
-          <span>{group.name}</span><small>{count(group.id)}</small>
-        </button>
-      </li>)}
-    </ul> : null}
-    {groups.length > 1 ? <details className="ai-group-order" ref={orderPanel}
-      onToggle={(event) => { if (!event.currentTarget.open) setDrag(null); }}>
-      <summary>调整分组顺序</summary>
-      <p className="ai-muted">拖动左侧手柄排序，也可聚焦手柄用 ↑ / ↓ 调整。</p>
-      <ul className="ai-history-list ai-group-order-list" aria-label="分组排序" ref={groupList}>
-        {groups.map((group) => <li key={group.id} data-ai-group-id={group.id} className={[
-          selectedId === group.id && 'is-active', drag?.active && drag.id === group.id && 'is-dragging',
-          drag && drag.targetId === group.id && (drag.order.indexOf(drag.id) < drag.order.indexOf(group.id) ? 'drop-after' : 'drop-before'),
-        ].filter(Boolean).join(' ')}>
-          <button type="button" className="ai-history-drag-handle" disabled={disabled} draggable={false}
-            aria-label={`拖动排序分组 ${group.name}`} title="拖动排序，也可用上下方向键移动"
-            ref={(node) => { if (node) handles.current.set(group.id, node); else handles.current.delete(group.id); }}
-            onDragStart={(event) => event.preventDefault()}
-            onPointerDown={(event) => {
-              if (disabled || event.button !== 0 || event.isPrimary === false) return;
-              event.preventDefault(); event.stopPropagation();
-              event.currentTarget.setPointerCapture(event.pointerId);
-              event.currentTarget.focus();
-              pointer.current = { x: event.clientX, y: event.clientY };
-              setError(null); setNotice(null);
-              setDrag({ id: group.id, order: groups.map((item) => item.id), pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, active: false });
-            }}
-            onPointerMove={(event) => {
-              if (!drag || event.pointerId !== drag.pointerId || disabled) return;
-              event.preventDefault(); event.stopPropagation();
-              pointer.current = { x: event.clientX, y: event.clientY };
-              if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) return;
-              const targetId = groupTargetAtPoint(event.clientX, event.clientY);
-              if (!drag.active || drag.targetId !== targetId) setDrag({ ...drag, active: true, targetId });
-            }}
-            onPointerUp={(event) => {
-              if (!drag || event.pointerId !== drag.pointerId) return;
-              event.preventDefault(); event.stopPropagation();
-              const moving = drag;
-              setDrag(null);
-              if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-              const targetId = moving.active ? groupTargetAtPoint(event.clientX, event.clientY) : undefined;
-              if (targetId) void moveGroup(moving.id, targetId, moving.order);
-            }} onPointerCancel={() => setDrag(null)} onLostPointerCapture={() => setDrag(null)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && drag) { event.preventDefault(); event.stopPropagation(); setDrag(null); return; }
-              if (disabled || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-              event.preventDefault(); event.stopPropagation();
-              const target = groups[groups.findIndex((item) => item.id === group.id) + (event.key === 'ArrowUp' ? -1 : 1)];
-              if (target) void moveGroup(group.id, target.id);
-            }}><GripVertical size={14} aria-hidden="true" /></button>
-          <button type="button" className="ai-group-order-select" aria-label={`查看分组 ${group.name}`}
-            aria-current={selectedId === group.id ? 'true' : undefined} disabled={!activity.sessionLoaded || activity.conversationBusy}
-            title={group.name} onClick={() => choose(group.id)}><span>{group.name}</span><small>{count(group.id)}</small></button>
-        </li>)}
-      </ul>
-    </details> : null}
+    <button type="button" className="ai-add-group" disabled={disabled} onClick={() => {
+      setError(null); setPendingDelete(null); setMenu(null); setEditing({ id: null, name: '' });
+    }}><Plus size={14} aria-hidden="true" />新建分组</button>
     {editing ? <form className="ai-history-confirm ai-history-rename" aria-label={editing.id === null ? '新建会话分组' : '重命名会话分组'}
       onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <label><span>分组名称</span><input aria-label="分组名称" autoFocus required maxLength={100} disabled={disabled}
@@ -221,9 +161,84 @@ export function AiConversationGroups({ ai, disabled, selectedId, onSelect, histo
         <button type="button" disabled={disabled} onClick={() => setPendingDelete(null)}>取消</button>
       </div>
     </div> : null}
-      </div>
-    </details>
     {error ? <p className="settings-error" role="alert">{error}</p> : null}
     {notice ? <p className="ai-muted" role="status">{notice}</p> : null}
+    {groups.length ? <ul className="ai-group-list" aria-label="会话分组" ref={groupList}>
+      {visibleGroups.map((group) => {
+        const expanded = !group.collapsed || searching;
+        const contentId = `${listId}-${group.id}`;
+        return <li key={group.id} className="ai-group">
+          <div data-ai-group-id={group.id} className={[
+            'ai-group-header', drag?.active && drag.id === group.id && 'is-dragging',
+            drag && drag.targetId === group.id && (drag.order.indexOf(drag.id) < drag.order.indexOf(group.id) ? 'drop-after' : 'drop-before'),
+          ].filter(Boolean).join(' ')}>
+            <button type="button" className="ai-history-drag-handle" disabled={disabled || visibleGroups.length < 2} draggable={false}
+              aria-label={`拖动排序分组 ${group.name}`} title="拖动排序，也可用上下方向键移动"
+              ref={(node) => { if (node) handles.current.set(group.id, node); else handles.current.delete(group.id); }}
+              onDragStart={(event) => event.preventDefault()}
+              onPointerDown={(event) => {
+                if (disabled || event.button !== 0 || event.isPrimary === false) return;
+                event.preventDefault(); event.stopPropagation();
+                event.currentTarget.setPointerCapture(event.pointerId);
+                event.currentTarget.focus();
+                pointer.current = { x: event.clientX, y: event.clientY };
+                setError(null); setNotice(null);
+                setDrag({ id: group.id, order: groups.map((item) => item.id), pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, active: false });
+              }}
+              onPointerMove={(event) => {
+                if (!drag || event.pointerId !== drag.pointerId || disabled) return;
+                event.preventDefault(); event.stopPropagation();
+                pointer.current = { x: event.clientX, y: event.clientY };
+                if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) return;
+                const targetId = groupTargetAtPoint(event.clientX, event.clientY);
+                if (!drag.active || drag.targetId !== targetId) setDrag({ ...drag, active: true, targetId });
+              }}
+              onPointerUp={(event) => {
+                if (!drag || event.pointerId !== drag.pointerId) return;
+                event.preventDefault(); event.stopPropagation();
+                const moving = drag;
+                setDrag(null);
+                if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+                const targetId = moving.active ? groupTargetAtPoint(event.clientX, event.clientY) : undefined;
+                if (targetId) void moveGroup(moving.id, targetId, moving.order);
+              }} onPointerCancel={() => setDrag(null)} onLostPointerCapture={() => setDrag(null)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && drag) { event.preventDefault(); event.stopPropagation(); setDrag(null); return; }
+                if (disabled || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                event.preventDefault(); event.stopPropagation();
+                const target = visibleGroups[visibleGroups.findIndex((item) => item.id === group.id) + (event.key === 'ArrowUp' ? -1 : 1)];
+                if (target) void moveGroup(group.id, target.id);
+              }}><GripVertical size={14} aria-hidden="true" /></button>
+            <button type="button" className="ai-group-heading" disabled={disabled || searching}
+              aria-label={`${expanded ? '折叠' : '展开'}分组 ${group.name}`} aria-expanded={expanded}
+              aria-controls={contentId} title={group.name} onClick={() => void setCollapsed(group.id, expanded)}>
+              {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+              <span>{group.name}</span><small>{count(group.id)}</small>
+            </button>
+            <button type="button" className="ai-group-menu-trigger" aria-label={`分组操作 ${group.name}`} aria-expanded={menu === group.id}
+              onClick={() => setMenu(menu === group.id ? null : group.id)}><Ellipsis size={16} aria-hidden="true" /></button>
+          </div>
+          {menu === group.id ? <div className="ai-history-group-actions" onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            setMenu(null);
+            event.currentTarget.previousElementSibling?.querySelector<HTMLButtonElement>('.ai-group-menu-trigger')?.focus();
+          }}>
+            <button type="button" disabled={disabled} onClick={() => { setMenu(null); onCreateConversation(group.id); }}>在分组中新建对话</button>
+            <button type="button" disabled={disabled || groups[0].id === group.id} onClick={() => { setMenu(null); void moveGroup(group.id, groups[0].id); }}>移到顶部</button>
+            <button type="button" disabled={disabled} onClick={() => {
+              setMenu(null); setError(null); setPendingDelete(null); setEditing({ id: group.id, name: group.name });
+            }}>重命名分组</button>
+            <button type="button" disabled={disabled} onClick={() => {
+              setMenu(null); setError(null); setEditing(null); setPendingDelete(group.id);
+            }}>删除分组</button>
+          </div> : null}
+          <div id={contentId} className="ai-group-body" hidden={!expanded}>
+            {expanded ? renderConversations(group.id) ?? <p className="ai-muted">暂无会话</p> : null}
+          </div>
+        </li>;
+      })}
+    </ul> : null}
   </section>;
 }

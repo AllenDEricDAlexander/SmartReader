@@ -58,11 +58,10 @@ async function createConversation() {
   await waitFor(() => expect(screen.getByLabelText('科研问题')).toHaveValue(''));
 }
 
-function openGroupManager() {
-  const summary = screen.getByText('管理分组').closest('summary')!;
-  const details = summary.closest('details') as HTMLDetailsElement;
-  if (!details.open) fireEvent.click(summary);
-  return details;
+function groupAction(group: string, name: string) {
+  const trigger = screen.getByRole('button', { name: `分组操作 ${group}` });
+  if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
+  return screen.getByRole('button', { name });
 }
 
 async function waitForConversationReady(ai: AiService) {
@@ -71,14 +70,12 @@ async function waitForConversationReady(ai: AiService) {
 
 async function createGroup(ai: AiService, name: string) {
   await waitForConversationReady(ai);
-  openGroupManager();
   fireEvent.click(screen.getByRole('button', { name: '新建分组' }));
   fireEvent.change(screen.getByLabelText('分组名称'), { target: { value: name } });
   fireEvent.click(screen.getByRole('button', { name: '保存分组' }));
   await waitFor(() => expect(screen.queryByLabelText('分组名称')).not.toBeInTheDocument());
   await waitForConversationReady(ai);
   const group = ai.getView().conversationGroups!.find((item) => item.name === name)!;
-  expect(screen.getByRole('combobox', { name: '筛选会话分组' })).toHaveValue(group.id);
   return group;
 }
 
@@ -128,7 +125,6 @@ function aimDrag(handle: Element, title: string | null) {
 }
 
 function startGroupDrag(name: string) {
-  openGroupManager();
   const handle = screen.getByRole('button', { name: `拖动排序分组 ${name}` });
   Object.defineProperties(handle, {
     setPointerCapture: { configurable: true, value: vi.fn() },
@@ -140,7 +136,7 @@ function startGroupDrag(name: string) {
 }
 
 function aimGroupDrag(handle: Element, name: string | null) {
-  const row = name ? screen.getByRole('button', { name: `查看分组 ${name}` }).closest('li') : null;
+  const row = name ? screen.getByRole('button', { name: `拖动排序分组 ${name}` }).closest('[data-ai-group-id]') : null;
   hitTest.mockReturnValue(row);
   pointerEvent(handle, 'pointermove');
   return row;
@@ -176,15 +172,18 @@ beforeEach(() => {
 });
 
 describe('AI conversation history UI', () => {
-  it('keeps search visible while group management starts collapsed and remains keyboard reachable', async () => {
-    const app = await setup();
+  it('shows group members under their own heading and ungrouped chats outside', async () => {
+    const app = await groupedConversations();
+    await app.ai.moveConversationToGroup(app.ids[1], null);
     render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
     expect(screen.getByRole('searchbox', { name: '搜索历史会话' })).toBeInTheDocument();
-    const details = screen.getByText('管理分组').closest('details')!;
-    expect(details).not.toHaveAttribute('open');
-    fireEvent.click(screen.getByText('管理分组'));
-    expect(details).toHaveAttribute('open');
-    expect(screen.getByRole('button', { name: '新建分组' })).toBeEnabled();
+    const group = screen.getByRole('button', { name: '折叠分组 研究' }).closest('li')!;
+    expect(within(group).getByRole('button', { name: '打开会话 历史会话' })).toBeInTheDocument();
+    expect(within(group).queryByRole('button', { name: '打开会话 当前会话' })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: '未分组会话' })).getByRole('button', { name: '打开会话 当前会话' })).toBeInTheDocument();
+    fireEvent.click(groupAction('参考', '移到顶部'));
+    await screen.findByText('分组顺序已保存。');
+    expect(screen.getAllByRole('button', { name: /^拖动排序分组 / })[0]).toHaveAccessibleName('拖动排序分组 参考');
     app.ai.dispose();
   });
 
@@ -194,8 +193,7 @@ describe('AI conversation history UI', () => {
     await app.ai.saveProvider({ ...provider, models: ['chat-model', 'fast-model'] });
     await app.ai.selectProvider(provider.id, 'fast-model');
     const panel = render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
-    expect(screen.getByRole('button', { name: '折叠分组 研究' })).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByRole('button', { name: '折叠分组 研究' })).toHaveAttribute('aria-expanded', 'true');
     ask('折叠前的问题');
     await screen.findByText('折叠前的问题回答[S1]');
     fireEvent.change(screen.getByLabelText('科研问题'), { target: { value: '继续追问草稿' } });
@@ -219,8 +217,7 @@ describe('AI conversation history UI', () => {
     panel.unmount(); app.ai.dispose();
     const restarted = services(app.storage);
     render(<AiAssistant library={restarted.library} ai={restarted.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
-    await screen.findByText('折叠前的问题回答[S1]');
+      await screen.findByText('折叠前的问题回答[S1]');
     expect(screen.getByRole('button', { name: '展开分组 研究' })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByRole('button', { name: '展开分组 归档' })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('button', { name: '打开会话 当前会话' })).not.toBeInTheDocument();
@@ -228,7 +225,7 @@ describe('AI conversation history UI', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索历史会话' }), { target: { value: '折叠前的问题' } });
     await screen.findByText('找到 1 个会话');
     expect(screen.getByRole('button', { name: '打开会话 当前会话' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '展开分组 归档' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: '折叠分组 归档' })).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(screen.getByRole('button', { name: '清空会话搜索' }));
     expect(screen.queryByRole('button', { name: '打开会话 当前会话' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '展开分组 归档' }));
@@ -250,7 +247,6 @@ describe('AI conversation history UI', () => {
     const group = app.groups[0];
     await app.ai.setConversationGroupCollapsed(group.id, !collapsed);
     render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
     fireEvent.change(screen.getByLabelText('科研问题'), { target: { value: '保留草稿' } });
     await act(async () => { await app.ai.flushAssistantSession(); });
     const before = app.snapshot().aiConversations;
@@ -276,7 +272,6 @@ describe('AI conversation history UI', () => {
   it('keeps collapsed groups searchable, sortable and renameable without changing their saved collapsed state', async () => {
     const app = await groupedConversations();
     render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
     const group = app.groups[0];
     fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: group.id } });
     fireEvent.click(screen.getByRole('button', { name: '折叠分组 研究' }));
@@ -286,17 +281,11 @@ describe('AI conversation history UI', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索历史会话' }), { target: { value: '历史会话' } });
     await screen.findByText('找到 1 个会话');
     expect(conversationAction('combobox', { name: '移动会话 历史会话 到分组' })).toHaveValue(group.id);
-    fireEvent.click(screen.getByText('调整分组顺序'));
-    const handle = startGroupDrag('研究');
-    aimGroupDrag(handle, '参考');
-    pointerEvent(handle, 'pointerup');
-    await screen.findByText('分组顺序已保存。');
-    await waitForConversationReady(app.ai);
     expect(app.ai.getView().conversationGroups?.find((item) => item.id === group.id)?.collapsed).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: '重命名分组' }));
+    fireEvent.click(groupAction('研究', '重命名分组'));
     fireEvent.change(screen.getByLabelText('分组名称'), { target: { value: '重点研究' } });
     fireEvent.click(screen.getByRole('button', { name: '保存分组' }));
-    await screen.findByRole('button', { name: '展开分组 重点研究' });
+    await screen.findByRole('button', { name: '折叠分组 重点研究' });
     await screen.findByText('找到 1 个会话');
     fireEvent.change(conversationAction('combobox', { name: '移动会话 历史会话 到分组' }), { target: { value: app.groups[1].id } });
     await screen.findByText('没有匹配的会话。');
@@ -311,19 +300,15 @@ describe('AI conversation history UI', () => {
     const app = await groupedConversations();
     const [one, two, three] = app.groups;
     const panel = render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
-    fireEvent.change(screen.getByLabelText('科研问题'), { target: { value: '保留的草稿' } });
-    fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: two.id } });
+      fireEvent.change(screen.getByLabelText('科研问题'), { target: { value: '保留的草稿' } });
     await act(async () => { await app.ai.flushAssistantSession(); });
     const before = app.snapshot().aiConversations!;
-    fireEvent.click(screen.getByText('调整分组顺序'));
     const handle = startGroupDrag('参考');
     expect(aimGroupDrag(handle, '研究')).toHaveClass('drop-before');
     pointerEvent(handle, 'pointerup');
     await screen.findByText('分组顺序已保存。');
     await waitForConversationReady(app.ai);
     expect(app.snapshot().aiConversations).toEqual({ ...before, groups: [three, one, two] });
-    expect(screen.getByRole('combobox', { name: '筛选会话分组' })).toHaveValue(two.id);
     expect(conversationAction('combobox', { name: '移动会话 当前会话 到分组' })).toHaveValue(two.id);
     expect(within(screen.getByRole('combobox', { name: '筛选会话分组' })).getAllByRole('option').map((option) => (option as HTMLOptionElement).value)).toEqual(['all', '', three.id, one.id, two.id]);
     expect(within(conversationAction('combobox', { name: '移动会话 当前会话 到分组' })).getAllByRole('option').map((option) => (option as HTMLOptionElement).value)).toEqual(['', three.id, one.id, two.id]);
@@ -340,12 +325,10 @@ describe('AI conversation history UI', () => {
     panel.unmount(); app.ai.dispose();
     const restarted = services(app.storage);
     render(<AiAssistant library={restarted.library} ai={restarted.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
     await waitFor(() => expect(screen.getByLabelText('科研问题')).toHaveValue('保留的草稿'));
     expect(restarted.ai.getView().conversationGroups).toEqual([three, one, two]);
     expect(conversationAction('combobox', { name: '移动会话 当前会话 到分组' })).toHaveValue(two.id);
-    fireEvent.click(screen.getByText('调整分组顺序'));
-    expect(screen.getAllByRole('button', { name: /^查看分组 / }).map((button) => button.getAttribute('aria-label'))).toEqual(['查看分组 参考', '查看分组 研究', '查看分组 归档']);
+    expect(screen.getAllByRole('button', { name: /^拖动排序分组 / }).map((button) => button.getAttribute('aria-label'))).toEqual(['拖动排序分组 参考', '拖动排序分组 研究', '拖动排序分组 归档']);
     await act(async () => { await restarted.ai.flushAssistantSession(); });
     restarted.ai.dispose();
   });
@@ -356,7 +339,6 @@ describe('AI conversation history UI', () => {
     fireEvent.change(screen.getByLabelText('科研问题'), { target: { value: '保留草稿' } });
     await act(async () => { await app.ai.flushAssistantSession(); });
     const before = app.snapshot().aiConversations;
-    fireEvent.click(screen.getByText('调整分组顺序'));
     vi.mocked(app.storage.commit).mockRejectedValueOnce(new Error('分组顺序保存失败'));
     let handle = startGroupDrag('参考');
     aimGroupDrag(handle, '研究');
@@ -377,14 +359,13 @@ describe('AI conversation history UI', () => {
     app.ai.dispose();
   });
 
-  it('cancels group dragging on escape, pointer cancellation, a click, an invalid target or closing the editor', async () => {
+  it('cancels group dragging on escape, pointer cancellation, a click, an invalid target or interacting with a history row', async () => {
     const app = await groupedConversations();
     const drop = vi.fn();
     render(<div onDrop={drop}><AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} /></div>);
     await act(async () => { await app.ai.flushAssistantSession(); });
     const before = app.snapshot().aiConversations;
     const reorder = vi.spyOn(app.ai, 'reorderConversationGroups');
-    fireEvent.click(screen.getByText('调整分组顺序'));
     let handle = startGroupDrag('研究');
     aimGroupDrag(handle, '归档');
     pointerEvent(handle, 'pointercancel');
@@ -400,12 +381,7 @@ describe('AI conversation history UI', () => {
     handle = startGroupDrag('研究');
     hitTest.mockReturnValue(screen.getByRole('button', { name: '打开会话 当前会话' }).closest('li'));
     pointerEvent(handle, 'pointermove'); pointerEvent(handle, 'pointerup');
-    handle = startGroupDrag('研究');
-    aimGroupDrag(handle, '归档');
     const source = handle.closest('li')!;
-    fireEvent.click(screen.getByText('调整分组顺序'));
-    await waitFor(() => expect(source).not.toHaveClass('is-dragging'));
-    pointerEvent(handle, 'pointerup');
     fireEvent.drop(source, { dataTransfer: { files: [new File(['%PDF-1.7'], 'drop.pdf')] } });
     expect(drop).toHaveBeenCalledTimes(1);
     expect(reorder).not.toHaveBeenCalled();
@@ -418,7 +394,6 @@ describe('AI conversation history UI', () => {
     render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
     await act(async () => { await app.ai.flushAssistantSession(); });
     const reorder = vi.spyOn(app.ai, 'reorderConversationGroups');
-    fireEvent.click(screen.getByText('调整分组顺序'));
     const handle = startGroupDrag('参考');
     aimGroupDrag(handle, '研究');
     await act(async () => { await app.library.createAiConversationGroup('新增'); });
@@ -434,9 +409,7 @@ describe('AI conversation history UI', () => {
     const app = await groupedConversations();
     for (let index = 0; index < 5; index += 1) await app.ai.createConversationGroup(`其他${index}`);
     render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
-    fireEvent.click(screen.getByText('调整分组顺序'));
-    const list = screen.getByRole('list', { name: '分组排序' });
+      const list = screen.getByRole('complementary', { name: '历史会话' });
     const bounds = vi.spyOn(list, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 200, left: 0, right: 240, x: 0, y: 0, width: 240, height: 200, toJSON: () => ({}) });
     const frames: FrameRequestCallback[] = [];
     let frameId = 0;
@@ -444,7 +417,7 @@ describe('AI conversation history UI', () => {
     const cancel = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => undefined);
     try {
       const handle = startGroupDrag('研究');
-      hitTest.mockReturnValue(screen.getByRole('button', { name: '查看分组 归档' }).closest('li'));
+      hitTest.mockReturnValue(screen.getByRole('button', { name: '拖动排序分组 归档' }).closest('[data-ai-group-id]'));
       pointerEvent(handle, 'pointermove', { clientY: 195 });
       expect(frames).toHaveLength(1);
       act(() => { frames.shift()!(0); });
@@ -491,25 +464,24 @@ describe('AI conversation history UI', () => {
       await app.ai.reorderPinnedConversations([second, first]);
     });
     fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: archive.id } });
-    fireEvent.click(screen.getByRole('button', { name: '重命名分组' }));
+    fireEvent.click(groupAction('归档', '重命名分组'));
     fireEvent.change(screen.getByLabelText('分组名称'), { target: { value: '已归档' } });
     fireEvent.click(screen.getByRole('button', { name: '保存分组' }));
     await waitFor(() => expect(screen.queryByLabelText('分组名称')).not.toBeInTheDocument());
     await waitForConversationReady(app.ai);
     const beforeOrder = app.snapshot().aiConversations!;
-    fireEvent.click(screen.getByText('调整分组顺序'));
+    fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: 'all' } });
     const groupHandle = startGroupDrag('已归档');
     aimGroupDrag(groupHandle, '研究讨论');
     pointerEvent(groupHandle, 'pointerup');
     await screen.findByText('分组顺序已保存。');
     await waitForConversationReady(app.ai);
     expect(app.snapshot().aiConversations?.entries).toEqual(beforeOrder.entries);
-    expect(screen.getByRole('combobox', { name: '筛选会话分组' })).toHaveValue(archive.id);
     expect(screen.getByLabelText('科研问题')).toHaveValue('乙的草稿');
     fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: research.id } });
     await act(async () => { await app.ai.flushAssistantSession(); });
     const before = app.snapshot().aiConversations!;
-    fireEvent.click(screen.getByRole('button', { name: '删除分组' }));
+    fireEvent.click(groupAction('研究讨论', '删除分组'));
     expect(screen.getByRole('group', { name: '确认删除会话分组' })).toHaveTextContent('聊天记录和上下文继续保留');
     fireEvent.click(screen.getByRole('button', { name: '确认删除分组' }));
     await waitFor(() => expect(screen.getByRole('combobox', { name: '筛选会话分组' })).toHaveValue('all'));
@@ -575,7 +547,6 @@ describe('AI conversation history UI', () => {
     const group = await app.ai.createConversationGroup('研究');
     await app.ai.moveConversationToGroup(app.ids[0], group.id);
     render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
     fireEvent.change(screen.getByLabelText('科研问题'), { target: { value: '保留草稿' } });
     fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: group.id } });
     fireEvent.change(conversationAction('combobox', { name: '移动会话 历史会话 到分组' }), { target: { value: '' } });
@@ -610,14 +581,13 @@ describe('AI conversation history UI', () => {
     const group = await app.ai.createConversationGroup('原分组');
     await app.ai.moveConversationToGroup(app.ids[0], group.id);
     render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
     fireEvent.change(screen.getByLabelText('科研问题'), { target: { value: '保留草稿' } });
     fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: group.id } });
     await act(async () => { await app.ai.flushAssistantSession(); });
     const before = app.snapshot().aiConversations;
-    if (operation === 'delete') fireEvent.click(screen.getByRole('button', { name: '删除分组' }));
+    if (operation === 'delete') fireEvent.click(groupAction('原分组', '删除分组'));
     else {
-      fireEvent.click(screen.getByRole('button', { name: operation === 'create' ? '新建分组' : '重命名分组' }));
+      fireEvent.click(operation === 'create' ? screen.getByRole('button', { name: '新建分组' }) : groupAction('原分组', '重命名分组'));
       fireEvent.change(screen.getByLabelText('分组名称'), { target: { value: '新名称' } });
     }
     const submit = () => fireEvent.click(screen.getByRole('button', { name: operation === 'delete' ? '确认删除分组' : '保存分组' }));
@@ -625,13 +595,6 @@ describe('AI conversation history UI', () => {
     submit();
     expect(await screen.findByRole('alert')).toHaveTextContent('分组保存失败');
     await waitForConversationReady(app.ai);
-    if (operation === 'rename') {
-      const details = screen.getByText('管理分组').closest('details')!;
-      fireEvent.click(screen.getByText('管理分组'));
-      expect(details).not.toHaveAttribute('open');
-      expect(screen.getByRole('alert')).toHaveTextContent('分组保存失败');
-      fireEvent.click(screen.getByText('管理分组'));
-    }
     expect(app.snapshot().aiConversations).toEqual(before);
     expect(screen.getByLabelText('科研问题')).toHaveValue('保留草稿');
     if (operation !== 'delete') expect(screen.getByLabelText('分组名称')).toHaveValue('新名称');
@@ -648,9 +611,8 @@ describe('AI conversation history UI', () => {
   it('validates group names, supports cancelling and protects the built-in history views', async () => {
     const app = await setup();
     render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
-    expect(screen.getByRole('button', { name: '重命名分组' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '删除分组' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '重命名分组' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '删除分组' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '新建分组' }));
     expect(screen.getByLabelText('分组名称')).toHaveFocus();
     expect(screen.getByLabelText('分组名称')).toHaveAttribute('maxlength', '100');
@@ -664,12 +626,12 @@ describe('AI conversation history UI', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存分组' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('同名会话分组');
     fireEvent.click(within(screen.getByRole('form', { name: '新建会话分组' })).getByRole('button', { name: '取消' }));
-    fireEvent.click(screen.getByRole('button', { name: '删除分组' }));
+    fireEvent.click(groupAction('研究', '删除分组'));
     fireEvent.click(within(screen.getByRole('group', { name: '确认删除会话分组' })).getByRole('button', { name: '取消' }));
     expect(app.ai.getView().conversationGroups).toEqual([group]);
     fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: '' } });
-    expect(screen.getByRole('button', { name: '重命名分组' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '删除分组' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '重命名分组' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '删除分组' })).not.toBeInTheDocument();
     await act(async () => { await app.ai.flushAssistantSession(); });
     app.ai.dispose();
   });
@@ -889,8 +851,6 @@ describe('AI conversation history UI', () => {
     await app.ai.createConversationGroup('参考');
     for (const id of app.ids) await app.ai.moveConversationToGroup(id, group.id);
     render(<AiAssistant library={app.library} ai={app.ai} onOpenPaper={vi.fn()} />);
-    openGroupManager();
-    fireEvent.click(screen.getByText('调整分组顺序'));
     fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: group.id } });
     const reorder = vi.spyOn(app.ai, 'reorderPinnedConversations');
     let finish!: (answer: string) => void;
@@ -901,7 +861,7 @@ describe('AI conversation history UI', () => {
     expect(handle).toBeDisabled();
     expect(screen.getByRole('button', { name: '拖动排序分组 研究' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '折叠分组 研究' })).toBeDisabled();
-    for (const name of ['新建分组', '重命名分组', '删除分组']) expect(screen.getByRole('button', { name })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '新建分组' })).toBeDisabled();
     expect(conversationAction('combobox', { name: '移动会话 甲 到分组' })).toBeDisabled();
     fireEvent.change(screen.getByRole('combobox', { name: '筛选会话分组' }), { target: { value: 'all' } });
     pointerEvent(handle, 'pointerdown', { clientY: 20 });
@@ -1599,7 +1559,7 @@ describe('AI conversation history UI', () => {
     fireEvent.click(screen.getByRole('button', { name: '展开分组 私密归档' }));
     await screen.findByRole('button', { name: '打开会话 加密会话' });
     await waitForConversationReady(app.ai);
-    fireEvent.click(screen.getByRole('button', { name: '删除分组' }));
+    fireEvent.click(groupAction('私密归档', '删除分组'));
     fireEvent.click(screen.getByRole('button', { name: '确认删除分组' }));
     await waitFor(() => expect(screen.getByRole('combobox', { name: '筛选会话分组' })).toHaveValue('all'));
     expect(conversationAction('combobox', { name: '移动会话 加密会话 到分组' })).toHaveValue('');

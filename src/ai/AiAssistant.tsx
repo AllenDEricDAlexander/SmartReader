@@ -397,6 +397,10 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
       // The failure belongs to this turn, so it is reported on that turn rather
       // than in the panel; a discarded turn takes its error with it.
       updateMessage(generation, epoch, answerId, (current) => ({ ...current, streaming: false, error: errorMessage(failure) }));
+      if (failure instanceof Error && failure.name === 'TimeoutError'
+        && mounted.current && generation === requestGeneration.current && epoch === ai.getView().answerEpoch) {
+        setDraft({ text: question, epoch });
+      }
     } finally {
       if (mounted.current && generation === requestGeneration.current) {
         ownsRequest.current = false;

@@ -1,5 +1,5 @@
 import { GripVertical, History, LockKeyhole, MessageSquarePlus, Ellipsis, PencilLine, Pin, PinOff, Search, Trash2, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { MAX_PINNED_AI_CONVERSATIONS, type AiConversationSummary } from '../library/libraryModels';
 import { errorMessage } from '../library/libraryService';
 import type { AiService } from './aiService';
@@ -14,7 +14,6 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
 }) {
   const activity = useSyncExternalStore(ai.subscribe, ai.getView);
   const conversations = activity.conversations;
-  const historyListId = useId();
   const [groupFilter, setGroupFilter] = useState<string | null | undefined>(undefined);
   const pinnedCount = conversations?.filter((entry) => entry.pinned).length ?? 0;
   const pinnedOrder = conversations?.filter((entry) => entry.pinned).map((entry) => entry.id) ?? [];
@@ -40,7 +39,6 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
   const deleteOrigin = useRef<{ id: string; scrollTop: number } | null>(null);
   const historyPanel = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const historyList = useRef<HTMLUListElement>(null);
   const pointer = useRef({ x: 0, y: 0 });
   const currentSearch = searchResult?.source === conversations && searchResult?.query === query ? searchResult : null;
   const matching = currentSearch?.entries ?? (query.trim() ? [] : conversations ?? []);
@@ -48,7 +46,6 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
   const selectedCollapsed = groupFilter != null && collapsedGroups.has(groupFilter);
   const entries = matching.filter((entry) => (groupFilter === undefined || (entry.groupId ?? null) === groupFilter)
     && (Boolean(query.trim()) || !entry.groupId || !collapsedGroups.has(entry.groupId)));
-  const visiblePinnedOrder = entries.filter((entry) => entry.pinned).map((entry) => entry.id);
   const target = entries.find((entry) => entry.id === pendingDelete) ?? conversations?.find((entry) => entry.id === pendingDelete);
   const renameTarget = conversations?.find((entry) => entry.id === pendingRename?.id);
 
@@ -106,16 +103,19 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
     });
   }
 
-  function pinnedTargetAtPoint(x: number, y: number): string | undefined {
+  function pinnedTargetAtPoint(x: number, y: number, sourceId: string): string | undefined {
     const row = document.elementFromPoint(x, y)?.closest<HTMLLIElement>('li[data-ai-conversation-id][data-ai-pinned="true"]');
-    return row && historyList.current?.contains(row) ? row.dataset.aiConversationId : undefined;
+    if (!row || !historyPanel.current?.contains(row)) return;
+    const source = conversations?.find((entry) => entry.id === sourceId);
+    const target = conversations?.find((entry) => entry.id === row.dataset.aiConversationId);
+    return source && target && (source.groupId ?? null) === (target.groupId ?? null) ? target.id : undefined;
   }
 
   useEffect(() => {
     if (!drag?.active) return;
     let frame: number;
     const scroll = () => {
-      const panel = historyList.current?.parentElement;
+      const panel = historyPanel.current;
       if (panel) {
         const rect = panel.getBoundingClientRect();
         const { x, y } = pointer.current;
@@ -123,7 +123,7 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
           const before = panel.scrollTop;
           panel.scrollTop += y < rect.top + 32 ? -10 : y > rect.bottom - 32 ? 10 : 0;
           if (panel.scrollTop !== before) {
-            const targetId = pinnedTargetAtPoint(x, y);
+            const targetId = pinnedTargetAtPoint(x, y, drag.id);
             setDrag((current) => current && current.targetId !== targetId ? { ...current, targetId } : current);
           }
         }
@@ -158,71 +158,27 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
     setFocusId(id);
   }
 
-  return <aside id={panelId} className="ai-history-panel" data-open={open} aria-label="历史会话" ref={historyPanel}>
-    <button className="ai-history-close" type="button" aria-label="关闭历史会话" ref={closeButton} onClick={onClose}><X size={16} aria-hidden="true" /></button>
-    <div className="ai-history-heading">
-      <span className="ai-history-title"><History size={17} /><h2>历史会话</h2>
-        <small>{pinnedCount}/{MAX_PINNED_AI_CONVERSATIONS}</small>
-      </span>
-      <button type="button" className="ai-new-conversation" disabled={disabled}
-        onClick={() => void perform(async () => { await ai.createConversation(groupFilter ?? null); setQuery(''); })
-          .then((saved) => { if (saved && open) onClose(); })}>
-        <MessageSquarePlus size={15} />新建对话
-      </button>
-    </div>
-    <label className="ai-history-search"><Search size={15} aria-hidden="true" />
-      <input type="search" aria-label="搜索历史会话" placeholder="搜索标题或聊天内容" value={query} disabled={!activity.sessionLoaded}
-        onChange={(event) => setQuery(event.target.value)} />
-      {query ? <button type="button" aria-label="清空会话搜索" onClick={() => setQuery('')}><X size={14} /></button> : null}
-    </label>
-    <AiConversationGroups ai={ai} disabled={disabled} selectedId={groupFilter} onSelect={setGroupFilter} historyListId={historyListId} />
-    {pinnedCount > 1 ? <p className="ai-history-tip">拖动置顶手柄排序，也可用 ↑ / ↓ 调整。</p> : null}
-    {pinLimitReached ? <p className="ai-muted" role="status">置顶已达上限，请先取消其他会话的置顶。</p> : null}
-    {query.trim() && !currentSearch ? <p className="ai-muted" role="status">正在搜索会话…</p> : null}
-    {query.trim() && currentSearch && !currentSearch.error ? <p className="ai-muted" role="status">
-      {entries.length ? `找到 ${entries.length} 个会话` : '没有匹配的会话。'}
-    </p> : null}
-    {query.trim() && collapsedGroups.size ? <p className="ai-muted">搜索也包含已折叠分组中的会话。</p> : null}
-    {!query.trim() && groupFilter !== undefined && !entries.length && activity.sessionLoaded
-      ? <p className="ai-muted" role="status">{selectedCollapsed ? '该分组已折叠，展开后可查看会话。' : '该分组暂无会话。'}</p> : null}
-    {!query.trim() && groupFilter === undefined && !entries.length && matching.length && activity.sessionLoaded
-      ? <p className="ai-muted" role="status">会话所在分组已折叠，可展开分组查看。</p> : null}
-    {conversations?.some((entry) => entry.locked) ? <p className="ai-muted">加密会话需解锁相关文件夹后才能重命名和搜索。</p> : null}
-    {currentSearch?.error ? <div className="settings-error" role="alert">搜索会话失败：{currentSearch.error}
-      <button type="button" onClick={() => { setSearchResult(null); setSearchRetry((value) => value + 1); }}>重试搜索</button>
-    </div> : null}
-    {error ? <p className="settings-error" role="alert">{error}</p> : null}
-    {notice ? <p className="ai-muted" role="status">{notice}</p> : null}
-    {pendingRename && renameTarget && !renameTarget.locked ? <form className="ai-history-confirm ai-history-rename" aria-label="重命名历史会话"
-      onSubmit={(event) => { event.preventDefault(); void perform(() => ai.renameConversation(pendingRename.id, pendingRename.name)); }}>
-      <label><span>会话名称</span><input aria-label="会话名称" autoFocus required maxLength={100} disabled={disabled}
-        value={pendingRename.name} onChange={(event) => setPendingRename({ ...pendingRename, name: event.target.value })}
-        onKeyDown={(event) => { if (event.key === 'Escape' && !disabled) setPendingRename(null); }} /></label>
-      <p className="ai-muted">最多 100 个字符，聊天记录和上下文继续保留。</p>
-      <div className="ai-form-actions">
-        <button type="submit" disabled={disabled || !pendingRename.name.trim()}>保存名称</button>
-        <button type="button" disabled={disabled} onClick={() => setPendingRename(null)}>取消</button>
-      </div>
-    </form> : null}
-    {target ? <div className="ai-history-confirm" role="group" aria-label="确认删除历史会话" ref={deleteConfirmation}>
-      <p>删除“{target.title}”？该会话的聊天记录和上下文将从本机移除。</p>
-      <div className="ai-form-actions">
-        <button type="button" disabled={disabled} onClick={() => void perform(() => ai.deleteConversation(target.id))
-          .then((saved) => { if (saved) deleteOrigin.current = null; })}>确认删除会话</button>
-        <button type="button" disabled={disabled} ref={deleteCancel} onClick={cancelDelete}>取消</button>
-      </div>
-    </div> : null}
-    <ul className="ai-history-list" ref={historyList} id={historyListId}>
-      {entries.map((entry) => <li key={entry.id} className={[
+  function createConversation(groupId: string | null) {
+    void perform(async () => {
+      await ai.createConversation(groupId);
+      setQuery('');
+    }).then((saved) => { if (saved && open) onClose(); });
+  }
+
+  function renderConversations(items: AiConversationSummary[], label: string) {
+    if (!items.length) return null;
+    const sectionPinnedOrder = items.filter((entry) => entry.pinned).map((entry) => entry.id);
+    return <ul className="ai-history-list" aria-label={label}>
+      {items.map((entry) => <li key={entry.id} className={[
         entry.id === activity.activeConversationId && 'is-active', drag?.active && drag.id === entry.id && 'is-dragging',
         drag && drag.targetId === entry.id && (drag.order.indexOf(drag.id) < drag.order.indexOf(entry.id) ? 'drop-after' : 'drop-before'),
       ].filter(Boolean).join(' ')} data-ai-conversation-id={entry.id} data-ai-pinned={Boolean(entry.pinned)}>
-        {entry.pinned ? <button type="button" className="ai-history-drag-handle" disabled={disabled || visiblePinnedOrder.length < 2}
+        {entry.pinned ? <button type="button" className="ai-history-drag-handle" disabled={disabled || sectionPinnedOrder.length < 2}
           ref={(node) => { if (node) handles.current.set(entry.id, node); else handles.current.delete(entry.id); }}
           draggable={false} aria-label={`拖动排序置顶会话 ${entry.title}`} title="拖动排序，也可用上下方向键移动"
           onDragStart={(event) => event.preventDefault()}
           onPointerDown={(event) => {
-            if (disabled || visiblePinnedOrder.length < 2 || event.button !== 0 || event.isPrimary === false) return;
+            if (disabled || sectionPinnedOrder.length < 2 || event.button !== 0 || event.isPrimary === false) return;
             event.preventDefault(); event.stopPropagation();
             // Pointer capture keeps sorting compatible with Tauri's native file drops.
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -236,7 +192,7 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
             event.preventDefault(); event.stopPropagation();
             pointer.current = { x: event.clientX, y: event.clientY };
             if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) return;
-            const targetId = pinnedTargetAtPoint(event.clientX, event.clientY);
+            const targetId = pinnedTargetAtPoint(event.clientX, event.clientY, drag.id);
             if (!drag.active || drag.targetId !== targetId) setDrag({ ...drag, active: true, targetId });
           }}
           onPointerUp={(event) => {
@@ -245,7 +201,7 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
             const moving = drag;
             setDrag(null);
             if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-            const targetId = moving.active ? pinnedTargetAtPoint(event.clientX, event.clientY) : undefined;
+            const targetId = moving.active ? pinnedTargetAtPoint(event.clientX, event.clientY, moving.id) : undefined;
             if (targetId) void movePinned(moving.id, targetId, moving.order);
           }}
           onPointerCancel={() => setDrag(null)} onLostPointerCapture={() => setDrag(null)}
@@ -253,7 +209,7 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
             if (event.key === 'Escape' && drag) { event.preventDefault(); event.stopPropagation(); setDrag(null); return; }
             if (disabled || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
             event.preventDefault(); event.stopPropagation();
-            const targetId = visiblePinnedOrder[visiblePinnedOrder.indexOf(entry.id) + (event.key === 'ArrowUp' ? -1 : 1)];
+            const targetId = sectionPinnedOrder[sectionPinnedOrder.indexOf(entry.id) + (event.key === 'ArrowUp' ? -1 : 1)];
             if (targetId) void movePinned(entry.id, targetId);
           }}><GripVertical size={14} aria-hidden="true" /></button> : null}
         <div className="ai-history-content">
@@ -314,6 +270,65 @@ export function AiConversationHistory({ ai, disabled, open, onClose, panelId }: 
           </div>
         ) : null}
       </li>)}
-    </ul>
+    </ul>;
+  }
+
+  return <aside id={panelId} className="ai-history-panel" data-open={open} aria-label="历史会话" ref={historyPanel}>
+    <button className="ai-history-close" type="button" aria-label="关闭历史会话" ref={closeButton} onClick={onClose}><X size={16} aria-hidden="true" /></button>
+    <div className="ai-history-heading">
+      <span className="ai-history-title"><History size={17} /><h2>历史会话</h2>
+        <small>{pinnedCount}/{MAX_PINNED_AI_CONVERSATIONS}</small>
+      </span>
+      <button type="button" className="ai-new-conversation" disabled={disabled}
+        onClick={() => createConversation(groupFilter ?? null)}>
+        <MessageSquarePlus size={15} />新建对话
+      </button>
+    </div>
+    <label className="ai-history-search"><Search size={15} aria-hidden="true" />
+      <input type="search" aria-label="搜索历史会话" placeholder="搜索标题或聊天内容" value={query} disabled={!activity.sessionLoaded}
+        onChange={(event) => setQuery(event.target.value)} />
+      {query ? <button type="button" aria-label="清空会话搜索" onClick={() => setQuery('')}><X size={14} /></button> : null}
+    </label>
+    {pinnedCount > 1 ? <p className="ai-history-tip">拖动置顶手柄排序，也可用 ↑ / ↓ 调整。</p> : null}
+    {pinLimitReached ? <p className="ai-muted" role="status">置顶已达上限，请先取消其他会话的置顶。</p> : null}
+    {query.trim() && !currentSearch ? <p className="ai-muted" role="status">正在搜索会话…</p> : null}
+    {query.trim() && currentSearch && !currentSearch.error ? <p className="ai-muted" role="status">
+      {entries.length ? `找到 ${entries.length} 个会话` : '没有匹配的会话。'}
+    </p> : null}
+    {query.trim() && collapsedGroups.size ? <p className="ai-muted">搜索也包含已折叠分组中的会话。</p> : null}
+    {!query.trim() && groupFilter !== undefined && !entries.length && activity.sessionLoaded
+      ? <p className="ai-muted" role="status">{selectedCollapsed ? '该分组已折叠，展开后可查看会话。' : '该分组暂无会话。'}</p> : null}
+    {!query.trim() && groupFilter === undefined && !entries.length && matching.length && activity.sessionLoaded
+      ? <p className="ai-muted" role="status">会话所在分组已折叠，可展开分组查看。</p> : null}
+    {conversations?.some((entry) => entry.locked) ? <p className="ai-muted">加密会话需解锁相关文件夹后才能重命名和搜索。</p> : null}
+    {currentSearch?.error ? <div className="settings-error" role="alert">搜索会话失败：{currentSearch.error}
+      <button type="button" onClick={() => { setSearchResult(null); setSearchRetry((value) => value + 1); }}>重试搜索</button>
+    </div> : null}
+    {error ? <p className="settings-error" role="alert">{error}</p> : null}
+    {notice ? <p className="ai-muted" role="status">{notice}</p> : null}
+    {pendingRename && renameTarget && !renameTarget.locked ? <form className="ai-history-confirm ai-history-rename" aria-label="重命名历史会话"
+      onSubmit={(event) => { event.preventDefault(); void perform(() => ai.renameConversation(pendingRename.id, pendingRename.name)); }}>
+      <label><span>会话名称</span><input aria-label="会话名称" autoFocus required maxLength={100} disabled={disabled}
+        value={pendingRename.name} onChange={(event) => setPendingRename({ ...pendingRename, name: event.target.value })}
+        onKeyDown={(event) => { if (event.key === 'Escape' && !disabled) setPendingRename(null); }} /></label>
+      <p className="ai-muted">最多 100 个字符，聊天记录和上下文继续保留。</p>
+      <div className="ai-form-actions">
+        <button type="submit" disabled={disabled || !pendingRename.name.trim()}>保存名称</button>
+        <button type="button" disabled={disabled} onClick={() => setPendingRename(null)}>取消</button>
+      </div>
+    </form> : null}
+    {target ? <div className="ai-history-confirm" role="group" aria-label="确认删除历史会话" ref={deleteConfirmation}>
+      <p>删除“{target.title}”？该会话的聊天记录和上下文将从本机移除。</p>
+      <div className="ai-form-actions">
+        <button type="button" disabled={disabled} onClick={() => void perform(() => ai.deleteConversation(target.id))
+          .then((saved) => { if (saved) deleteOrigin.current = null; })}>确认删除会话</button>
+        <button type="button" disabled={disabled} ref={deleteCancel} onClick={cancelDelete}>取消</button>
+      </div>
+    </div> : null}
+    <AiConversationGroups ai={ai} disabled={disabled} selectedId={groupFilter} onSelect={setGroupFilter}
+      searching={Boolean(query.trim())} visibleGroupIds={new Set(entries.flatMap((entry) => entry.groupId ? [entry.groupId] : []))}
+      historyPanel={historyPanel} onCreateConversation={createConversation}
+      renderConversations={(groupId) => renderConversations(entries.filter((entry) => entry.groupId === groupId), '组内会话')} />
+    {renderConversations(entries.filter((entry) => !entry.groupId), '未分组会话')}
   </aside>;
 }

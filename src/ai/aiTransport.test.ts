@@ -145,6 +145,24 @@ describe('desktop AI streaming transport', () => {
     await rejected;
   });
 
+  it('allows a stream to outlast the timeout while chunks keep arriving', async () => {
+    vi.useFakeTimers();
+    const { handlers, create } = channelFactory();
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    const events = vi.fn();
+    const work = createAiStreamTransport(invoke, create)({ ...request, timeoutMs: 1000 }, events);
+    handlers[0]({ kind: 'status', status: 200 });
+    for (const data of ['first', 'second', 'third']) {
+      await vi.advanceTimersByTimeAsync(800);
+      handlers[0]({ kind: 'chunk', data });
+    }
+    handlers[0]({ kind: 'end' });
+    await work;
+    expect(events).toHaveBeenCalledTimes(5);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([false, true])('times out when channel completion is missing, native command finished: %s', async (finished) => {
     vi.useFakeTimers();
     const { handlers, create } = channelFactory();
