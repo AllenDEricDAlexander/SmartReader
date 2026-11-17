@@ -12,13 +12,17 @@ export type RenderRangeOptions = {
 };
 
 /**
- * Default render overscan. The window follows the latest visible range and
- * keeps twenty pages on each side for smooth continuous reading in either
- * direction. This controls the viewer's rendered page window, not the PDF byte
- * cache, Blob URL cache, or every internal PDF.js decoded resource.
+ * Default mounted page window. The window follows the latest visible range,
+ * biased toward the usual reading direction. Mounted pages are cheap: only the
+ * pages right around the viewport get full-resolution canvases (and text
+ * layers); the rest of this window shows small preview bitmaps that the viewer
+ * pre-renders in scroll-direction order, so fast scrolling never lands on a
+ * blank page. See the tier constants in the @react-pdf-viewer/core patch.
+ * This does not control the PDF byte cache, Blob URL cache, or every internal
+ * PDF.js decoded resource.
  */
-const defaultPagesBehind = 20;
-const defaultPagesAhead = 20;
+const defaultPagesBehind = 8;
+const defaultPagesAhead = 16;
 
 /**
  * Builds the `setRenderRange` callback for the viewer. Returned bounds may fall

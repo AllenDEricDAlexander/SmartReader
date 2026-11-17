@@ -1,16 +1,223 @@
+diff --git a/node_modules/@react-pdf-viewer/core/.bun-tag-3c5a2777108d8ac4 b/.bun-tag-3c5a2777108d8ac4
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/lib/cjs/core.js b/lib/cjs/core.js
-index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6bc186da5 100644
+index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..6fe6378d86ba60235fbcf247ce1cbd0c6e675d37 100644
 --- a/lib/cjs/core.js
 +++ b/lib/cjs/core.js
-@@ -582,6 +582,7 @@ var PageRenderStatus;
+@@ -582,6 +582,211 @@ var PageRenderStatus;
      PageRenderStatus["Rendered"] = "Rendered";
  })(PageRenderStatus || (PageRenderStatus = {}));
  var OUT_OF_RANGE_VISIBILITY = -9999;
 +var MAX_RENDERING_PAGES = 3;
++// Tiered rendering. The mounted window (setRenderRange) only holds cheap
++// low-resolution previews; full-resolution canvases are limited to a small
++// window around the viewport and text layers to the pages next to it.
++var FULL_RENDER_BEHIND = 2;
++var FULL_RENDER_AHEAD = 5;
++// A completed full canvas is kept a little longer than it is scheduled so a
++// small scroll back and forth does not repaint it.
++var KEEP_FULL_BEHIND = 4;
++var KEEP_FULL_AHEAD = 8;
++var TEXT_LAYER_BEHIND = 1;
++var TEXT_LAYER_AHEAD = 2;
++var MAX_PREVIEW_JOBS = 1;
++// Preview bitmaps are rendered at this fraction of the CSS page size.
++var PREVIEW_RATIO = 0.35;
++var PREVIEW_MAX_PIXELS = 360 * 480;
++var PREVIEW_CACHE_PIXELS = 16000000;
++var getRenderDistance = function (pageIndex, visibleStart, visibleEnd) {
++    return Math.max(visibleStart - pageIndex, 0, pageIndex - visibleEnd);
++};
++var isWithinWindow = function (pageIndex, visibleStart, visibleEnd, behind, ahead) {
++    return pageIndex >= visibleStart - behind && pageIndex <= visibleEnd + ahead;
++};
++// Least-recently-used store of small page bitmaps shared by every viewer. A
++// remounted or still-unrendered page paints one of these immediately instead
++// of a blank sheet. Keys include the document and the final rotation.
++var previewCache = (function () {
++    var entries = new Map();
++    var listeners = new Map();
++    var totalPixels = 0;
++    var release = function (entry) {
++        totalPixels -= entry.pixels;
++        entry.canvas.width = 0;
++        entry.canvas.height = 0;
++    };
++    return {
++        key: function (docId, pageIndex, rotation) {
++            return "".concat(docId, "___").concat(pageIndex, "___").concat(((rotation % 360) + 360) % 360);
++        },
++        has: function (key) { return entries.has(key); },
++        get: function (key) {
++            var entry = entries.get(key);
++            if (!entry) {
++                return null;
++            }
++            entries.delete(key);
++            entries.set(key, entry);
++            return entry.canvas;
++        },
++        set: function (key, canvas) {
++            var previous = entries.get(key);
++            if (previous) {
++                entries.delete(key);
++                if (previous.canvas !== canvas) {
++                    release(previous);
++                }
++                else {
++                    totalPixels -= previous.pixels;
++                }
++            }
++            var pixels = canvas.width * canvas.height;
++            entries.set(key, { canvas: canvas, pixels: pixels });
++            totalPixels += pixels;
++            while (totalPixels > PREVIEW_CACHE_PIXELS && entries.size > 1) {
++                var oldestKey = entries.keys().next().value;
++                var oldest = entries.get(oldestKey);
++                entries.delete(oldestKey);
++                release(oldest);
++            }
++            var callbacks = listeners.get(key);
++            if (callbacks) {
++                callbacks.forEach(function (callback) { return callback(); });
++            }
++        },
++        subscribe: function (key, callback) {
++            var callbacks = listeners.get(key);
++            if (!callbacks) {
++                callbacks = new Set();
++                listeners.set(key, callbacks);
++            }
++            callbacks.add(callback);
++            return function () {
++                callbacks.delete(callback);
++                if (!callbacks.size && listeners.get(key) === callbacks) {
++                    listeners.delete(key);
++                }
++            };
++        },
++    };
++})();
++var createPreviewCanvas = function (width, height) {
++    var ratio = Math.min(1, Math.sqrt(PREVIEW_MAX_PIXELS / Math.max(1, width * height)));
++    var canvas = document.createElement('canvas');
++    canvas.width = Math.max(1, Math.floor(width * ratio));
++    canvas.height = Math.max(1, Math.floor(height * ratio));
++    var context = canvas.getContext('2d', { alpha: false });
++    return context ? { canvas: canvas, context: context, ratio: ratio } : null;
++};
++// Keeps a small copy of a finished full-resolution canvas so the page never
++// goes blank again while the preview cache holds it.
++var storePreviewFromCanvas = function (key, source, cssWidth, cssHeight) {
++    if (previewCache.has(key) || !source.width || !source.height) {
++        return;
++    }
++    try {
++        var target = createPreviewCanvas(cssWidth * PREVIEW_RATIO, cssHeight * PREVIEW_RATIO);
++        if (!target || typeof target.context.drawImage !== 'function') {
++            return;
++        }
++        target.context.drawImage(source, 0, 0, target.canvas.width, target.canvas.height);
++        previewCache.set(key, target.canvas);
++    }
++    catch (_) {
++        // A snapshot is an optimisation only.
++    }
++};
++// pdf.js paints each render task in 15ms slices, one slice per animation frame
++// and task. Several concurrent offscreen tasks therefore fill whole frames and
++// starve scrolling. Pages on screen keep painting at full speed; offscreen
++// pre-rendering is limited to a few slices per frame, and to one while the
++// user is scrolling.
++var paintScheduler = (function () {
++    var views = new Map();
++    var pending = [];
++    var offscreenSlices = 0;
++    var tickScheduled = false;
++    var SCROLL_IDLE_MS = 160;
++    var now = function () { return Date.now(); };
++    var distanceOf = function (docId, pageIndex) {
++        var view = views.get(docId);
++        return view ? getRenderDistance(pageIndex, view.visibleStart, view.visibleEnd) : 0;
++    };
++    var isScrolling = function () {
++        var scrolling = false;
++        views.forEach(function (view) {
++            scrolling = scrolling || now() - view.lastScroll < SCROLL_IDLE_MS;
++        });
++        return scrolling;
++    };
++    var limit = function () { return (isScrolling() ? 1 : 3); };
++    var scheduleTick = function () {
++        if (tickScheduled || typeof window === 'undefined' || !window.requestAnimationFrame) {
++            return;
++        }
++        tickScheduled = true;
++        window.requestAnimationFrame(tick);
++    };
++    var tick = function () {
++        tickScheduled = false;
++        offscreenSlices = 0;
++        if (!pending.length) {
++            return;
++        }
++        pending.sort(function (a, b) { return distanceOf(a.docId, a.pageIndex) - distanceOf(b.docId, b.pageIndex); });
++        var allowed = limit();
++        while (pending.length && offscreenSlices < allowed) {
++            var item = pending.shift();
++            if (distanceOf(item.docId, item.pageIndex) > 0) {
++                offscreenSlices++;
++            }
++            item.resume();
++        }
++        scheduleTick();
++    };
++    return {
++        attach: function (task, docId, pageIndex) {
++            if (!task || typeof window === 'undefined' || !window.requestAnimationFrame) {
++                return;
++            }
++            task.onContinue = function (resume) {
++                if (distanceOf(docId, pageIndex) === 0) {
++                    resume();
++                    return;
++                }
++                if (offscreenSlices < limit()) {
++                    offscreenSlices++;
++                    scheduleTick();
++                    resume();
++                    return;
++                }
++                pending.push({ docId: docId, pageIndex: pageIndex, resume: resume });
++                scheduleTick();
++            };
++        },
++        setVisible: function (docId, visibleStart, visibleEnd) {
++            var view = views.get(docId) || { lastScroll: 0 };
++            view.visibleStart = visibleStart;
++            view.visibleEnd = visibleEnd;
++            views.set(docId, view);
++        },
++        noteScroll: function (docId) {
++            var view = views.get(docId);
++            if (view) {
++                view.lastScroll = now();
++            }
++        },
++        forget: function (docId) {
++            views.delete(docId);
++            // Let abandoned tasks run to their cancellation check.
++            var remaining = pending;
++            pending = [];
++            remaining.forEach(function (item) { return item.docId === docId ? item.resume() : pending.push(item); });
++        },
++    };
++})();
  var useRenderQueue = function (_a) {
      var doc = _a.doc;
      var numPages = doc.numPages;
-@@ -596,9 +597,11 @@ var useRenderQueue = function (_a) {
+@@ -596,9 +801,11 @@ var useRenderQueue = function (_a) {
          }); });
      }, [docId]);
      var latestRef = React__namespace.useRef({
@@ -23,7 +230,7 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
          visibilities: initialPageVisibilities,
      });
      var markNotRendered = function () {
-@@ -607,22 +610,45 @@ var useRenderQueue = function (_a) {
+@@ -607,22 +814,45 @@ var useRenderQueue = function (_a) {
          }
      };
      var markRendered = function (pageIndex) {
@@ -79,7 +286,7 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
          for (var i = 0; i < numPages; i++) {
              if (i < startIndex || i > endIndex) {
                  latestRef.current.visibilities[i].visibility = OUT_OF_RANGE_VISIBILITY;
-@@ -637,38 +663,41 @@ var useRenderQueue = function (_a) {
+@@ -637,38 +867,41 @@ var useRenderQueue = function (_a) {
          latestRef.current.visibilities[pageIndex].visibility = visibility;
      };
      var getHighestPriorityPage = function () {
@@ -115,11 +322,11 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
 -            if (visiblePages[i].renderStatus === PageRenderStatus.NotRenderedYet) {
 -                return visiblePages[i].pageIndex;
 -            }
--        }
+         }
 -        if (lastVisiblePage + 1 < numPages &&
 -            latestRef.current.visibilities[lastVisiblePage + 1].renderStatus !== PageRenderStatus.Rendered) {
 -            return lastVisiblePage + 1;
-         }
+-        }
 -        else if (firstVisiblePage - 1 >= 0 &&
 -            latestRef.current.visibilities[firstVisiblePage - 1].renderStatus !== PageRenderStatus.Rendered) {
 -            return firstVisiblePage - 1;
@@ -142,25 +349,34 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
          isInRange: isInRange,
          markNotRendered: markNotRendered,
          markRendered: markRendered,
-@@ -2018,6 +2047,7 @@ var CanvasLayer = function (_a) {
-     var canvasLayerRef = _a.canvasLayerRef, height = _a.height, page = _a.page, pageIndex = _a.pageIndex, plugins = _a.plugins, rotation = _a.rotation, scale = _a.scale, width = _a.width, onRenderCanvasCompleted = _a.onRenderCanvasCompleted;
+@@ -2015,9 +2248,10 @@ var roundToDivide = function (a, b) {
+ 
+ var MAX_CANVAS_SIZE = 4096 * 4096;
+ var CanvasLayer = function (_a) {
+-    var canvasLayerRef = _a.canvasLayerRef, height = _a.height, page = _a.page, pageIndex = _a.pageIndex, plugins = _a.plugins, rotation = _a.rotation, scale = _a.scale, width = _a.width, onRenderCanvasCompleted = _a.onRenderCanvasCompleted;
++    var canvasLayerRef = _a.canvasLayerRef, docId = _a.docId, height = _a.height, page = _a.page, pageIndex = _a.pageIndex, plugins = _a.plugins, previewKey = _a.previewKey, rotation = _a.rotation, scale = _a.scale, width = _a.width, onRenderCanvasCompleted = _a.onRenderCanvasCompleted;
      var renderTask = React__namespace.useRef();
      useIsomorphicLayoutEffect(function () {
 +        var disposed = false;
          var task = renderTask.current;
          if (task) {
              task.cancel();
-@@ -2054,6 +2084,9 @@ var CanvasLayer = function (_a) {
+@@ -2053,7 +2287,14 @@ var CanvasLayer = function (_a) {
+         var canvasContext = canvasEle.getContext('2d', { alpha: false });
          var transform = shouldScaleByCSS || outputScale !== 1 ? [possibleScale, 0, 0, possibleScale, 0, 0] : null;
          renderTask.current = page.render({ canvasContext: canvasContext, transform: transform, viewport: viewport });
++        paintScheduler.attach(renderTask.current, docId, pageIndex);
          renderTask.current.promise.then(function () {
 +            if (disposed) {
 +                return;
 +            }
++            if (previewKey) {
++                storePreviewFromCanvas(previewKey, canvasEle, viewport.width, viewport.height);
++            }
              canvasEle.hidden = false;
              canvasEle.setAttribute('data-testid', "core__canvas-layer-".concat(pageIndex));
              plugins.forEach(function (plugin) {
-@@ -2069,9 +2102,13 @@ var CanvasLayer = function (_a) {
+@@ -2069,9 +2310,13 @@ var CanvasLayer = function (_a) {
              });
              onRenderCanvasCompleted();
          }, function () {
@@ -175,7 +391,59 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
              if (canvasEle) {
                  canvasEle.width = 0;
                  canvasEle.height = 0;
-@@ -2125,6 +2162,7 @@ var TextLayer = function (_a) {
+@@ -2111,6 +2356,51 @@ var SvgLayer = function (_a) {
+     return React__namespace.createElement("div", { className: "rpv-core__svg-layer", ref: containerRef });
+ };
+ 
++// Text layers now mount and unmount as pages move in and out of the text
++// window, so keep the extracted content per page proxy instead of asking the
++// worker again every time.
++var textContentCache = new WeakMap();
++var getCachedTextContent = function (page) {
++    var cached = textContentCache.get(page);
++    if (cached) {
++        return cached;
++    }
++    var request = Promise.resolve(page.getTextContent());
++    textContentCache.set(page, request);
++    request.catch(function () {
++        if (textContentCache.get(page) === request) {
++            textContentCache.delete(page);
++        }
++    });
++    return request;
++};
++var PreviewLayer = function (_a) {
++    var cacheKey = _a.cacheKey, height = _a.height, pageIndex = _a.pageIndex, version = _a.version, width = _a.width;
++    var canvasRef = React__namespace.useRef();
++    useIsomorphicLayoutEffect(function () {
++        var canvasEle = canvasRef.current;
++        var source = previewCache.get(cacheKey);
++        if (!canvasEle || !source) {
++            return;
++        }
++        canvasEle.width = source.width;
++        canvasEle.height = source.height;
++        var context = canvasEle.getContext('2d', { alpha: false });
++        if (context && typeof context.drawImage === 'function') {
++            context.drawImage(source, 0, 0);
++        }
++        return function () {
++            canvasEle.width = 0;
++            canvasEle.height = 0;
++        };
++    }, [cacheKey, version]);
++    // Reuses the canvas-layer class so theme filters apply to the preview too.
++    return (React__namespace.createElement("div", { className: "rpv-core__canvas-layer rpv-core__preview-layer", "data-testid": "core__preview-layer-".concat(pageIndex), style: {
++            height: "".concat(height, "px"),
++            width: "".concat(width, "px"),
++        } },
++        React__namespace.createElement("canvas", { ref: canvasRef, style: { display: 'block', height: '100%', width: '100%' } })));
++};
+ var TextLayer = function (_a) {
+     var containerRef = _a.containerRef, page = _a.page, pageIndex = _a.pageIndex, plugins = _a.plugins, rotation = _a.rotation, scale = _a.scale, onRenderTextCompleted = _a.onRenderTextCompleted;
+     var renderTask = React__namespace.useRef();
+@@ -2125,6 +2415,7 @@ var TextLayer = function (_a) {
          breaks.forEach(function (br) { return containerEle.removeChild(br); });
      };
      useIsomorphicLayoutEffect(function () {
@@ -183,17 +451,19 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
          var task = renderTask.current;
          if (task) {
              task.cancel();
-@@ -2146,6 +2184,9 @@ var TextLayer = function (_a) {
+@@ -2145,7 +2436,10 @@ var TextLayer = function (_a) {
+                 });
              }
          });
-         page.getTextContent().then(function (textContent) {
+-        page.getTextContent().then(function (textContent) {
++        getCachedTextContent(page).then(function (textContent) {
 +            if (disposed) {
 +                return;
 +            }
              empty();
              renderTask.current = PdfJsApi__namespace.renderTextLayer({
                  container: containerEle,
-@@ -2154,6 +2195,9 @@ var TextLayer = function (_a) {
+@@ -2154,6 +2448,9 @@ var TextLayer = function (_a) {
                  viewport: viewport,
              });
              renderTask.current.promise.then(function () {
@@ -203,7 +473,7 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
                  containerEle.setAttribute('data-testid', "core__text-layer-".concat(pageIndex));
                  var spans = [].slice.call(containerEle.children);
                  spans.forEach(function (span) {
-@@ -2173,12 +2217,15 @@ var TextLayer = function (_a) {
+@@ -2173,12 +2470,15 @@ var TextLayer = function (_a) {
                  });
                  onRenderTextCompleted();
              }, function () {
@@ -221,7 +491,16 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
              empty();
              (_a = renderTask.current) === null || _a === void 0 ? void 0 : _a.cancel();
          };
-@@ -2201,14 +2248,6 @@ var PageLayer = function (_a) {
+@@ -2187,7 +2487,7 @@ var TextLayer = function (_a) {
+ };
+ 
+ var PageLayer = function (_a) {
+-    var doc = _a.doc, measureRef = _a.measureRef, outlines = _a.outlines, pageIndex = _a.pageIndex, pageRotation = _a.pageRotation, pageSize = _a.pageSize, plugins = _a.plugins, renderPage = _a.renderPage, renderQueueKey = _a.renderQueueKey, rotation = _a.rotation, scale = _a.scale, shouldRender = _a.shouldRender, viewMode = _a.viewMode, onExecuteNamedAction = _a.onExecuteNamedAction, onJumpFromLinkAnnotation = _a.onJumpFromLinkAnnotation, onJumpToDest = _a.onJumpToDest, onRenderCompleted = _a.onRenderCompleted, onRotatePage = _a.onRotatePage;
++    var doc = _a.doc, keepFull = _a.keepFull !== false, textLayerEnabled = _a.textLayerEnabled !== false, measureRef = _a.measureRef, outlines = _a.outlines, pageIndex = _a.pageIndex, pageRotation = _a.pageRotation, pageSize = _a.pageSize, plugins = _a.plugins, renderPage = _a.renderPage, renderQueueKey = _a.renderQueueKey, rotation = _a.rotation, scale = _a.scale, shouldRender = _a.shouldRender, viewMode = _a.viewMode, onExecuteNamedAction = _a.onExecuteNamedAction, onJumpFromLinkAnnotation = _a.onJumpFromLinkAnnotation, onJumpToDest = _a.onJumpToDest, onRenderCompleted = _a.onRenderCompleted, onRotatePage = _a.onRotatePage;
+     var isMounted = useIsMounted();
+     var _b = React__namespace.useState(null), page = _b[0], setPage = _b[1];
+     var _c = React__namespace.useState(false), canvasLayerRendered = _c[0], setCanvasLayerRendered = _c[1];
+@@ -2201,14 +2501,9 @@ var PageLayer = function (_a) {
      var h = isVertical ? scaledHeight : scaledWidth;
      var rotationValue = (pageSize.rotation + rotation + pageRotation) % 360;
      var renderQueueKeyRef = React__namespace.useRef(0);
@@ -233,13 +512,31 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
 -            }
 -        });
 -    };
++    var docId = doc.loadingTask.docId;
++    var previewKey = previewCache.key(docId, pageIndex, rotationValue);
++    var _pv = React__namespace.useState(0), previewVersion = _pv[0], setPreviewVersion = _pv[1];
      var defaultPageRenderer = function (props) { return (React__namespace.createElement(React__namespace.Fragment, null,
          props.canvasLayer.children,
          props.textLayer.children,
-@@ -2230,12 +2269,24 @@ var PageLayer = function (_a) {
+@@ -2230,12 +2525,43 @@ var PageLayer = function (_a) {
          setTextLayerRendered(false);
      }, [pageRotation, rotation, scale]);
      React__namespace.useEffect(function () {
++        if (!textLayerEnabled) {
++            setTextLayerRendered(false);
++        }
++    }, [textLayerEnabled]);
++    React__namespace.useEffect(function () {
++        if (previewCache.has(previewKey)) {
++            setPreviewVersion(function (version) { return version + 1; });
++        }
++        return previewCache.subscribe(previewKey, function () {
++            if (isMounted.current) {
++                setPreviewVersion(function (version) { return version + 1; });
++            }
++        });
++    }, [previewKey]);
++    React__namespace.useEffect(function () {
 +        var disposed = false;
          if (shouldRender && isMounted.current && !page) {
 -            determinePageInstance();
@@ -251,29 +548,75 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
 +            });
          }
 -    }, [shouldRender, page]);
-+        else if (!shouldRender && page && !(canvasLayerRendered && textLayerRendered)) {
++        else if (!shouldRender && page && (!canvasLayerRendered || !keepFull)) {
++            // Preempted before finishing, or far enough away that the full
++            // canvas is released and the preview bitmap takes over again.
 +            setPage(null);
 +            setCanvasLayerRendered(false);
 +            setTextLayerRendered(false);
 +        }
 +        return function () { disposed = true; };
-+    }, [shouldRender, page, canvasLayerRendered, textLayerRendered, renderQueueKey]);
++    }, [shouldRender, page, canvasLayerRendered, keepFull, renderQueueKey]);
++    // The full-resolution canvas alone completes a queue job. Text layers are
++    // built independently, and only next to the viewport.
      React__namespace.useEffect(function () {
 -        if (canvasLayerRendered && textLayerRendered) {
-+        if (shouldRender && canvasLayerRendered && textLayerRendered) {
++        if (shouldRender && canvasLayerRendered) {
              if (renderQueueKey !== renderQueueKeyRef.current) {
                  setPage(null);
                  setCanvasLayerRendered(false);
-@@ -2245,7 +2296,7 @@ var PageLayer = function (_a) {
+@@ -2245,7 +2571,8 @@ var PageLayer = function (_a) {
                  onRenderCompleted(pageIndex);
              }
          }
 -    }, [canvasLayerRendered, textLayerRendered]);
-+    }, [shouldRender, canvasLayerRendered, textLayerRendered, renderQueueKey]);
++    }, [shouldRender, canvasLayerRendered, renderQueueKey]);
++    var hasPreview = previewVersion >= 0 && previewCache.has(previewKey);
      return (React__namespace.createElement("div", { className: classNames({
              'rpv-core__page-layer': true,
              'rpv-core__page-layer--dual': viewMode === exports.ViewMode.DualPage,
-@@ -3086,7 +3137,7 @@ var useVirtual = function (_a) {
+@@ -2254,7 +2581,7 @@ var PageLayer = function (_a) {
+         }), "data-testid": "core__page-layer-".concat(pageIndex), ref: measureRef, style: {
+             height: "".concat(h, "px"),
+             width: "".concat(w, "px"),
+-        } }, !page ? (React__namespace.createElement(Spinner, { testId: "core__page-layer-loading-".concat(pageIndex) })) : (React__namespace.createElement(React__namespace.Fragment, null,
++        } }, hasPreview && !canvasLayerRendered ? (React__namespace.createElement(PreviewLayer, { cacheKey: previewKey, height: h, pageIndex: pageIndex, version: previewVersion, width: w })) : null, !page ? (hasPreview ? null : React__namespace.createElement(Spinner, { testId: "core__page-layer-loading-".concat(pageIndex) })) : (React__namespace.createElement(React__namespace.Fragment, null,
+         renderPageLayer({
+             annotationLayer: {
+                 attrs: {},
+@@ -2262,7 +2589,7 @@ var PageLayer = function (_a) {
+             },
+             canvasLayer: {
+                 attrs: {},
+-                children: (React__namespace.createElement(CanvasLayer, { canvasLayerRef: canvasLayerRef, height: h, page: page, pageIndex: pageIndex, plugins: plugins, rotation: rotationValue, scale: scale, width: w, onRenderCanvasCompleted: handleRenderCanvasCompleted })),
++                children: (React__namespace.createElement(CanvasLayer, { canvasLayerRef: canvasLayerRef, docId: docId, height: h, page: page, pageIndex: pageIndex, plugins: plugins, previewKey: previewKey, rotation: rotationValue, scale: scale, width: w, onRenderCanvasCompleted: handleRenderCanvasCompleted })),
+             },
+             canvasLayerRendered: canvasLayerRendered,
+             doc: doc,
+@@ -2276,7 +2603,7 @@ var PageLayer = function (_a) {
+             },
+             textLayer: {
+                 attrs: {},
+-                children: (React__namespace.createElement(TextLayer, { containerRef: textLayerRef, page: page, pageIndex: pageIndex, plugins: plugins, rotation: rotationValue, scale: scale, onRenderTextCompleted: handleRenderTextCompleted })),
++                children: !textLayerEnabled ? null : (React__namespace.createElement(TextLayer, { containerRef: textLayerRef, page: page, pageIndex: pageIndex, plugins: plugins, rotation: rotationValue, scale: scale, onRenderTextCompleted: handleRenderTextCompleted })),
+             },
+             textLayerRendered: textLayerRendered,
+             width: w,
+@@ -2299,6 +2626,13 @@ var PageLayer = function (_a) {
+         })))));
+ };
+ 
++// Inner re-renders on every scroll event. Skip pages whose rendering inputs
++// did not change; Inner passes stable callbacks so ignoring them is safe.
++var PAGE_LAYER_COMPARED_PROPS = ['doc', 'keepFull', 'outlines', 'pageIndex', 'pageRotation', 'pageSize', 'plugins', 'renderPage', 'renderQueueKey', 'rotation', 'scale', 'shouldRender', 'textLayerEnabled', 'viewMode'];
++var MemoPageLayer = React__namespace.memo(PageLayer, function (prev, next) {
++    return PAGE_LAYER_COMPARED_PROPS.every(function (key) { return prev[key] === next[key]; });
++});
++
+ var getFileExt = function (url) {
+     var str = url.split(/\./).pop();
+     return str ? str.toLowerCase() : '';
+@@ -3086,7 +3420,7 @@ var useVirtual = function (_a) {
          maxVisbilityItem = clamp(0, numberOfItems - 1, maxVisbilityItem);
          var maxVisbilityIndex = maxVisbilityItem;
          var _b = setRenderRange({
@@ -282,7 +625,7 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
              numPages: numberOfItems,
              startPage: start,
          }), startPage = _b.startPage, endPage = _b.endPage;
-@@ -3116,9 +3167,11 @@ var useVirtual = function (_a) {
+@@ -3116,9 +3450,11 @@ var useVirtual = function (_a) {
          return {
              startPage: startPage,
              endPage: endPage,
@@ -295,7 +638,7 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
      var virtualItems = React__namespace.useMemo(function () {
          var virtualItems = [];
          var _loop_1 = function (i) {
-@@ -3252,6 +3305,8 @@ var useVirtual = function (_a) {
+@@ -3252,6 +3588,8 @@ var useVirtual = function (_a) {
          isSmoothScrolling: isSmoothScrolling,
          startPage: startPage,
          endPage: endPage,
@@ -304,7 +647,7 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
          maxVisbilityIndex: maxVisbilityIndex,
          virtualItems: virtualItems,
          getContainerStyles: getContainerStyles,
-@@ -3637,7 +3692,7 @@ var Inner = function (_a) {
+@@ -3637,9 +3975,145 @@ var Inner = function (_a) {
          jumpToPage: function (pageIndex) { return jumpToPage(pageIndex); },
          targetRef: pagesRef,
      });
@@ -312,8 +655,154 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
 +    var _j = React__namespace.useState([]), renderPageIndexes = _j[0], setRenderPageIndexes = _j[1];
      var _k = React__namespace.useState(0), renderQueueKey = _k[0], setRenderQueueKey = _k[1];
      var renderQueue = useRenderQueue({ doc: doc });
++    // --- Tiered pre-rendering -------------------------------------------
++    // Mounted pages outside the full-resolution window get a small preview
++    // bitmap, rendered one at a time in scroll-direction order. Rendering it
++    // also warms the pdf.js operator list, so the later full render of the
++    // same page only has to paint.
++    var isInnerMounted = useIsMounted();
++    var previewJobsRef = React__namespace.useRef(new Map());
++    var previewFailedRef = React__namespace.useRef(new Set());
++    var previewWindowRef = React__namespace.useRef({ start: 0, end: -1, visibleStart: 0, visibleEnd: 0, direction: 1 });
++    var latestRenderRef = React__namespace.useRef({});
++    var schedulePreviewsRef = React__namespace.useRef(function () { });
++    var pageCallbacksRef = React__namespace.useRef({});
++    var stablePageCallbacks = React__namespace.useMemo(function () { return ({
++        onExecuteNamedAction: function (action) { return pageCallbacksRef.current.executeNamedAction(action); },
++        onJumpFromLinkAnnotation: function (destination) { return pageCallbacksRef.current.handleJumpFromLinkAnnotation(destination); },
++        onJumpToDest: function (destination) { return pageCallbacksRef.current.jumpToDestination(destination); },
++        onRenderCompleted: function (pageIndex) { return pageCallbacksRef.current.handlePageRenderCompleted(pageIndex); },
++        onRotatePage: function (pageIndex, direction) { return pageCallbacksRef.current.rotatePage(pageIndex, direction); },
++    }); }, []);
++    var getPageRotationValue = function (pageIndex) {
++        var latest = latestRenderRef.current;
++        var pageRotation = latest.pagesRotation && latest.pagesRotation.has(pageIndex) ? latest.pagesRotation.get(pageIndex) : 0;
++        return (pageSizes[pageIndex].rotation + latest.rotation + pageRotation) % 360;
++    };
++    var getPreviewPriority = function (pageIndex) {
++        var win = previewWindowRef.current;
++        var distance = getRenderDistance(pageIndex, win.visibleStart, win.visibleEnd);
++        var ahead = win.direction > 0 ? pageIndex > win.visibleEnd : pageIndex < win.visibleStart;
++        return distance * (ahead ? 1 : 2);
++    };
++    var startPreview = function (pageIndex) {
++        var rotationValue = getPageRotationValue(pageIndex);
++        var key = previewCache.key(docId, pageIndex, rotationValue);
++        var previewScale = latestRenderRef.current.scale * PREVIEW_RATIO;
++        var job = { cancelled: false, task: null };
++        job.cancel = function () {
++            job.cancelled = true;
++            if (job.task) {
++                job.task.cancel();
++            }
++        };
++        previewJobsRef.current.set(pageIndex, job);
++        var finish = function (failed) {
++            if (previewJobsRef.current.get(pageIndex) !== job) {
++                return;
++            }
++            previewJobsRef.current.delete(pageIndex);
++            if (failed) {
++                previewFailedRef.current.add(pageIndex);
++            }
++            if (isInnerMounted.current) {
++                schedulePreviewsRef.current();
++            }
++        };
++        getPage(doc, pageIndex).then(function (pdfPage) {
++            if (job.cancelled || !isInnerMounted.current) {
++                return;
++            }
++            var viewport = pdfPage.getViewport({ rotation: rotationValue, scale: previewScale });
++            var target = createPreviewCanvas(viewport.width, viewport.height);
++            if (!target) {
++                finish(true);
++                return;
++            }
++            if (target.ratio < 1) {
++                viewport = pdfPage.getViewport({ rotation: rotationValue, scale: previewScale * target.ratio });
++            }
++            job.task = pdfPage.render({ canvasContext: target.context, viewport: viewport });
++            paintScheduler.attach(job.task, docId, pageIndex);
++            job.task.promise.then(function () {
++                if (!job.cancelled) {
++                    previewCache.set(key, target.canvas);
++                }
++                finish(false);
++            }, function () {
++                finish(!job.cancelled);
++            });
++        });
++    };
++    var schedulePreviews = function () {
++        var win = previewWindowRef.current;
++        var jobs = previewJobsRef.current;
++        jobs.forEach(function (job, pageIndex) {
++            if (pageIndex < win.start || pageIndex > win.end) {
++                job.cancel();
++                jobs.delete(pageIndex);
++            }
++        });
++        if (jobs.size >= MAX_PREVIEW_JOBS) {
++            return;
++        }
++        var candidates = [];
++        for (var i = Math.max(0, win.start); i <= Math.min(numPages - 1, win.end); i++) {
++            if (!jobs.has(i) && !previewFailedRef.current.has(i) && !previewCache.has(previewCache.key(docId, i, getPageRotationValue(i)))) {
++                candidates.push(i);
++            }
++        }
++        candidates.sort(function (a, b) { return getPreviewPriority(a) - getPreviewPriority(b) || win.direction * (b - a); });
++        for (var c = 0; c < candidates.length && jobs.size < MAX_PREVIEW_JOBS; c++) {
++            startPreview(candidates[c]);
++        }
++    };
++    schedulePreviewsRef.current = schedulePreviews;
++    // The queue only schedules full-resolution renders close to the viewport;
++    // the rest of the mounted window is covered by previews.
++    var applyRenderWindow = function (startPage, endPage) {
++        var visibleStart = virtualizer.visibleStartPage;
++        var visibleEnd = virtualizer.visibleEndPage;
++        var win = previewWindowRef.current;
++        if (visibleStart !== win.visibleStart) {
++            win.direction = visibleStart > win.visibleStart ? 1 : -1;
++        }
++        win.start = startPage;
++        win.end = endPage;
++        win.visibleStart = visibleStart;
++        win.visibleEnd = visibleEnd;
++        paintScheduler.setVisible(docId, visibleStart, visibleEnd);
++        var fullStart = Math.max(startPage, visibleStart - FULL_RENDER_BEHIND);
++        var fullEnd = Math.max(fullStart, Math.min(endPage, visibleEnd + FULL_RENDER_AHEAD));
++        renderQueue.setRange(fullStart, fullEnd, visibleStart, visibleEnd);
++    };
++    React__namespace.useEffect(function () {
++        var pagesEle = pagesRef.current;
++        var handleScroll = function () { paintScheduler.noteScroll(docId); };
++        if (pagesEle) {
++            pagesEle.addEventListener('scroll', handleScroll, { passive: true });
++        }
++        return function () {
++            if (pagesEle) {
++                pagesEle.removeEventListener('scroll', handleScroll);
++            }
++            previewJobsRef.current.forEach(function (job) { job.cancel(); });
++            previewJobsRef.current.clear();
++            paintScheduler.forget(docId);
++        };
++    }, [docId]);
      React__namespace.useEffect(function () {
-@@ -3806,7 +3861,7 @@ var Inner = function (_a) {
+         return function () {
+             clearPagesCache();
+@@ -3677,6 +4151,7 @@ var Inner = function (_a) {
+         sizes: sizes,
+         viewMode: currentViewMode,
+     });
++    latestRenderRef.current = { pagesRotation: pagesRotation, rotation: rotation, scale: scale };
+     var handlePagesResize = useDebounceCallback(function () {
+         if (!keepSpecialZoomLevelRef.current ||
+             stateRef.current.fullScreenMode !== exports.FullScreenMode.Normal ||
+@@ -3806,7 +4281,7 @@ var Inner = function (_a) {
          setViewerState(__assign(__assign({}, stateRef.current), { pagesRotation: updateRotations, rotatedPage: pageIndex }));
          onRotatePage({ direction: direction, doc: doc, pageIndex: pageIndex, rotation: finalRotation });
          renderQueue.markRendering(pageIndex);
@@ -322,25 +811,37 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
      }, []);
      var switchScrollMode = React__namespace.useCallback(function (scrollMode) {
          setViewerState(__assign(__assign({}, stateRef.current), { scrollMode: scrollMode }));
-@@ -3927,7 +3982,7 @@ var Inner = function (_a) {
+@@ -3927,7 +4402,7 @@ var Inner = function (_a) {
          }
          var startPage = virtualizer.startPage, endPage = virtualizer.endPage, virtualItems = virtualizer.virtualItems;
          renderQueue.markNotRendered();
 -        renderQueue.setRange(startPage, endPage);
-+        renderQueue.setRange(startPage, endPage, virtualizer.visibleStartPage, virtualizer.visibleEndPage);
++        applyRenderWindow(startPage, endPage);
          var _loop_1 = function (i) {
              var item = virtualItems.find(function (item) { return item.index === i; });
              if (item) {
-@@ -3997,7 +4052,7 @@ var Inner = function (_a) {
+@@ -3938,6 +4413,7 @@ var Inner = function (_a) {
+             _loop_1(i);
+         }
+         renderNextPage();
++        schedulePreviews();
+     }, [currentViewMode]);
+     useIsomorphicLayoutEffect(function () {
+         var latestPage = stateRef.current.pageIndex;
+@@ -3997,7 +4473,7 @@ var Inner = function (_a) {
          }
          setCurrentPage(currentPage);
          setViewerState(__assign(__assign({}, stateRef.current), { pageIndex: currentPage }));
 -        renderQueue.setRange(startPage, endPage);
-+        renderQueue.setRange(startPage, endPage, virtualizer.visibleStartPage, virtualizer.visibleEndPage);
++        applyRenderWindow(startPage, endPage);
          var _loop_2 = function (i) {
              var item = virtualItems.find(function (item) { return item.index === i; });
              if (item) {
-@@ -4011,6 +4066,8 @@ var Inner = function (_a) {
+@@ -4008,9 +4484,12 @@ var Inner = function (_a) {
+             _loop_2(i);
+         }
+         renderNextPage();
++        schedulePreviews();
      }, [
          virtualizer.startPage,
          virtualizer.endPage,
@@ -349,7 +850,7 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
          virtualizer.isSmoothScrolling,
          virtualizer.maxVisbilityIndex,
          fullScreen.fullScreenMode,
-@@ -4023,11 +4080,20 @@ var Inner = function (_a) {
+@@ -4023,11 +4502,20 @@ var Inner = function (_a) {
          renderNextPage();
      }, [renderQueueKey]);
      var renderNextPage = function () {
@@ -373,12 +874,30 @@ index 4c477a22f98afe893bc2c3ebb098e00a59dcbc12..d346305727911b5affc30bb57a0e30a6
      };
      var executeNamedAction = function (action) {
          var previousPage = currentPage - 1;
-@@ -4122,7 +4188,7 @@ var Inner = function (_a) {
+@@ -4047,8 +4535,17 @@ var Inner = function (_a) {
+                 break;
+         }
+     };
++    pageCallbacksRef.current = {
++        executeNamedAction: executeNamedAction,
++        handleJumpFromLinkAnnotation: handleJumpFromLinkAnnotation,
++        handlePageRenderCompleted: handlePageRenderCompleted,
++        jumpToDestination: jumpToDestination,
++        rotatePage: rotatePage,
++    };
+     var renderViewer = React__namespace.useCallback(function () {
+         var virtualItems = virtualizer.virtualItems;
++        var visibleStart = virtualizer.visibleStartPage;
++        var visibleEnd = virtualizer.visibleEndPage;
+         var chunks = [];
+         switch (currentViewMode) {
+             case exports.ViewMode.DualPage:
+@@ -4122,7 +4619,7 @@ var Inner = function (_a) {
                              scrollMode: currentScrollMode,
                              viewMode: currentViewMode,
                          })) },
 -                        React__namespace.createElement(PageLayer, { doc: doc, measureRef: item.measureRef, outlines: outlines, pageIndex: item.index, pageRotation: pagesRotation.has(item.index) ? pagesRotation.get(item.index) : 0, pageSize: pageSizes[item.index], plugins: plugins, renderPage: renderPage, renderQueueKey: renderQueueKey, rotation: rotation, scale: scale, shouldRender: renderPageIndex === item.index, viewMode: currentViewMode, onExecuteNamedAction: executeNamedAction, onJumpFromLinkAnnotation: handleJumpFromLinkAnnotation, onJumpToDest: jumpToDestination, onRenderCompleted: handlePageRenderCompleted, onRotatePage: rotatePage })));
-+                        React__namespace.createElement(PageLayer, { doc: doc, measureRef: item.measureRef, outlines: outlines, pageIndex: item.index, pageRotation: pagesRotation.has(item.index) ? pagesRotation.get(item.index) : 0, pageSize: pageSizes[item.index], plugins: plugins, renderPage: renderPage, renderQueueKey: renderQueueKey, rotation: rotation, scale: scale, shouldRender: renderPageIndexes.indexOf(item.index) !== -1, viewMode: currentViewMode, onExecuteNamedAction: executeNamedAction, onJumpFromLinkAnnotation: handleJumpFromLinkAnnotation, onJumpToDest: jumpToDestination, onRenderCompleted: handlePageRenderCompleted, onRotatePage: rotatePage })));
++                        React__namespace.createElement(MemoPageLayer, { doc: doc, keepFull: isWithinWindow(item.index, visibleStart, visibleEnd, KEEP_FULL_BEHIND, KEEP_FULL_AHEAD), measureRef: item.measureRef, outlines: outlines, pageIndex: item.index, pageRotation: pagesRotation.has(item.index) ? pagesRotation.get(item.index) : 0, pageSize: pageSizes[item.index], plugins: plugins, renderPage: renderPage, renderQueueKey: renderQueueKey, rotation: rotation, scale: scale, shouldRender: renderPageIndexes.indexOf(item.index) !== -1, textLayerEnabled: isWithinWindow(item.index, visibleStart, visibleEnd, TEXT_LAYER_BEHIND, TEXT_LAYER_AHEAD), viewMode: currentViewMode, onExecuteNamedAction: stablePageCallbacks.onExecuteNamedAction, onJumpFromLinkAnnotation: stablePageCallbacks.onJumpFromLinkAnnotation, onJumpToDest: stablePageCallbacks.onJumpToDest, onRenderCompleted: stablePageCallbacks.onRenderCompleted, onRotatePage: stablePageCallbacks.onRotatePage })));
                  }))); }))),
              },
          };
@@ -386,7 +905,10 @@ diff --git a/lib/index.js b/lib/index.js
 index fd31b71e282ff3e7d2371062f29896c459922713..539adb457fd588eef2c5f31314f9ebbad76a86b0 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -11,5 +11,2 @@
+@@ -8,8 +8,5 @@
+ 
+ 'use strict';
+ 
 -if (process.env.NODE_ENV === 'production') {
 -    module.exports = require('./cjs/core.min.js');
 -} else {

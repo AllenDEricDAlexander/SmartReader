@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { createRenderRange } from './renderRange';
 
 describe('createRenderRange', () => {
-  it('keeps twenty pages behind and ahead of one visible page', () => {
+  it('keeps eight pages behind and sixteen ahead of one visible page', () => {
     const renderRange = createRenderRange();
 
     expect(renderRange({ startPage: 20, endPage: 20, numPages: 100 })).toEqual({
-      startPage: 0,
-      endPage: 40,
+      startPage: 12,
+      endPage: 36,
     });
   });
 
@@ -15,16 +15,16 @@ describe('createRenderRange', () => {
     const renderRange = createRenderRange();
 
     expect(renderRange({ startPage: 20, endPage: 20, numPages: 100 })).toEqual({
-      startPage: 0,
-      endPage: 40,
+      startPage: 12,
+      endPage: 36,
     });
     expect(renderRange({ startPage: 28, endPage: 28, numPages: 100 })).toEqual({
-      startPage: 8,
-      endPage: 48,
+      startPage: 20,
+      endPage: 44,
     });
     expect(renderRange({ startPage: 27, endPage: 27, numPages: 100 })).toEqual({
-      startPage: 7,
-      endPage: 47,
+      startPage: 19,
+      endPage: 43,
     });
   });
 
@@ -32,12 +32,12 @@ describe('createRenderRange', () => {
     const renderRange = createRenderRange();
 
     expect(renderRange({ startPage: 20, endPage: 20, numPages: 200 })).toEqual({
-      startPage: 0,
-      endPage: 40,
+      startPage: 12,
+      endPage: 36,
     });
     expect(renderRange({ startPage: 150, endPage: 150, numPages: 200 })).toEqual({
-      startPage: 130,
-      endPage: 170,
+      startPage: 142,
+      endPage: 166,
     });
   });
 
@@ -45,8 +45,8 @@ describe('createRenderRange', () => {
     const renderRange = createRenderRange();
 
     expect(renderRange({ startPage: 20, endPage: 21, numPages: 100 })).toEqual({
-      startPage: 0,
-      endPage: 41,
+      startPage: 12,
+      endPage: 37,
     });
   });
 
@@ -63,12 +63,12 @@ describe('createRenderRange', () => {
     const renderRange = createRenderRange();
 
     expect(renderRange({ startPage: 0, endPage: 0, numPages: 100 })).toEqual({
-      startPage: -20,
-      endPage: 20,
+      startPage: -8,
+      endPage: 16,
     });
     expect(renderRange({ startPage: 99, endPage: 99, numPages: 100 })).toEqual({
-      startPage: 79,
-      endPage: 119,
+      startPage: 91,
+      endPage: 115,
     });
   });
 });

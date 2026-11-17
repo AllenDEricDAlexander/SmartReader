@@ -25,7 +25,7 @@ type RenderQueue = {
 // code and its real page layers without exporting internals in the application.
 function loadViewerInternals(pdfApi: Record<string, unknown> = {}) {
   const source = readFileSync(join(dirname(viewerEntry), 'cjs/core.js'), 'utf8');
-  return runInNewContext(`${source}\n({ useRenderQueue, Inner });`, {
+  return runInNewContext(`${source}\n({ useRenderQueue, Inner, paintScheduler });`, {
     require: (id: string) => id === 'react' ? React : id === 'pdfjs-dist' ? pdfApi : require(id),
     exports: {},
     window,
@@ -35,6 +35,12 @@ function loadViewerInternals(pdfApi: Record<string, unknown> = {}) {
   }) as {
     useRenderQueue(props: { doc: { numPages: number; loadingTask: { docId: string } } }): RenderQueue;
     Inner: React.ComponentType<Record<string, unknown>>;
+    paintScheduler: {
+      attach(task: { onContinue?: (resume: () => void) => void }, docId: string, page: number): void;
+      setVisible(docId: string, start: number, end: number): void;
+      noteScroll(docId: string): void;
+      forget(docId: string): void;
+    };
   };
 }
 
@@ -63,6 +69,10 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+// Full canvases render at the viewer scale (1 here, 600px wide); previews at a
+// fraction of it.
+const isPreview = (viewport: { width: number }) => viewport.width < 600;
+
 function mockViewerLayout() {
   class Observer {
     observe() {}
@@ -78,7 +88,9 @@ function mockViewerLayout() {
 
 function renderSlowViewer(delayFirstPage = false) {
   mockViewerLayout();
-  const tasks = new Map<number, ReturnType<typeof deferred<void>> & { cancel: ReturnType<typeof vi.fn> }>();
+  type Task = ReturnType<typeof deferred<void>> & { cancel: ReturnType<typeof vi.fn> };
+  const tasks = new Map<number, Task>();
+  const previews = new Map<number, Task>();
   const firstText = deferred<{ items: never[]; styles: object; pageIndex: number }>();
   const renderTextLayer = vi.fn(({ container }: { container: HTMLElement; textContentSource: { pageIndex: number } }) => {
     container.appendChild(document.createElement('span'));
@@ -93,10 +105,10 @@ function renderSlowViewer(delayFirstPage = false) {
     }),
     getAnnotations: async () => [],
     getTextContent: () => pageIndex === 0 ? firstText.promise : Promise.resolve({ items: [], styles: {}, pageIndex }),
-    render: () => {
+    render: ({ viewport }: { viewport: { width: number } }) => {
       const task = deferred<void>();
       const cancel = vi.fn(() => task.reject(new Error('Rendering cancelled')));
-      tasks.set(pageIndex, { ...task, cancel });
+      (isPreview(viewport) ? previews : tasks).set(pageIndex, { ...task, cancel });
       return { promise: task.promise, cancel };
     },
   });
@@ -120,7 +132,7 @@ function renderSlowViewer(delayFirstPage = false) {
     onPageChange={vi.fn()}
   />);
   return {
-    ...view, tasks, getPage, renderTextLayer, onCanvasLayerRender,
+    ...view, tasks, previews, getPage, renderTextLayer, onCanvasLayerRender,
     pages: screen.getByTestId('core__inner-pages'),
     resolveFirstPage: () => firstPage.resolve(createPage(0)),
     resolveFirstText: () => firstText.resolve({ items: [], styles: {}, pageIndex: 0 }),
@@ -231,16 +243,16 @@ describe('PDF page render scheduling', () => {
     for (const task of view.tasks.values()) expect(task.cancel).toHaveBeenCalledOnce();
   });
 
-  it('finishes both twenty-page sides while the current canvas is still pending', async () => {
+  it('renders full canvases only near the viewport and text layers right next to it', async () => {
     const view = renderSlowViewer();
     await waitFor(() => expect(view.tasks.size).toBe(3));
     fireEvent.scroll(view.pages, { target: { scrollTop: 50_000 } });
     await waitFor(() => expect(view.tasks.has(52)).toBe(true));
     const completed = new Set<number>();
-    while (completed.size < 40) {
+    for (;;) {
       const batch = [...view.tasks.entries()].filter(([page, task]) =>
-        page >= 30 && page <= 70 && page !== 50 && !completed.has(page) && task.cancel.mock.calls.length === 0);
-      expect(batch.length).toBeGreaterThan(0);
+        page >= 42 && page !== 50 && !completed.has(page) && task.cancel.mock.calls.length === 0);
+      if (!batch.length) break;
       expect(batch.length).toBeLessThanOrEqual(2);
       await act(async () => {
         for (const [page, task] of batch) {
@@ -249,16 +261,45 @@ describe('PDF page render scheduling', () => {
         }
       });
     }
-    for (let page = 30; page <= 70; page += 1) {
-      if (page === 50) continue;
-      expect(screen.getByTestId(`core__canvas-layer-${page}`)).toBeInTheDocument();
-      expect(screen.getByTestId(`core__text-layer-${page}`)).toBeInTheDocument();
-    }
-    expect(screen.queryByTestId('core__canvas-layer-50')).not.toBeInTheDocument();
+    // Two behind, five ahead of the visible page; the current page is pending.
+    expect([...completed].sort((a, b) => a - b)).toEqual([48, 49, 51, 52, 53, 54, 55]);
+    for (const page of completed) expect(screen.getByTestId(`core__canvas-layer-${page}`)).toBeInTheDocument();
+    for (const page of [49, 51, 52]) expect(screen.getByTestId(`core__text-layer-${page}`)).toBeInTheDocument();
+    for (const page of [48, 53, 54, 55]) expect(screen.queryByTestId(`core__text-layer-${page}`)).not.toBeInTheDocument();
+    // The rest of the mounted window (8 behind, 16 ahead) waits for previews.
+    expect(screen.getByTestId('core__page-layer-42')).toBeInTheDocument();
+    expect(screen.getByTestId('core__page-layer-66')).toBeInTheDocument();
+    expect(screen.queryByTestId('core__page-layer-41')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('core__page-layer-67')).not.toBeInTheDocument();
+    expect(view.tasks.has(60)).toBe(false);
+
     const nextCanvas = screen.getByTestId('core__canvas-layer-51');
     fireEvent.scroll(view.pages, { target: { scrollTop: 51_000 } });
     expect(screen.getByTestId('core__canvas-layer-51')).toBe(nextCanvas);
     expect(view.tasks.get(50)?.cancel).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('pre-renders previews for the mounted window in scroll direction order, one at a time', async () => {
+    const view = renderSlowViewer();
+    await waitFor(() => expect(view.tasks.size).toBe(3));
+    fireEvent.scroll(view.pages, { target: { scrollTop: 50_000 } });
+    const order: number[] = [];
+    for (;;) {
+      await waitFor(() => expect([...view.previews.entries()].filter(([page, task]) =>
+        page >= 42 && !order.includes(page) && task.cancel.mock.calls.length === 0).length).toBeLessThanOrEqual(1));
+      const next = [...view.previews.entries()].find(([page, task]) =>
+        page >= 42 && !order.includes(page) && task.cancel.mock.calls.length === 0);
+      if (!next) break;
+      order.push(next[0]);
+      await act(async () => { next[1].resolve(); });
+    }
+    expect(order.slice(0, 6)).toEqual([50, 51, 52, 49, 53, 54]);
+    expect([...order].sort((a, b) => a - b)).toEqual(Array.from({ length: 25 }, (_, i) => i + 42));
+    // A preview replaces the spinner without waiting for a full canvas.
+    expect(screen.getByTestId('core__preview-layer-66')).toBeInTheDocument();
+    expect(screen.queryByTestId('core__page-layer-loading-66')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('core__canvas-layer-66')).not.toBeInTheDocument();
     view.unmount();
   });
 
@@ -295,7 +336,7 @@ describe('PDF page render scheduling', () => {
     expect(view.tasks.get(5)?.cancel).toHaveBeenCalledOnce();
   });
 
-  it('completes real canvas and text layers for the entire window before any further scrolling', async () => {
+  it('keeps nearby full canvases across small scrolls and releases distant ones', async () => {
     mockViewerLayout();
     const started: number[] = [];
     const { Inner } = loadViewerInternals({
@@ -315,8 +356,8 @@ describe('PDF page render scheduling', () => {
         }),
         getAnnotations: async () => [],
         getTextContent: async () => ({ items: [], styles: {} }),
-        render: () => {
-          started.push(number - 1);
+        render: ({ viewport }: { viewport: { width: number } }) => {
+          if (!isPreview(viewport)) started.push(number - 1);
           return { promise: Promise.resolve(), cancel: vi.fn() };
         },
       }),
@@ -340,30 +381,68 @@ describe('PDF page render scheduling', () => {
     const pages = screen.getByTestId('core__inner-pages');
     fireEvent.scroll(pages, { target: { scrollTop: 50_000 } });
 
-    await waitFor(() => expect(screen.getByTestId('core__canvas-layer-70')).toBeInTheDocument(), { timeout: 5000 });
-    await waitFor(() => expect(screen.getByTestId('core__text-layer-30')).toBeInTheDocument(), { timeout: 5000 });
-    expect(started.slice(0, 5)).toEqual([50, 51, 52, 49, 53]);
-    expect(started).toHaveLength(41);
-    expect(screen.queryByTestId('core__page-layer-29')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('core__page-layer-71')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('core__canvas-layer-55')).toBeInTheDocument(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByTestId('core__canvas-layer-48')).toBeInTheDocument(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByTestId('core__preview-layer-66')).toBeInTheDocument(), { timeout: 5000 });
+    const firstWindow = started.filter((page) => page >= 42);
+    expect(firstWindow.slice(0, 5)).toEqual([50, 51, 52, 49, 53]);
+    expect([...firstWindow].sort((a, b) => a - b)).toEqual([48, 49, 50, 51, 52, 53, 54, 55]);
+    expect(screen.getByTestId('core__text-layer-49')).toBeInTheDocument();
+    expect(screen.queryByTestId('core__text-layer-48')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('core__page-layer-41')).not.toBeInTheDocument();
     expect(pages.scrollTop).toBe(50_000);
 
+    const count = started.length;
     const nextCanvas = screen.getByTestId('core__canvas-layer-51');
     fireEvent.scroll(pages, { target: { scrollTop: 51_000 } });
-    await waitFor(() => expect(screen.getByTestId('core__text-layer-71')).toBeInTheDocument(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByTestId('core__canvas-layer-56')).toBeInTheDocument(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByTestId('core__text-layer-53')).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.queryByTestId('core__text-layer-49')).not.toBeInTheDocument();
     expect(screen.getByTestId('core__canvas-layer-51')).toBe(nextCanvas);
-    expect(started.slice(41)).toEqual([71]);
-    expect(screen.queryByTestId('core__page-layer-30')).not.toBeInTheDocument();
+    expect(started.slice(count)).toEqual([56]);
+    // 48 left the full window but is still kept.
+    expect(screen.getByTestId('core__canvas-layer-48')).toBeInTheDocument();
 
     fireEvent.scroll(pages, { target: { scrollTop: 50_000 } });
-    await waitFor(() => expect(screen.getByTestId('core__text-layer-30')).toBeInTheDocument(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByTestId('core__text-layer-49')).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByTestId('core__canvas-layer-51')).toBe(nextCanvas);
-    expect(started.slice(42)).toEqual([30]);
+    expect(started.slice(count)).toEqual([56]);
+
+    fireEvent.scroll(pages, { target: { scrollTop: 60_000 } });
+    await waitFor(() => expect(screen.getByTestId('core__canvas-layer-65')).toBeInTheDocument(), { timeout: 5000 });
+    // Far behind the keep window: the full canvas is released, the preview stays.
+    expect(screen.queryByTestId('core__canvas-layer-51')).not.toBeInTheDocument();
+    expect(screen.getByTestId('core__preview-layer-55')).toBeInTheDocument();
 
     fireEvent.scroll(pages, { target: { scrollTop: 150_000 } });
-    await waitFor(() => expect(screen.getByTestId('core__text-layer-130')).toBeInTheDocument(), { timeout: 5000 });
-    expect(started.slice(43, 48)).toEqual([150, 151, 152, 149, 153]);
-    expect(started).toHaveLength(84);
-    expect(screen.queryByTestId('core__page-layer-50')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('core__canvas-layer-155')).toBeInTheDocument(), { timeout: 5000 });
+    expect(started.filter((page) => page >= 140).slice(0, 5)).toEqual([150, 151, 152, 149, 153]);
+    expect(screen.queryByTestId('core__page-layer-60')).not.toBeInTheDocument();
   }, 15000);
+  it('paints visible pages immediately and throttles offscreen paint slices, harder while scrolling', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => { frames.push(callback); return frames.length; });
+    const { paintScheduler } = loadViewerInternals();
+    paintScheduler.setVisible('doc', 10, 10);
+    const resumed: number[] = [];
+    const slice = (page: number) => {
+      const task: { onContinue?: (resume: () => void) => void } = {};
+      paintScheduler.attach(task, 'doc', page);
+      task.onContinue!(() => resumed.push(page));
+    };
+    [11, 12, 13, 14, 15, 10].forEach(slice);
+    // Idle: three offscreen slices per frame; the visible page never waits.
+    expect(resumed).toEqual([11, 12, 13, 10]);
+    frames.shift()!(0);
+    expect(resumed).toEqual([11, 12, 13, 10, 14, 15]);
+
+    frames.splice(0).forEach((frame) => frame(0));
+    paintScheduler.noteScroll('doc');
+    [16, 17, 18, 10].forEach(slice);
+    expect(resumed.slice(6)).toEqual([16, 10]);
+    frames.shift()!(0);
+    expect(resumed.slice(6)).toEqual([16, 10, 17]);
+    paintScheduler.forget('doc');
+    expect(resumed.slice(6)).toEqual([16, 10, 17, 18]);
+  });
 });
