@@ -321,6 +321,7 @@ describe('PdfViewerBridge', () => {
     expect(styles).toMatch(
       /:root\[data-theme="eye-care"\] \.pdf-viewer-bridge \.pdfViewer \.canvasWrapper > canvas,\s*:root\[data-theme="eye-care"\] \.pdf-viewer-bridge \.pdf-page-preview\s*{\s*filter:\s*var\(--sr-eye-care-filter, none\);\s*}/,
     );
+    expect(styles).toMatch(/\.pdf-viewer-container\s*{[^}]*position:\s*absolute;/s);
   });
 
   it('ignores renderer callbacks from a replaced URL even when the session id is reused', () => {
