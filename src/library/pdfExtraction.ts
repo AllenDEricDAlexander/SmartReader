@@ -17,11 +17,11 @@ export async function extractPdf(
     throw abortError();
   }
   if (!GlobalWorkerOptions.workerSrc) {
-    GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
+    GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
   }
 
   // PDF.js transfers its input buffer to the worker; the library still owns its copy.
-  const task = getDocument({ data: bytes.slice(), password, ...pdfDocumentAssets, isEvalSupported: false });
+  const task = getDocument({ data: bytes.slice(), password, ...pdfDocumentAssets });
   let destruction: Promise<void> | undefined;
   const destroy = () => (destruction ??= task.destroy());
   let rejectAborted: (error: Error) => void = () => undefined;
@@ -101,9 +101,12 @@ function extractMetadata(
   const info = embedded.info as Record<string, unknown>;
   // PDF.js exposes nonstandard Info dictionary entries under Custom, retaining
   // the producer's original field casing rather than promoting them to info.
-  const customInfo = info.Custom && typeof info.Custom === 'object' && !Array.isArray(info.Custom)
-    ? new Map(Object.entries(info.Custom).map(([key, value]) => [key.toLowerCase(), value]))
-    : new Map<string, unknown>();
+  const customEntries = info.Custom instanceof Map
+    ? Array.from(info.Custom.entries())
+    : info.Custom && typeof info.Custom === 'object' && !Array.isArray(info.Custom)
+      ? Object.entries(info.Custom)
+      : [];
+  const customInfo = new Map(customEntries.map(([key, value]) => [String(key).toLowerCase(), value]));
   const xmp = (key: string): unknown => embedded.metadata?.get(key);
   const openingText = pages.slice(0, 2).map((page) => page.text).join('\n');
   const metadata = emptyMetadata();

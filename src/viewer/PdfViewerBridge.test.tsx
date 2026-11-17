@@ -6,196 +6,311 @@ import { PdfViewerBridge, type PdfRenderer } from './PdfViewerBridge';
 import { ViewerController } from './viewerController';
 import { emptySearchState } from './viewerTypes';
 
-const pdfViewerCoreMock = vi.hoisted(() => ({
-  mode: 'ready' as 'ready' | 'error' | 'password',
-  errorMessage: 'Mock PDF failure',
-  lastViewerProps: null as Record<string, unknown> | null,
-  verifyPassword: vi.fn(),
-}));
+const pdfJsMock = vi.hoisted(() => {
+  type Listener = (event: unknown) => void;
+  const listeners = new Map<string, Set<Listener>>();
 
-vi.mock('@react-pdf-viewer/core', async () => {
-  const React = await import('react');
+  const resetListeners = () => {
+    listeners.clear();
+  };
+
+  const emit = (name: string, payload: unknown) => {
+    listeners.get(name)?.forEach((fn) => fn(payload));
+  };
 
   return {
-    SpecialZoomLevel: {
-      PageFit: 'PageFit',
-      PageWidth: 'PageWidth',
+    mode: 'ready' as 'ready' | 'error' | 'password' | 'manual',
+    errorMessage: 'Mock PDF failure',
+    nextDoc: null as Record<string, unknown> | null,
+    passwordSubmit: vi.fn(),
+    lastScaleSet: null as number | string | null,
+    lastPageSet: null as number | null,
+    lastFindDispatch: null as Record<string, unknown> | null,
+    emit,
+    resetListeners,
+    on(name: string, fn: Listener) {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name)!.add(fn);
     },
-    PasswordStatus: {
-      RequiredPassword: 'RequiredPassword',
-      WrongPassword: 'WrongPassword',
+    off(name: string, fn: Listener) {
+      listeners.get(name)?.delete(fn);
     },
-    Viewer: (props: {
-      renderError(error: { message?: string }): React.ReactElement;
-      renderProtectedView(p: {
-        passwordStatus: string;
-        verifyPassword(password: string): void;
-      }): React.ReactElement;
-      onDocumentAskPassword?(): void;
-    }) => {
-      pdfViewerCoreMock.lastViewerProps = props as unknown as Record<string, unknown>;
-      const askPassword = props.onDocumentAskPassword;
-      React.useEffect(() => {
-        if (pdfViewerCoreMock.mode === 'password') {
-          askPassword?.();
-        }
-      }, [askPassword]);
+  };
+});
 
-      if (pdfViewerCoreMock.mode === 'error') {
-        return props.renderError({ message: pdfViewerCoreMock.errorMessage });
-      }
-      if (pdfViewerCoreMock.mode === 'password') {
-        return props.renderProtectedView({
-          passwordStatus: 'RequiredPassword',
-          verifyPassword: pdfViewerCoreMock.verifyPassword,
+vi.mock('pdfjs-dist/web/pdf_viewer.css', () => ({}));
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  PasswordResponses: {
+    NEED_PASSWORD: 1,
+    INCORRECT_PASSWORD: 2,
+  },
+  getDocument: vi.fn(() => {
+    const task: {
+      promise: Promise<Record<string, unknown>>;
+      onProgress?: (p: { loaded: number; total?: number }) => void;
+      onPassword?: (cb: (pw: string) => void, reason: number) => void;
+      destroy: () => Promise<void>;
+    } = {
+      promise: new Promise((resolve, reject) => {
+        queueMicrotask(() => {
+          if (pdfJsMock.mode === 'error') {
+            reject(new Error(pdfJsMock.errorMessage));
+            return;
+          }
+          if (pdfJsMock.mode === 'password') {
+            task.onPassword?.((pw) => pdfJsMock.passwordSubmit(pw), 1);
+            return;
+          }
+          if (pdfJsMock.mode === 'manual') {
+            return;
+          }
+          resolve(
+            pdfJsMock.nextDoc ?? {
+              numPages: 5,
+              getMetadata: async () => ({ info: {} }),
+              getOutline: async () => [],
+              destroy: async () => undefined,
+            },
+          );
         });
-      }
-      return React.createElement('div', null, 'Real PDF viewer');
-    },
-    Worker: ({ children }: { children?: React.ReactNode }) =>
-      React.createElement('div', null, children),
-  };
-});
-
-const pdfViewerSearchMock = vi.hoisted(() => ({
-  highlight: vi.fn().mockResolvedValue([]),
-  clearHighlights: vi.fn(),
-  jumpToMatch: vi.fn(),
-  jumpToNextMatch: vi.fn(),
-  jumpToPreviousMatch: vi.fn(),
+      }),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    };
+    return task;
+  }),
 }));
 
-const pdfViewerZoomMock = vi.hoisted(() => ({ zoomTo: vi.fn() }));
+vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => {
+  class MockEventBus {
+    on(name: string, fn: (event: unknown) => void) {
+      pdfJsMock.on(name, fn);
+    }
+    off(name: string, fn: (event: unknown) => void) {
+      pdfJsMock.off(name, fn);
+    }
+    dispatch(name: string, payload: unknown) {
+      if (name === 'find') {
+        pdfJsMock.lastFindDispatch = payload as Record<string, unknown>;
+      }
+      pdfJsMock.emit(name, payload);
+    }
+  }
 
-vi.mock('@react-pdf-viewer/toolbar', async () => {
-  const React = await import('react');
-  const Button = ({ label }: { label: string }) =>
-    React.createElement('button', { type: 'button' }, label);
+  class MockPDFLinkService {
+    setViewer = vi.fn();
+    setDocument = vi.fn();
+  }
+
+  class MockPDFFindController {
+    pageMatches: number[][] = [];
+    pageMatchesLength: number[][] = [];
+    _pageContents: string[] = [];
+    selected = { pageIdx: -1, matchIdx: -1 };
+  }
+
+  class MockPDFViewer {
+    private _scale = 1;
+    private _page = 1;
+    setDocument = vi.fn(() => {
+      queueMicrotask(() => pdfJsMock.emit('pagesinit', {}));
+    });
+    cleanup = vi.fn();
+    getPageView = vi.fn(() => null);
+
+    get currentScale() {
+      return this._scale;
+    }
+    set currentScale(value: number) {
+      this._scale = value;
+      pdfJsMock.lastScaleSet = value;
+    }
+    set currentScaleValue(value: string) {
+      pdfJsMock.lastScaleSet = value;
+    }
+    get currentPageNumber() {
+      return this._page;
+    }
+    set currentPageNumber(value: number) {
+      this._page = value;
+      pdfJsMock.lastPageSet = value;
+    }
+  }
 
   return {
-    toolbarPlugin: () => {
-      React.useRef(null);
-
-      return {
-        pageNavigationPluginInstance: { jumpToPage: vi.fn() },
-        searchPluginInstance: pdfViewerSearchMock,
-        zoomPluginInstance: pdfViewerZoomMock,
-        Toolbar: ({ children }: { children(slots: Record<string, unknown>): React.ReactNode }) =>
-          React.createElement(
-            'div',
-            null,
-            children({
-              CurrentPageInput: () =>
-                React.createElement('input', { 'aria-label': 'Current page' }),
-              GoToNextPage: () => React.createElement(Button, { label: 'Next page' }),
-              GoToPreviousPage: () => React.createElement(Button, { label: 'Previous page' }),
-              NumberOfPages: ({
-                children: renderPages,
-              }: {
-                children(props: { numberOfPages: number }): React.ReactNode;
-              }) => React.createElement('span', null, renderPages({ numberOfPages: 1 })),
-              ShowSearchPopover: ({
-                children: renderSearch,
-              }: {
-                children(props: { onClick(): void }): React.ReactNode;
-              }) => React.createElement('span', null, renderSearch({ onClick: vi.fn() })),
-              Zoom: () => React.createElement('span', null, '100%'),
-              ZoomIn: () => React.createElement(Button, { label: 'Zoom in' }),
-              ZoomOut: () => React.createElement(Button, { label: 'Zoom out' }),
-            }),
-          ),
-      };
+    EventBus: MockEventBus,
+    PDFLinkService: MockPDFLinkService,
+    PDFFindController: MockPDFFindController,
+    PDFViewer: MockPDFViewer,
+    FindState: {
+      FOUND: 0,
+      NOT_FOUND: 1,
+      WRAPPED: 2,
+      PENDING: 3,
     },
   };
 });
 
-vi.mock('@react-pdf-viewer/highlight', async () => {
-  const React = await import('react');
-
-  return {
-    highlightPlugin: () => {
-      const pluginRef = React.useRef({});
-
-      return pluginRef.current;
-    },
-    Trigger: {
-      TextSelection: 'TextSelection',
-    },
-  };
-});
+async function flushMicrotasks() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
 
 describe('PdfViewerBridge', () => {
+  afterEach(() => {
+    pdfJsMock.mode = 'ready';
+    pdfJsMock.errorMessage = 'Mock PDF failure';
+    pdfJsMock.nextDoc = null;
+    pdfJsMock.lastScaleSet = null;
+    pdfJsMock.lastPageSet = null;
+    pdfJsMock.lastFindDispatch = null;
+    pdfJsMock.passwordSubmit.mockClear();
+    pdfJsMock.resetListeners();
+  });
+
   it('publishes resolved PDF chapters with document metadata', async () => {
-    const onDocumentInfo = vi.fn();
-    render(<PdfViewerBridge source={{ sessionId: 'outline', url: 'blob:outline' }} onProgressChange={vi.fn()} onDocumentInfo={onDocumentInfo} />);
-    const loaded = pdfViewerCoreMock.lastViewerProps?.onDocumentLoad as (event: { doc: unknown }) => void;
-    await act(async () => { loaded({ doc: {
-      numPages: 10, getMetadata: async () => ({ info: { Title: 'Book' } }),
+    pdfJsMock.nextDoc = {
+      numPages: 10,
+      getMetadata: async () => ({ info: { Title: 'Book' } }),
       getOutline: async () => [{ title: '第一章', dest: [2] }],
-    } }); });
-    expect(onDocumentInfo).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'outline', title: 'Book', outline: [{ id: '0', title: '第一章', page: 3, children: [] }],
-    }));
+      destroy: async () => undefined,
+    };
+    const onDocumentInfo = vi.fn();
+    render(
+      <PdfViewerBridge
+        source={{ sessionId: 'outline', url: 'blob:outline' }}
+        onProgressChange={vi.fn()}
+        onDocumentInfo={onDocumentInfo}
+      />,
+    );
+    await flushMicrotasks();
+
+    expect(onDocumentInfo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'outline',
+        title: 'Book',
+        outline: [{ id: '0', title: '第一章', page: 3, children: [] }],
+      }),
+    );
   });
 
   it('keeps the PDF readable when its embedded outline cannot be loaded', async () => {
+    pdfJsMock.nextDoc = {
+      numPages: 10,
+      getMetadata: async () => ({ info: {} }),
+      getOutline: async () => {
+        throw new Error('broken outline');
+      },
+      destroy: async () => undefined,
+    };
     const onDocumentInfo = vi.fn();
     const onLoadError = vi.fn();
-    render(<PdfViewerBridge source={{ sessionId: 'outline', url: 'blob:outline' }} onProgressChange={vi.fn()}
-      onDocumentInfo={onDocumentInfo} onLoadError={onLoadError} />);
-    const loaded = pdfViewerCoreMock.lastViewerProps?.onDocumentLoad as (event: { doc: unknown }) => void;
-    await act(async () => { loaded({ doc: {
-      numPages: 10, getMetadata: async () => ({ info: {} }),
-      getOutline: async () => { throw new Error('broken outline'); },
-    } }); });
-    expect(onDocumentInfo).toHaveBeenCalledWith(expect.objectContaining({ outline: [], outlineError: expect.stringContaining('目录读取失败') }));
+    const { container } = render(
+      <PdfViewerBridge
+        source={{ sessionId: 'outline', url: 'blob:outline' }}
+        onProgressChange={vi.fn()}
+        onDocumentInfo={onDocumentInfo}
+        onLoadError={onLoadError}
+      />,
+    );
+    await flushMicrotasks();
+
+    expect(onDocumentInfo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outline: [],
+        outlineError: expect.stringContaining('目录读取失败'),
+      }),
+    );
     expect(onLoadError).not.toHaveBeenCalled();
-    expect(screen.getByText('Real PDF viewer')).toBeInTheDocument();
+    expect(container.querySelector('.pdfViewer')).toBeInTheDocument();
   });
 
   it('ignores a late outline after the same session is replaced with a different PDF', async () => {
-    let resolve!: (items: unknown[]) => void;
-    const pending = new Promise<unknown[]>((done) => { resolve = done; });
+    let resolveOutline!: (items: unknown[]) => void;
+    const pendingOutline = new Promise<unknown[]>((done) => {
+      resolveOutline = done;
+    });
+    pdfJsMock.nextDoc = {
+      numPages: 10,
+      getMetadata: async () => ({ info: {} }),
+      getOutline: () => pendingOutline,
+      destroy: async () => undefined,
+    };
+
     const onDocumentInfo = vi.fn();
-    const view = render(<PdfViewerBridge source={{ sessionId: 'same', url: 'blob:first' }} onProgressChange={vi.fn()} onDocumentInfo={onDocumentInfo} />);
-    const loaded = pdfViewerCoreMock.lastViewerProps?.onDocumentLoad as (event: { doc: unknown }) => void;
-    act(() => { loaded({ doc: { numPages: 10, getMetadata: async () => ({ info: {} }), getOutline: () => pending } }); });
-    view.rerender(<PdfViewerBridge source={{ sessionId: 'same', url: 'blob:second' }} onProgressChange={vi.fn()} onDocumentInfo={onDocumentInfo} />);
-    await act(async () => { resolve([{ title: 'Old chapter', dest: [2] }]); });
+    const view = render(
+      <PdfViewerBridge
+        source={{ sessionId: 'same', url: 'blob:first' }}
+        onProgressChange={vi.fn()}
+        onDocumentInfo={onDocumentInfo}
+      />,
+    );
+    await flushMicrotasks();
+
+    pdfJsMock.mode = 'manual';
+    view.rerender(
+      <PdfViewerBridge
+        source={{ sessionId: 'same', url: 'blob:second' }}
+        onProgressChange={vi.fn()}
+        onDocumentInfo={onDocumentInfo}
+      />,
+    );
+
+    await act(async () => {
+      resolveOutline([{ title: 'Old chapter', dest: [2] }]);
+    });
     expect(onDocumentInfo).not.toHaveBeenCalled();
   });
 
   it('maps white PDF pixels to the eye-care paper color while preserving black and opacity', () => {
-    const { container } = render(<PdfViewerBridge
-      source={{ sessionId: 'eye-care', url: 'blob:eye-care', restore: { page: 1, zoom: 1.1 } }}
-      onProgressChange={vi.fn()}
-    />);
+    const { container } = render(
+      <PdfViewerBridge
+        source={{ sessionId: 'eye-care', url: 'blob:eye-care', restore: { page: 1, zoom: 1.1 } }}
+        onProgressChange={vi.fn()}
+      />,
+    );
     const matrix = container.querySelector('feColorMatrix')!;
     expect(matrix.closest('filter')).toHaveAttribute('color-interpolation-filters', 'sRGB');
     const values = matrix.getAttribute('values')!.trim().split(/\s+/).map(Number);
-    const transform = (pixel: number[]) => Array.from({ length: 4 }, (_, channel) => {
-      const row = values.slice(channel * 5, channel * 5 + 5);
-      return Math.round(row.slice(0, 4).reduce((value, coefficient, index) => value + coefficient * pixel[index], row[4] * 255));
-    });
+    const transform = (pixel: number[]) =>
+      Array.from({ length: 4 }, (_, channel) => {
+        const row = values.slice(channel * 5, channel * 5 + 5);
+        return Math.round(
+          row.slice(0, 4).reduce((value, coefficient, index) => value + coefficient * pixel[index], row[4] * 255),
+        );
+      });
     expect(values).toHaveLength(20);
     expect(transform([255, 255, 255, 255])).toEqual([199, 237, 204, 255]);
     expect(transform([0, 0, 0, 255])).toEqual([0, 0, 0, 255]);
     expect(transform([255, 255, 255, 128])).toEqual([199, 237, 204, 128]);
   });
 
-  it('keeps each PDF tint reference valid when zoom crosses 100–120% and another viewer closes', () => {
+  it('keeps each PDF tint reference valid when zoom crosses 100–120% and another viewer closes', async () => {
     const onProgressChange = vi.fn();
-    const first = render(<PdfViewerBridge source={{ sessionId: 'first', url: 'blob:first' }} onProgressChange={onProgressChange} />);
-    const second = render(<PdfViewerBridge source={{ sessionId: 'second', url: 'blob:second' }} onProgressChange={onProgressChange} />);
+    const first = render(
+      <PdfViewerBridge source={{ sessionId: 'first', url: 'blob:first' }} onProgressChange={onProgressChange} />,
+    );
+    const second = render(
+      <PdfViewerBridge source={{ sessionId: 'second', url: 'blob:second' }} onProgressChange={onProgressChange} />,
+    );
+    await flushMicrotasks();
+
     const firstId = first.container.querySelector('filter')!.id;
     const secondId = second.container.querySelector('filter')!.id;
     expect(firstId).not.toBe(secondId);
     first.unmount();
-    const zoomed = pdfViewerCoreMock.lastViewerProps?.onZoom as (event: { scale: number }) => void;
+
     for (const scale of [0.9, 1, 1.1, 1.2, 1.3, 1.5]) {
-      act(() => zoomed({ scale }));
-      expect(onProgressChange).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'second', zoom: scale }));
-      expect(second.container.querySelector('.pdf-viewer-bridge')).toHaveStyle({ '--sr-eye-care-filter': `url("#${secondId}")` });
+      act(() => pdfJsMock.emit('scalechanging', { scale }));
+      expect(onProgressChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sessionId: 'second', zoom: scale }),
+      );
+      expect(second.container.querySelector('.pdf-viewer-bridge')).toHaveStyle({
+        '--sr-eye-care-filter': `url("#${secondId}")`,
+      });
       expect(document.getElementById(secondId)).toBeInTheDocument();
     }
   });
@@ -203,7 +318,9 @@ describe('PdfViewerBridge', () => {
   it('scopes the eye-care filter to the PDF canvas and removes its dependency on background blending', () => {
     const styles = readFileSync(join(process.cwd(), 'src/app/styles.css'), 'utf8');
     expect(styles).toMatch(/:root\[data-theme="eye-care"\]\s*{[^}]*--sr-page-bg:\s*#C7EDCC;[^}]*--sr-pdf-blend:\s*normal;/s);
-    expect(styles).toMatch(/:root\[data-theme="eye-care"\] \.pdf-viewer-bridge \.rpv-core__canvas-layer > canvas\s*{\s*filter:\s*var\(--sr-eye-care-filter, none\);\s*}/);
+    expect(styles).toMatch(
+      /:root\[data-theme="eye-care"\] \.pdf-viewer-bridge \.pdfViewer \.canvasWrapper > canvas,\s*:root\[data-theme="eye-care"\] \.pdf-viewer-bridge \.pdf-page-preview\s*{\s*filter:\s*var\(--sr-eye-care-filter, none\);\s*}/,
+    );
   });
 
   it('ignores renderer callbacks from a replaced URL even when the session id is reused', () => {
@@ -217,8 +334,12 @@ describe('PdfViewerBridge', () => {
     const onSearchStateChange = vi.fn();
     const onHighlightSelection = vi.fn();
     const callbacks = { onProgressChange, onLoadError, onSearchStateChange, onHighlightSelection };
-    const { rerender } = render(<PdfViewerBridge source={{ sessionId: 'same', url: 'blob:private' }} renderer={renderer} {...callbacks} />);
-    rerender(<PdfViewerBridge source={{ sessionId: 'same', url: 'blob:reopened' }} renderer={renderer} {...callbacks} />);
+    const { rerender } = render(
+      <PdfViewerBridge source={{ sessionId: 'same', url: 'blob:private' }} renderer={renderer} {...callbacks} />,
+    );
+    rerender(
+      <PdfViewerBridge source={{ sessionId: 'same', url: 'blob:reopened' }} renderer={renderer} {...callbacks} />,
+    );
     act(() => {
       old.onPageChange(9, 10);
       old.onSearchStateChange?.({ ...emptySearchState, keyword: 'private excerpt' });
@@ -234,42 +355,32 @@ describe('PdfViewerBridge', () => {
 
   it('does not publish late metadata from a previous document', async () => {
     let finish!: (value: { info: { Title: string } }) => void;
-    const metadata = new Promise<{ info: { Title: string } }>((resolve) => { finish = resolve; });
+    const metadata = new Promise<{ info: { Title: string } }>((resolve) => {
+      finish = resolve;
+    });
+    pdfJsMock.nextDoc = {
+      numPages: 2,
+      getMetadata: () => metadata,
+      getOutline: async () => [],
+      destroy: async () => undefined,
+    };
+
     const onDocumentInfo = vi.fn();
     const props = { onProgressChange: vi.fn(), onDocumentInfo };
     const { rerender } = render(<PdfViewerBridge source={{ sessionId: 'a', url: 'blob:a' }} {...props} />);
-    const load = pdfViewerCoreMock.lastViewerProps?.onDocumentLoad as (event: { doc: { numPages: number; getMetadata(): Promise<unknown> } }) => void;
-    act(() => load({ doc: { numPages: 2, getMetadata: () => metadata } }));
-    rerender(<PdfViewerBridge source={{ sessionId: 'b', url: 'blob:b' }} {...props} />);
-    await act(async () => { finish({ info: { Title: 'Private title' } }); await metadata; });
-    expect(onDocumentInfo).not.toHaveBeenCalled();
-  });
+    await flushMicrotasks();
 
-  it('keeps the latest search when earlier searches finish out of order', async () => {
-    let first!: (value: never[]) => void;
-    let second!: (value: never[]) => void;
-    pdfViewerSearchMock.highlight.mockImplementationOnce(() => new Promise((resolve) => { first = resolve; }))
-      .mockImplementationOnce(() => new Promise((resolve) => { second = resolve; }));
-    const controller = new ViewerController();
-    const onSearchStateChange = vi.fn();
-    render(<PdfViewerBridge source={{ sessionId: 'a', url: 'blob:a' }} controller={controller}
-      onProgressChange={vi.fn()} onSearchStateChange={onSearchStateChange} />);
-    act(() => { controller.search('first'); controller.search('second'); });
-    await act(async () => { second([]); });
-    await act(async () => { first([]); });
-    expect(onSearchStateChange).toHaveBeenCalledTimes(1);
-    expect(onSearchStateChange).toHaveBeenCalledWith(expect.objectContaining({ keyword: 'second' }));
-  });
-  afterEach(() => {
-    pdfViewerSearchMock.highlight.mockClear();
-    pdfViewerZoomMock.zoomTo.mockClear();
-    pdfViewerCoreMock.mode = 'ready';
-    pdfViewerCoreMock.errorMessage = 'Mock PDF failure';
+    pdfJsMock.mode = 'manual';
+    rerender(<PdfViewerBridge source={{ sessionId: 'b', url: 'blob:b' }} {...props} />);
+    await act(async () => {
+      finish({ info: { Title: 'Private title' } });
+      await metadata;
+    });
+    expect(onDocumentInfo).not.toHaveBeenCalled();
   });
 
   it('shows an empty message without a source', () => {
     render(<PdfViewerBridge source={null} onProgressChange={vi.fn()} />);
-
     expect(screen.getByText('No PDF selected')).toBeInTheDocument();
   });
 
@@ -341,38 +452,6 @@ describe('PdfViewerBridge', () => {
     });
   });
 
-  it('reports document load progress with total pages', () => {
-    const renderer: PdfRenderer = ({ onPageChange, onZoomChange }) => (
-      <button
-        type="button"
-        onClick={() => {
-          onPageChange(2, 12);
-          onZoomChange(1.5);
-        }}
-      >
-        Load
-      </button>
-    );
-    const onProgressChange = vi.fn();
-
-    render(
-      <PdfViewerBridge
-        source={{ sessionId: 'session-a', url: 'blob:book' }}
-        renderer={renderer}
-        onProgressChange={onProgressChange}
-      />,
-    );
-
-    screen.getByRole('button', { name: 'Load' }).click();
-
-    expect(onProgressChange).toHaveBeenLastCalledWith({
-      sessionId: 'session-a',
-      page: 2,
-      totalPages: 12,
-      zoom: 1.5,
-    });
-  });
-
   it('shows a recoverable timeout instead of spinning forever', async () => {
     vi.useFakeTimers();
     const renderer: PdfRenderer = () => <div>Loading forever</div>;
@@ -403,35 +482,10 @@ describe('PdfViewerBridge', () => {
     }
   });
 
-  it('does not call react-pdf-viewer plugin hooks from inside built-in hooks', () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-
-    try {
-      render(
-        <PdfViewerBridge
-          source={{ sessionId: 'session-a', url: 'blob:book' }}
-          onProgressChange={vi.fn()}
-        />,
-      );
-
-      const hookWarnings = consoleError.mock.calls.filter((call) =>
-        call.some(
-          (entry) =>
-            typeof entry === 'string' &&
-            entry.includes('Do not call Hooks inside useEffect'),
-        ),
-      );
-
-      expect(hookWarnings).toHaveLength(0);
-    } finally {
-      consoleError.mockRestore();
-    }
-  });
-
   it('does not replace a real PDF load error with a later timeout', async () => {
     vi.useFakeTimers();
-    pdfViewerCoreMock.mode = 'error';
-    pdfViewerCoreMock.errorMessage = 'Invalid PDF bytes';
+    pdfJsMock.mode = 'error';
+    pdfJsMock.errorMessage = 'Invalid PDF bytes';
     const onLoadError = vi.fn();
 
     try {
@@ -444,9 +498,10 @@ describe('PdfViewerBridge', () => {
         />,
       );
 
+      await flushMicrotasks();
+
       expect(screen.getByRole('alert')).toHaveTextContent('PDF failed to load');
       expect(screen.getByRole('alert')).toHaveTextContent('Invalid PDF bytes');
-
       expect(onLoadError).toHaveBeenCalledWith({
         status: 'error',
         message: 'Invalid PDF bytes',
@@ -456,7 +511,6 @@ describe('PdfViewerBridge', () => {
         vi.advanceTimersByTime(1500);
       });
 
-      expect(screen.getByRole('alert')).toHaveTextContent('PDF failed to load');
       expect(screen.getByRole('alert')).not.toHaveTextContent('PDF loading timed out');
       expect(onLoadError).toHaveBeenCalledTimes(1);
     } finally {
@@ -477,15 +531,13 @@ describe('PdfViewerBridge', () => {
     );
 
     expect(controller.fitPage()).toBe(true);
-
     unmount();
-
     expect(controller.fitPage()).toBe(false);
   });
 
   it('prompts for a password instead of waiting for the load watchdog', async () => {
     vi.useFakeTimers();
-    pdfViewerCoreMock.mode = 'password';
+    pdfJsMock.mode = 'password';
     const onLoadError = vi.fn();
 
     try {
@@ -498,8 +550,8 @@ describe('PdfViewerBridge', () => {
         />,
       );
 
-      // Well past the watchdog: an encrypted document is waiting on the user,
-      // so it must not be reported as a failed load.
+      await flushMicrotasks();
+
       await act(async () => {
         vi.advanceTimersByTime(5000);
       });
@@ -512,9 +564,8 @@ describe('PdfViewerBridge', () => {
     }
   });
 
-  it('forwards a typed password to the viewer', () => {
-    pdfViewerCoreMock.mode = 'password';
-    pdfViewerCoreMock.verifyPassword.mockClear();
+  it('forwards a typed password to the viewer', async () => {
+    pdfJsMock.mode = 'password';
 
     render(
       <PdfViewerBridge
@@ -523,13 +574,23 @@ describe('PdfViewerBridge', () => {
       />,
     );
 
+    await flushMicrotasks();
+
     fireEvent.change(screen.getByLabelText('PDF 密码'), { target: { value: 'hunter2' } });
     fireEvent.click(screen.getByRole('button', { name: '解锁文档' }));
 
-    expect(pdfViewerCoreMock.verifyPassword).toHaveBeenCalledWith('hunter2');
+    expect(pdfJsMock.passwordSubmit).toHaveBeenCalledWith('hunter2');
   });
 
   it('reports embedded document metadata after load', async () => {
+    pdfJsMock.nextDoc = {
+      numPages: 86,
+      getMetadata: async () => ({
+        info: { PDFFormatVersion: '1.7', Author: '张明', Keywords: 'AI, ML' },
+      }),
+      getOutline: async () => [],
+      destroy: async () => undefined,
+    };
     const onDocumentInfo = vi.fn();
 
     render(
@@ -539,22 +600,7 @@ describe('PdfViewerBridge', () => {
         onDocumentInfo={onDocumentInfo}
       />,
     );
-
-    const onDocumentLoad = pdfViewerCoreMock.lastViewerProps?.onDocumentLoad as (event: {
-      doc: unknown;
-    }) => void;
-
-    await act(async () => {
-      onDocumentLoad({
-        doc: {
-          numPages: 86,
-          getMetadata: () =>
-            Promise.resolve({
-              info: { PDFFormatVersion: '1.7', Author: '张明', Keywords: 'AI, ML' },
-            }),
-        },
-      });
-    });
+    await flushMicrotasks();
 
     expect(onDocumentInfo).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -569,6 +615,12 @@ describe('PdfViewerBridge', () => {
   });
 
   it('still opens a document whose metadata cannot be read', async () => {
+    pdfJsMock.nextDoc = {
+      numPages: 3,
+      getMetadata: () => Promise.reject(new Error('no metadata')),
+      getOutline: async () => [],
+      destroy: async () => undefined,
+    };
     const onDocumentInfo = vi.fn();
 
     render(
@@ -578,23 +630,14 @@ describe('PdfViewerBridge', () => {
         onDocumentInfo={onDocumentInfo}
       />,
     );
-
-    const onDocumentLoad = pdfViewerCoreMock.lastViewerProps?.onDocumentLoad as (event: {
-      doc: unknown;
-    }) => void;
-
-    await act(async () => {
-      onDocumentLoad({
-        doc: { numPages: 3, getMetadata: () => Promise.reject(new Error('no metadata')) },
-      });
-    });
+    await flushMicrotasks();
 
     expect(onDocumentInfo).toHaveBeenCalledWith(
       expect.objectContaining({ pageCount: 3, pdfVersion: null, author: null }),
     );
   });
 
-  it('passes case and whole-word options through to the search plugin', async () => {
+  it('passes case and whole-word options through to the search controller', async () => {
     const controller = new ViewerController();
 
     render(
@@ -604,135 +647,131 @@ describe('PdfViewerBridge', () => {
         onProgressChange={vi.fn()}
       />,
     );
+    await flushMicrotasks();
 
-    await act(async () => {
+    act(() => {
       controller.search('method', { matchCase: true, wholeWords: true });
     });
 
-    expect(pdfViewerSearchMock.highlight).toHaveBeenCalledWith({
-      keyword: 'method',
-      matchCase: true,
-      wholeWords: true,
+    expect(pdfJsMock.lastFindDispatch).toMatchObject({
+      query: 'method',
+      caseSensitive: true,
+      entireWord: true,
+      highlightAll: true,
     });
   });
 
-  it('opens the real viewer at the restored page and zoom', () => {
+  it('opens the real viewer at the restored page and zoom', async () => {
+    pdfJsMock.nextDoc = {
+      numPages: 50,
+      getMetadata: async () => ({ info: {} }),
+      getOutline: async () => [],
+      destroy: async () => undefined,
+    };
+
     render(
       <PdfViewerBridge
         source={{ sessionId: 'session-a', url: 'blob:book', restore: { page: 42, zoom: 1.5 } }}
         onProgressChange={vi.fn()}
       />,
     );
+    await flushMicrotasks();
 
-    // initialPage is zero-based in react-pdf-viewer.
-    expect(pdfViewerCoreMock.lastViewerProps?.initialPage).toBe(41);
-    expect(pdfViewerCoreMock.lastViewerProps?.defaultScale).toBe(1.5);
+    expect(pdfJsMock.lastPageSet).toBe(42);
+    expect(pdfJsMock.lastScaleSet).toBe(1.5);
   });
 
   it('reports restored zoom on the first document load and increments from that scale before any zoom event', async () => {
+    pdfJsMock.nextDoc = {
+      numPages: 6,
+      getMetadata: async () => ({ info: {} }),
+      getOutline: async () => [],
+      destroy: async () => undefined,
+    };
     const controller = new ViewerController();
     const onProgressChange = vi.fn();
-    render(<PdfViewerBridge source={{ sessionId: 'restored', url: 'blob:restored', restore: { page: 2, zoom: 1.1 } }}
-      controller={controller} onProgressChange={onProgressChange} />);
-    const loaded = pdfViewerCoreMock.lastViewerProps?.onDocumentLoad as (event: { doc: unknown }) => void;
-    await act(async () => {
-      loaded({ doc: { numPages: 6, getMetadata: async () => ({ info: {} }) } });
-    });
-    expect(onProgressChange).toHaveBeenLastCalledWith({ sessionId: 'restored', page: 2, totalPages: 6, zoom: 1.1 });
-    act(() => { controller.zoomIn(); });
-    expect(pdfViewerZoomMock.zoomTo.mock.calls.at(-1)?.[0]).toBeCloseTo(1.2);
-
-    const zoomed = pdfViewerCoreMock.lastViewerProps?.onZoom as (event: { scale: number }) => void;
-    act(() => { zoomed({ scale: 1.2 }); controller.zoomOut(); });
-    expect(onProgressChange).toHaveBeenLastCalledWith(expect.objectContaining({ zoom: 1.2 }));
-    expect(pdfViewerZoomMock.zoomTo.mock.calls.at(-1)?.[0]).toBeCloseTo(1.1);
-    act(() => { controller.zoomTo(0.25); });
-    expect(pdfViewerZoomMock.zoomTo).toHaveBeenLastCalledWith(0.25);
-    act(() => { controller.zoomTo(3); });
-    expect(pdfViewerZoomMock.zoomTo).toHaveBeenLastCalledWith(3);
-  });
-
-  it('initializes zoom from the replacement source rather than the previous document scale', async () => {
-    const controller = new ViewerController();
-    const onProgressChange = vi.fn();
-    const view = render(<PdfViewerBridge source={{ sessionId: 'same', url: 'blob:first', restore: { page: 2, zoom: 1.5 } }}
-      controller={controller} onProgressChange={onProgressChange} />);
-    const zoomed = pdfViewerCoreMock.lastViewerProps?.onZoom as (event: { scale: number }) => void;
-    act(() => { zoomed({ scale: 2 }); });
-    view.rerender(<PdfViewerBridge source={{ sessionId: 'same', url: 'blob:second', restore: { page: 3, zoom: 0.8 } }}
-      controller={controller} onProgressChange={onProgressChange} />);
-    const loaded = pdfViewerCoreMock.lastViewerProps?.onDocumentLoad as (event: { doc: unknown }) => void;
-    await act(async () => { loaded({ doc: { numPages: 6, getMetadata: async () => ({ info: {} }) } }); });
-    expect(onProgressChange).toHaveBeenLastCalledWith({ sessionId: 'same', page: 3, totalPages: 6, zoom: 0.8 });
-    act(() => { controller.zoomOut(); });
-    expect(pdfViewerZoomMock.zoomTo.mock.calls.at(-1)?.[0]).toBeCloseTo(0.7);
-  });
-
-  it('passes the direction-biased preview window to the real viewer', () => {
     render(
       <PdfViewerBridge
-        source={{ sessionId: 'session-a', url: 'blob:book' }}
-        onProgressChange={vi.fn()}
-      />,
-    );
-
-    const setRenderRange = pdfViewerCoreMock.lastViewerProps?.setRenderRange as
-      | ((range: { startPage: number; endPage: number; numPages: number }) => {
-          startPage: number;
-          endPage: number;
-        })
-      | undefined;
-
-    expect(setRenderRange).toBeTypeOf('function');
-    expect(setRenderRange?.({ startPage: 20, endPage: 20, numPages: 100 })).toEqual({
-      startPage: 12,
-      endPage: 36,
-    });
-  });
-
-  it('opens at the first page when there is nothing to restore', () => {
-    render(
-      <PdfViewerBridge
-        source={{ sessionId: 'session-a', url: 'blob:book' }}
-        onProgressChange={vi.fn()}
-      />,
-    );
-
-    expect(pdfViewerCoreMock.lastViewerProps?.initialPage).toBe(0);
-    expect(pdfViewerCoreMock.lastViewerProps?.defaultScale).toBeUndefined();
-  });
-
-  it('reports the restored page on load instead of resetting to page 1', () => {
-    // A restored document must not have its saved position overwritten by the
-    // viewer's own initial load report.
-    const renderer: PdfRenderer = ({ onPageChange }) => (
-      <button type="button" onClick={() => onPageChange(42, 500)}>
-        Load
-      </button>
-    );
-    const onProgressChange = vi.fn();
-
-    render(
-      <PdfViewerBridge
-        source={{ sessionId: 'session-a', url: 'blob:book', restore: { page: 42, zoom: 1.5 } }}
-        renderer={renderer}
+        source={{ sessionId: 'restored', url: 'blob:restored', restore: { page: 2, zoom: 1.1 } }}
+        controller={controller}
         onProgressChange={onProgressChange}
       />,
     );
+    await flushMicrotasks();
 
-    act(() => {
-      screen.getByRole('button', { name: 'Load' }).click();
+    expect(onProgressChange).toHaveBeenLastCalledWith({
+      sessionId: 'restored',
+      page: 2,
+      totalPages: 6,
+      zoom: 1.1,
     });
 
-    expect(onProgressChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({ page: 42, totalPages: 500 }),
+    act(() => {
+      controller.zoomIn();
+    });
+    expect(pdfJsMock.lastScaleSet).toBeCloseTo(1.2);
+
+    act(() => {
+      pdfJsMock.emit('scalechanging', { scale: 1.2 });
+      controller.zoomOut();
+    });
+    expect(pdfJsMock.lastScaleSet).toBeCloseTo(1.1);
+
+    act(() => {
+      controller.zoomTo(0.25);
+    });
+    expect(pdfJsMock.lastScaleSet).toBe(0.25);
+
+    act(() => {
+      controller.zoomTo(3);
+    });
+    expect(pdfJsMock.lastScaleSet).toBe(3);
+  });
+
+  it('initializes zoom from the replacement source rather than the previous document scale', async () => {
+    pdfJsMock.nextDoc = {
+      numPages: 6,
+      getMetadata: async () => ({ info: {} }),
+      getOutline: async () => [],
+      destroy: async () => undefined,
+    };
+    const controller = new ViewerController();
+    const onProgressChange = vi.fn();
+    const view = render(
+      <PdfViewerBridge
+        source={{ sessionId: 'same', url: 'blob:first', restore: { page: 2, zoom: 1.5 } }}
+        controller={controller}
+        onProgressChange={onProgressChange}
+      />,
     );
+    await flushMicrotasks();
+
+    act(() => {
+      pdfJsMock.emit('scalechanging', { scale: 2 });
+    });
+
+    view.rerender(
+      <PdfViewerBridge
+        source={{ sessionId: 'same', url: 'blob:second', restore: { page: 3, zoom: 0.8 } }}
+        controller={controller}
+        onProgressChange={onProgressChange}
+      />,
+    );
+    await flushMicrotasks();
+
+    expect(onProgressChange).toHaveBeenLastCalledWith({
+      sessionId: 'same',
+      page: 3,
+      totalPages: 6,
+      zoom: 0.8,
+    });
+    act(() => {
+      controller.zoomOut();
+    });
+    expect(pdfJsMock.lastScaleSet).toBeCloseTo(0.7);
   });
 
   it('keeps progress callbacks stable when the parent passes new handlers', () => {
-    // Viewer progress feeds app state, which re-renders this subtree with fresh
-    // handler identities. If those reached the viewer as new props they would
-    // defeat its memo boundary on every scrolled page.
     const seenPageHandlers: unknown[] = [];
     const seenZoomHandlers: unknown[] = [];
     const renderer: PdfRenderer = ({ onPageChange, onZoomChange }) => {

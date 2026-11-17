@@ -3247,6 +3247,7 @@ select {
    Worker wrapper renders no element of its own, and pdf.js needs a definite
    height or it renders nothing and the load silently times out. */
 .pdf-viewer-bridge {
+  position: relative;
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -3256,35 +3257,47 @@ select {
   overflow: hidden;
 }
 
-/* Virtual page rows span the viewport width. Only the actual page layer should
-   use the paper color, leaving one continuous background around short PDFs. */
-.pdf-viewer-bridge .rpv-core__viewer {
-  --rpv-core__inner-page-background-color: transparent;
-  --rpv-core__full-screen-target-background-color: var(--sr-reader-bg, #e5e7eb);
-  --rpv-core__doc-loading-background-color: var(--sr-surface);
-  --rpv-core__doc-error-background-color: var(--sr-surface);
-  --rpv-core__spinner-border-color: var(--sr-primary);
-  --rpv-core__annotation-popup-wrapper-background-color: var(--sr-surface);
-  --rpv-core__annotation-popup-content-border-top-color: var(--sr-border);
+.pdf-viewer-container {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
-}
-
-.pdf-viewer-bridge .rpv-core__inner-pages {
+  overflow: auto;
   background: var(--sr-reader-bg, #e5e7eb);
 }
 
-.pdf-viewer-bridge .rpv-core__page-layer {
+.pdf-viewer-bridge .pdfViewer {
+  padding: 12px 0 24px;
+}
+
+.pdf-viewer-bridge .pdfViewer .page {
   background: var(--sr-page-bg, #fff);
+  border: none;
   border-radius: 4px;
+  margin: 0 auto 14px;
   box-shadow: 0 4px 20px rgba(15, 23, 42, 0.1), 0 1px 3px rgba(15, 23, 42, 0.06);
   isolation: isolate;
 }
 
+.pdf-viewer-bridge .pdf-page-preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.pdf-viewer-bridge .reader-highlight-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
 /* Blend only the PDF bitmap with the paper color; selection and markup keep
    their own colors and remain interactive above the canvas. */
-.pdf-viewer-bridge .rpv-core__canvas-layer {
+.pdf-viewer-bridge .pdfViewer .canvasWrapper {
   filter: var(--sr-pdf-filter, none);
   mix-blend-mode: var(--sr-pdf-blend, normal);
 }
@@ -3296,7 +3309,8 @@ select {
 
 /* Apply the eye-care tint to canvas pixels, rather than blending a composited
    canvas wrapper with the page background, which can turn white when zooming. */
-:root[data-theme="eye-care"] .pdf-viewer-bridge .rpv-core__canvas-layer > canvas {
+:root[data-theme="eye-care"] .pdf-viewer-bridge .pdfViewer .canvasWrapper > canvas,
+:root[data-theme="eye-care"] .pdf-viewer-bridge .pdf-page-preview {
   filter: var(--sr-eye-care-filter, none);
 }
 

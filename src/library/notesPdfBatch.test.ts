@@ -10,7 +10,7 @@ import type { ReaderAnnotation } from '../annotations/annotationModels';
 import type { PersistenceApi } from '../persistence/persistenceApi';
 
 const font = new Uint8Array(readFileSync(resolve('src/library/assets/NotoSansSC-Regular.ttf')));
-GlobalWorkerOptions.workerSrc = resolve('node_modules/pdfjs-dist/build/pdf.worker.js');
+GlobalWorkerOptions.workerSrc = resolve('node_modules/pdfjs-dist/build/pdf.worker.mjs');
 vi.setConfig({ testTimeout: 20_000 });
 
 function annotation(type: ReaderAnnotation['type'], page: number, quote: string | null, text: string | null): ReaderAnnotation {
@@ -18,7 +18,7 @@ function annotation(type: ReaderAnnotation['type'], page: number, quote: string 
 }
 
 async function pdfText(bytes: Uint8Array) {
-  const task = getDocument({ data: bytes.slice(), isEvalSupported: false, useSystemFonts: true });
+  const task = getDocument({ data: bytes.slice(), useSystemFonts: true });
   const document = await task.promise;
   const pages: string[] = [];
   for (let i = 1; i <= document.numPages; i++) {

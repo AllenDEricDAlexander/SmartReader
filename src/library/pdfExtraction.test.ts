@@ -164,7 +164,7 @@ describe('PDF extraction', () => {
     const result = await extractPdf(input, { password: 'document-password' });
     const options = vi.mocked(getDocument).mock.calls[0][0] as { data: Uint8Array; password: string };
     expect(options.password).toBe('document-password');
-    expect(options).toMatchObject({ cMapUrl: '/cmaps/', cMapPacked: true, standardFontDataUrl: '/standard_fonts/', isEvalSupported: false });
+    expect(options).toMatchObject({ cMapUrl: '/cmaps/', cMapPacked: true, standardFontDataUrl: '/standard_fonts/' });
     expect(options.data).not.toBe(input);
     options.data.fill(0);
     expect(input).toEqual(pdfBytes);
@@ -243,11 +243,14 @@ describe('PDF extraction', () => {
   ])('extracts real PDF.js Custom Info DOI/Journal and explicit publication year from %s', async (publicationInfo, year) => {
     const actual = await useInstalledPdfJs();
     const bytes = minimalPdf(`/dOi (10.1234/custom.2024) /jOuRnAl (Journal of Real Fixtures) ${publicationInfo} /CreationDate (D:20261011000000Z) /Subject (Cognitive neuroscience)`);
-    const task = actual.getDocument({ data: bytes.slice(), isEvalSupported: false });
+    const task = actual.getDocument({ data: bytes.slice() });
     try {
       const doc = await task.promise;
       const { info } = await doc.getMetadata();
-      expect(info).toMatchObject({ Custom: { dOi: '10.1234/custom.2024', jOuRnAl: 'Journal of Real Fixtures' } });
+      const customMap = (info as { Custom?: Map<string, unknown> }).Custom;
+      expect(customMap).toBeInstanceOf(Map);
+      expect(customMap?.get('dOi')).toBe('10.1234/custom.2024');
+      expect(customMap?.get('jOuRnAl')).toBe('Journal of Real Fixtures');
       expect(info).not.toHaveProperty('dOi');
       expect(info).not.toHaveProperty('jOuRnAl');
     } finally {
@@ -270,7 +273,7 @@ describe('PDF extraction', () => {
 
 async function useInstalledPdfJs() {
   const actual = await vi.importActual<typeof import('pdfjs-dist')>('pdfjs-dist');
-  actual.GlobalWorkerOptions.workerSrc = resolve('node_modules/pdfjs-dist/build/pdf.worker.js');
+  actual.GlobalWorkerOptions.workerSrc = resolve('node_modules/pdfjs-dist/build/pdf.worker.mjs');
   vi.mocked(getDocument).mockImplementation((source) => {
     const options = source as DocumentInitParameters;
     // Node reads installed files directly; production URLs remain local webview assets.

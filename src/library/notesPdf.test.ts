@@ -12,7 +12,7 @@ import { paperFixture } from './libraryUiTestUtils';
 import type { ReaderAnnotation } from '../annotations/annotationModels';
 
 const font = new Uint8Array(readFileSync(resolve('src/library/assets/NotoSansSC-Regular.ttf')));
-GlobalWorkerOptions.workerSrc = resolve('node_modules/pdfjs-dist/build/pdf.worker.js');
+GlobalWorkerOptions.workerSrc = resolve('node_modules/pdfjs-dist/build/pdf.worker.mjs');
 vi.setConfig({ testTimeout: 20_000 });
 const hasPoppler = !spawnSync('pdftoppm', ['-v']).error;
 
@@ -21,7 +21,7 @@ function annotation(type: ReaderAnnotation['type'], page: number, quote: string 
 }
 
 async function pdfText(bytes: Uint8Array) {
-  const task = getDocument({ data: bytes.slice(), isEvalSupported: false, useSystemFonts: true });
+  const task = getDocument({ data: bytes.slice(), useSystemFonts: true });
   const document = await task.promise;
   const pages: string[] = [];
   for (let i = 1; i <= document.numPages; i++) {
@@ -64,7 +64,7 @@ describe('notes PDF', () => {
     const paper = paperFixture();
     paper.annotations = [annotation('note', 1, null, '中文显示测试')];
     const bytes = await createNotesPdf([paper], font);
-    const task = getDocument({ data: bytes.slice(), isEvalSupported: false });
+    const task = getDocument({ data: bytes.slice() });
     const pdf = await task.promise;
     const content = await (await pdf.getPage(1)).getTextContent();
     const item = content.items.find((value) => 'str' in value && value.str.includes('笔记：中文显示测试'));

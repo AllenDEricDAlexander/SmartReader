@@ -1,42 +1,58 @@
-import { PasswordStatus, SpecialZoomLevel, Worker, Viewer } from '@react-pdf-viewer/core';
-import type { PdfJs } from '@react-pdf-viewer/core';
-import { highlightPlugin, Trigger, type HighlightArea } from '@react-pdf-viewer/highlight';
-import type { Match } from '@react-pdf-viewer/search';
-import { toolbarPlugin } from '@react-pdf-viewer/toolbar';
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  getDocument,
+  GlobalWorkerOptions,
+  PasswordResponses,
+  type PDFDocumentLoadingTask,
+  type PDFDocumentProxy,
+} from 'pdfjs-dist';
+import {
+  EventBus,
+  PDFFindController,
+  PDFLinkService,
+  PDFViewer,
+} from 'pdfjs-dist/web/pdf_viewer.mjs';
+import 'pdfjs-dist/web/pdf_viewer.css';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import { createPortal } from 'react-dom';
 import {
   annotationColors,
   defaultAnnotationColor,
   type ReaderAnnotation,
 } from '../annotations/annotationModels';
-import '@react-pdf-viewer/core/lib/styles/index.css';
-import '@react-pdf-viewer/highlight/lib/styles/index.css';
-import '@react-pdf-viewer/page-navigation/lib/styles/index.css';
-import '@react-pdf-viewer/search/lib/styles/index.css';
-import '@react-pdf-viewer/toolbar/lib/styles/index.css';
-import '@react-pdf-viewer/zoom/lib/styles/index.css';
-import { PdfPasswordPrompt } from './PdfPasswordPrompt';
-import { createRenderRange } from './renderRange';
-import { loadPdfOutline, type PdfOutlineDocument } from './pdfOutline';
 import { pdfDocumentAssets } from '../platform/pdfAssets';
+import { PdfPasswordPrompt } from './PdfPasswordPrompt';
+import { loadPdfOutline, type PdfOutlineDocument } from './pdfOutline';
+import {
+  attachPagePreview,
+  PdfPagePreviewCache,
+  previewCacheKey,
+  removePagePreview,
+} from './pdfPreviewCache';
+import { PdfSearchAdapter } from './pdfSearchAdapter';
+import { readViewerSelection, type PageSelectionSnapshot } from './pdfSelection';
 import type { ViewerController } from './viewerController';
-import { maxZoom, minZoom } from './zoomLevels';
 import {
   defaultSearchOptions,
-  emptySearchState,
   type ViewerDocumentInfo,
-  type ViewerHighlightArea,
   type ViewerHighlightSelection,
   type ViewerLoadError,
   type ViewerProgress,
   type ViewerRestoreState,
-  type ViewerSearchMatch,
   type ViewerSearchState,
   type ViewerSelectionKind,
   type ViewerSource,
 } from './viewerTypes';
+import { maxZoom, minZoom } from './zoomLevels';
 
-/** The slice of the pdf.js document proxy this bridge relies on. */
 type PdfDocumentMetadataInfo = {
   PDFFormatVersion?: string;
   Title?: string;
@@ -47,12 +63,7 @@ type PdfDocumentMetadataInfo = {
   Producer?: string;
 };
 
-type PdfDocumentProxy = PdfOutlineDocument & {
-  getMetadata(): Promise<{ info?: PdfDocumentMetadataInfo } | undefined>;
-};
-
-// Imported files must not enable PDF.js generated font-code evaluation.
-const safePdfOptions = (options: PdfJs.GetDocumentParams) => ({ ...options, ...pdfDocumentAssets, isEvalSupported: false });
+type PdfBridgeDocument = PDFDocumentProxy & PdfOutlineDocument;
 
 export type PdfRendererProps = {
   fileUrl: string;
@@ -141,8 +152,10 @@ function ActivePdfViewerBridge({
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  useLayoutEffect(() => { callbacks.current = { onHighlightSelection, onSearchStateChange, onDocumentInfo }; },
-    [onHighlightSelection, onSearchStateChange, onDocumentInfo]);
+  useLayoutEffect(() => {
+    callbacks.current = { onHighlightSelection, onSearchStateChange, onDocumentInfo };
+  }, [onHighlightSelection, onSearchStateChange, onDocumentInfo]);
+
   const reportSelection = useCallback((selection: ViewerHighlightSelection) => {
     if (alive.current) callbacks.current.onHighlightSelection?.(selection);
   }, []);
@@ -152,6 +165,7 @@ function ActivePdfViewerBridge({
   const reportInfo = useCallback((info: ViewerDocumentInfo) => {
     if (alive.current) callbacks.current.onDocumentInfo?.(info);
   }, []);
+
   const currentPageRef = useRef(1);
   const totalPageCountRef = useRef<number | null>(null);
   const currentZoomRef = useRef(source.restore?.zoom ?? 1);
@@ -181,8 +195,7 @@ function ActivePdfViewerBridge({
   }, []);
 
   // A document asking for a password has responded — it is waiting on the user,
-  // not hung. Without this the watchdog fires while the password is being typed
-  // and reports a perfectly good file as broken.
+  // not hung. Without this the watchdog fires while the password is being typed.
   const handlePasswordRequired = useCallback(() => {
     hasReportedLoadRef.current = true;
   }, []);
@@ -193,19 +206,15 @@ function ActivePdfViewerBridge({
         return;
       }
 
-      const timeoutError: ViewerLoadError = {
+      handleLoadError({
         status: 'timeout',
         message: 'PDF loading timed out',
-      };
-      handleLoadError(timeoutError);
+      });
     }, loadingTimeoutMs);
 
     return () => window.clearTimeout(timeoutId);
   }, [source.sessionId, source.url, loadingTimeoutMs, handleLoadError]);
 
-  // Progress reporting feeds app state, which re-renders this subtree. Keeping
-  // these callbacks stable stops that feedback from reaching the viewer as new
-  // props on every scrolled page.
   const reportProgress = useCallback(() => {
     if (!alive.current) return;
     onProgressChangeRef.current({
@@ -285,7 +294,7 @@ function ActivePdfViewerBridge({
   }
 
   return (
-    <ReactPdfViewer
+    <PdfJsViewer
       fileUrl={source.url}
       restore={source.restore}
       annotations={annotations}
@@ -302,7 +311,10 @@ function ActivePdfViewerBridge({
   );
 }
 
-const ReactPdfViewer = memo(function ReactPdfViewer({
+const PREVIEW_WINDOW_BEHIND = 2;
+const PREVIEW_WINDOW_AHEAD = 4;
+
+const PdfJsViewer = memo(function PdfJsViewer({
   fileUrl,
   restore,
   annotations,
@@ -323,32 +335,76 @@ const ReactPdfViewer = memo(function ReactPdfViewer({
   onDocumentInfo?(info: ViewerDocumentInfo): void;
   sessionId: string;
 }) {
-  // Pair initialPage with disabled smooth scrolling so restoring a saved
-  // position never animates through the preceding pages.
-  const initialPage = Math.max(0, (restore?.page ?? 1) - 1);
-  const renderRange = useMemo(() => createRenderRange(), []);
   const eyeCareFilterId = `pdf-eye-care-${useId().replace(/:/g, '')}`;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const viewerRef = useRef<HTMLDivElement | null>(null);
+  const previewCacheRef = useRef(new PdfPagePreviewCache());
+  const scaleRef = useRef(restore?.zoom ?? 1);
 
-  // Embedded metadata is read once per document. It is descriptive only, so a
-  // document that carries none of it, or refuses to report it, still opens.
+  const [loadPercentage, setLoadPercentage] = useState(0);
+  const [isDocumentReady, setIsDocumentReady] = useState(false);
+  const [passwordPrompt, setPasswordPrompt] = useState<{
+    status: 'required' | 'wrong';
+    submit(password: string): void;
+  } | null>(null);
+  const [pageElements, setPageElements] = useState<Map<number, HTMLElement>>(() => new Map());
+  const [pendingSelection, setPendingSelection] = useState<PageSelectionSnapshot | null>(null);
+
+  const onSearchStateChangeRef = useRef(onSearchStateChange);
+  const onHighlightSelectionRef = useRef(onHighlightSelection);
+  const onPageChangeRef = useRef(onPageChange);
+  const onZoomChangeRef = useRef(onZoomChange);
+  const onLoadErrorRef = useRef(onLoadError);
+  const onPasswordRequiredRef = useRef(onPasswordRequired);
+  const onDocumentInfoRef = useRef(onDocumentInfo);
+  const restoreRef = useRef(restore);
+
+  useEffect(() => {
+    onSearchStateChangeRef.current = onSearchStateChange;
+    onHighlightSelectionRef.current = onHighlightSelection;
+    onPageChangeRef.current = onPageChange;
+    onZoomChangeRef.current = onZoomChange;
+    onLoadErrorRef.current = onLoadError;
+    onPasswordRequiredRef.current = onPasswordRequired;
+    onDocumentInfoRef.current = onDocumentInfo;
+    restoreRef.current = restore;
+  }, [
+    onSearchStateChange,
+    onHighlightSelection,
+    onPageChange,
+    onZoomChange,
+    onLoadError,
+    onPasswordRequired,
+    onDocumentInfo,
+    restore,
+  ]);
+
   const reportDocumentInfo = useCallback(
-    async (doc: PdfDocumentProxy) => {
-      if (!onDocumentInfo) {
+    async (doc: PdfBridgeDocument, isDisposed: () => boolean) => {
+      if (!onDocumentInfoRef.current || isDisposed()) {
         return;
       }
 
       let info: PdfDocumentMetadataInfo = {};
-      const outline = loadPdfOutline(doc).then((items) => ({ outline: items })).catch(() => ({
-        outline: [], outlineError: 'PDF 目录读取失败，请重新打开文档。',
-      }));
+      const outline = loadPdfOutline(doc)
+        .then((items) => ({ outline: items }))
+        .catch(() => ({
+          outline: [],
+          outlineError: 'PDF 目录读取失败，请重新打开文档。',
+        }));
 
       try {
-        info = (await doc.getMetadata())?.info ?? {};
+        info = ((await doc.getMetadata())?.info ?? {}) as PdfDocumentMetadataInfo;
       } catch {
         info = {};
       }
 
-      onDocumentInfo({
+      const resolvedOutline = await outline;
+      if (isDisposed()) {
+        return;
+      }
+
+      onDocumentInfoRef.current({
         sessionId,
         pageCount: doc.numPages,
         pdfVersion: info.PDFFormatVersion ?? null,
@@ -358,174 +414,290 @@ const ReactPdfViewer = memo(function ReactPdfViewer({
         keywords: info.Keywords ?? null,
         creator: info.Creator ?? null,
         producer: info.Producer ?? null,
-        ...await outline,
+        ...resolvedOutline,
       });
     },
-    [onDocumentInfo, sessionId],
+    [sessionId],
   );
-  // The viewer does not emit onZoom for its initial defaultScale.
-  const scaleRef = useRef(restore?.zoom ?? 1);
-  const searchStateRef = useRef<ViewerSearchState>(emptySearchState);
-  const onSearchStateChangeRef = useRef(onSearchStateChange);
-  const onHighlightSelectionRef = useRef(onHighlightSelection);
 
   useEffect(() => {
-    onSearchStateChangeRef.current = onSearchStateChange;
-    onHighlightSelectionRef.current = onHighlightSelection;
-  }, [onSearchStateChange, onHighlightSelection]);
-
-  // These plugin factories are themselves React hooks: each one calls useMemo
-  // internally to build its store, so the store already survives re-renders and
-  // the factory must be called unconditionally here. Wrapping them in useMemo
-  // would break the Rules of Hooks. Re-render churn is instead kept away from
-  // this component by the memo() boundary below.
-  const toolbarPluginInstance = toolbarPlugin({
-    pageNavigationPlugin: { enableShortcuts: false },
-    searchPlugin: { enableShortcuts: false },
-    zoomPlugin: { enableShortcuts: false },
-  });
-  const viewerPluginsRef = useRef(toolbarPluginInstance);
-  useLayoutEffect(() => {
-    viewerPluginsRef.current = toolbarPluginInstance;
-  });
-  // Selection callbacks are read through a ref so a changing handler identity
-  // never has to reach this component as a new prop.
-  const highlightPluginInstance = highlightPlugin({
-    trigger: Trigger.TextSelection,
-    renderHighlightTarget: (props) => onHighlightSelectionRef.current ? (
-      <SelectionMarkupMenu
-        left={props.selectionRegion.left}
-        top={props.selectionRegion.top + props.selectionRegion.height}
-        onApply={(kind, color) => {
-          onHighlightSelectionRef.current?.({
-            selectedText: props.selectedText,
-            page: props.selectionRegion.pageIndex + 1,
-            areas: props.highlightAreas.map(mapHighlightArea),
-            kind,
-            color,
-          });
-          props.cancel();
-        }}
-        onDismiss={props.cancel}
-      />
-    ) : <></>,
-    renderHighlights: (props) => (
-      <>
-        {annotations
-          .flatMap((annotation) =>
-            annotation.areas.map((area) => ({
-              area,
-              color: annotation.color,
-              type: annotation.type,
-            })),
-          )
-          .filter(({ area }) => area.pageIndex === props.pageIndex)
-          .map(({ area, color, type }, index) => (
-            <div
-              key={`${area.pageIndex}-${area.top}-${area.left}-${index}`}
-              className={`reader-highlight reader-highlight-${type}`}
-              style={{
-                ...props.getCssProperties(area, props.rotation),
-                // An underline only paints its baseline, so it uses a border
-                // instead of a fill; a note marks its anchor with a soft tint.
-                ...(type === 'underline'
-                  ? { borderBottom: `2px solid ${color}` }
-                  : { background: color }),
-              }}
-            />
-          ))}
-      </>
-    ),
-  });
-
-  useEffect(() => {
-    if (!controller) {
+    const container = containerRef.current;
+    const viewer = viewerRef.current;
+    if (!container || !viewer) {
       return undefined;
     }
 
+    if (!GlobalWorkerOptions.workerSrc) {
+      GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+    }
+
     let disposed = false;
-    let searchGeneration = 0;
+    const docKey = `${sessionId}:${fileUrl}`;
+    const previewCache = previewCacheRef.current;
+    let pdfDocument: PdfBridgeDocument | null = null;
+    let loadingTask: PDFDocumentLoadingTask | null = null;
 
-    const publishSearchState = (state: ViewerSearchState) => {
-      if (disposed) return;
-      searchStateRef.current = state;
-      onSearchStateChangeRef.current?.(state);
-    };
+    setIsDocumentReady(false);
+    setLoadPercentage(0);
+    setPasswordPrompt(null);
+    setPendingSelection(null);
+    setPageElements(new Map());
+    scaleRef.current = restoreRef.current?.zoom ?? 1;
 
-    // `jumpToMatch` is 1-based and wraps at both ends, so the focused index is
-    // tracked here and fed back in rather than inferred from the returned match.
-    const focusMatch = (index: number) => {
-      const { matches } = searchStateRef.current;
+    const eventBus = new EventBus();
+    const linkService = new PDFLinkService({ eventBus });
+    const findController = new PDFFindController({ linkService, eventBus });
+    const pdfViewer = new PDFViewer({
+      container,
+      viewer,
+      eventBus,
+      linkService,
+      findController,
+      removePageBorders: false,
+    });
+    linkService.setViewer(pdfViewer);
 
-      if (matches.length === 0) {
+    const searchAdapter = new PdfSearchAdapter(
+      eventBus,
+      findController,
+      pdfViewer,
+      (state) => {
+        if (!disposed) {
+          onSearchStateChangeRef.current?.(state);
+        }
+      },
+    );
+
+    const warmPreviewsAround = (centerPage: number) => {
+      if (disposed || !pdfDocument) {
         return;
       }
+      const start = Math.max(1, centerPage - PREVIEW_WINDOW_BEHIND);
+      const end = Math.min(pdfDocument.numPages, centerPage + PREVIEW_WINDOW_AHEAD);
 
-      const wrapped = ((index - 1 + matches.length) % matches.length) + 1;
-      viewerPluginsRef.current.searchPluginInstance.jumpToMatch(wrapped);
-      publishSearchState({ ...searchStateRef.current, currentIndex: wrapped });
+      for (let pageNumber = start; pageNumber <= end; pageNumber += 1) {
+        const pageView = pdfViewer.getPageView(pageNumber - 1);
+        const pageDiv: HTMLElement | undefined = pageView?.div;
+        if (!pageDiv || pageDiv.querySelector('.canvasWrapper > canvas')) {
+          continue;
+        }
+        const rotation = pageView?.rotation ?? 0;
+        const key = previewCacheKey(docKey, pageNumber, rotation);
+        const cached = previewCache.get(key);
+        if (cached) {
+          attachPagePreview(pageDiv, cached);
+          continue;
+        }
+        void previewCache.renderPreview(pdfDocument, docKey, pageNumber, rotation).then((canvas) => {
+          if (disposed || !canvas) {
+            return;
+          }
+          const latestDiv: HTMLElement | undefined = pdfViewer.getPageView(pageNumber - 1)?.div;
+          if (latestDiv && !latestDiv.querySelector('.canvasWrapper > canvas')) {
+            attachPagePreview(latestDiv, canvas);
+          }
+        });
+      }
     };
 
-    controller.bind({
-      jumpToPage: (page) => viewerPluginsRef.current.pageNavigationPluginInstance.jumpToPage(Math.max(0, page - 1)),
-      // SmartReader owns the find UI, so opening search focuses the reader's own
-      // search field rather than the plugin's popover, which keeps a separate
-      // keyword and match count that would contradict the toolbar.
-      openSearch: () => undefined,
-      search: (keyword, options = defaultSearchOptions) => {
-        const generation = ++searchGeneration;
-        const trimmed = keyword.trim();
-        const { searchPluginInstance } = viewerPluginsRef.current;
+    const syncPageElements = () => {
+      if (disposed) {
+        return;
+      }
+      const next = new Map<number, HTMLElement>();
+      viewer.querySelectorAll<HTMLElement>('.page[data-page-number]').forEach((el) => {
+        const pageNumber = Number.parseInt(el.dataset.pageNumber ?? '', 10);
+        if (Number.isInteger(pageNumber) && pageNumber >= 1) {
+          next.set(pageNumber, el);
+        }
+      });
+      setPageElements(next);
+    };
 
-        if (!trimmed) {
-          searchPluginInstance.clearHighlights();
-          publishSearchState(emptySearchState);
+    const handlePagesInit = () => {
+      if (disposed || !pdfDocument) {
+        return;
+      }
+      const initialRestore = restoreRef.current;
+      const targetScale = initialRestore?.zoom ?? 1;
+      const clampedScale = Math.max(minZoom, Math.min(maxZoom, targetScale));
+      scaleRef.current = clampedScale;
+      pdfViewer.currentScale = clampedScale;
+
+      const targetPage = Math.max(1, Math.min(initialRestore?.page ?? 1, pdfDocument.numPages));
+      if (pdfViewer.currentPageNumber !== targetPage) {
+        pdfViewer.currentPageNumber = targetPage;
+      }
+
+      syncPageElements();
+      onPageChangeRef.current(targetPage, pdfDocument.numPages);
+      onZoomChangeRef.current(pdfViewer.currentScale || clampedScale);
+      warmPreviewsAround(targetPage);
+    };
+
+    const handlePageChanging = (event: { pageNumber: number }) => {
+      if (disposed || !pdfDocument) {
+        return;
+      }
+      syncPageElements();
+      onPageChangeRef.current(event.pageNumber, pdfDocument.numPages);
+      warmPreviewsAround(event.pageNumber);
+    };
+
+    const handleScaleChanging = (event: { scale: number }) => {
+      if (disposed) {
+        return;
+      }
+      scaleRef.current = event.scale;
+      onZoomChangeRef.current(event.scale);
+    };
+
+    const handlePageRendered = (event: {
+      pageNumber: number;
+      source?: { div?: HTMLElement; canvas?: HTMLCanvasElement; rotation?: number };
+    }) => {
+      if (disposed) {
+        return;
+      }
+      const pageDiv = event.source?.div;
+      if (pageDiv) {
+        removePagePreview(pageDiv);
+        setPageElements((prev) => {
+          if (prev.get(event.pageNumber) === pageDiv) {
+            return prev;
+          }
+          const next = new Map(prev);
+          next.set(event.pageNumber, pageDiv);
+          return next;
+        });
+      }
+      const renderedCanvas = event.source?.canvas;
+      if (renderedCanvas) {
+        const key = previewCacheKey(docKey, event.pageNumber, event.source?.rotation ?? 0);
+        previewCache.captureFromCanvas(key, renderedCanvas);
+      }
+    };
+
+    eventBus.on('pagesinit', handlePagesInit);
+    eventBus.on('pagechanging', handlePageChanging);
+    eventBus.on('scalechanging', handleScaleChanging);
+    eventBus.on('pagerendered', handlePageRendered);
+
+    if (controller) {
+      controller.bind({
+        jumpToPage: (page) => {
+          if (!pdfDocument) return;
+          const clamped = Math.max(1, Math.min(page, pdfDocument.numPages));
+          pdfViewer.currentPageNumber = clamped;
+        },
+        openSearch: () => undefined,
+        search: (keyword, options = defaultSearchOptions) => {
+          searchAdapter.search(keyword, options);
+        },
+        searchNext: () => searchAdapter.searchNext(),
+        searchPrevious: () => searchAdapter.searchPrevious(),
+        jumpToMatch: (index) => searchAdapter.jumpToMatch(index),
+        zoomIn: () => {
+          if (scaleRef.current < maxZoom) {
+            const nextScale = Math.min(maxZoom, Number((scaleRef.current + 0.1).toFixed(2)));
+            pdfViewer.currentScale = nextScale;
+          }
+        },
+        zoomOut: () => {
+          if (scaleRef.current > minZoom) {
+            const nextScale = Math.max(minZoom, Number((scaleRef.current - 0.1).toFixed(2)));
+            pdfViewer.currentScale = nextScale;
+          }
+        },
+        zoomTo: (scale) => {
+          if (Number.isFinite(scale)) {
+            pdfViewer.currentScale = Math.max(minZoom, Math.min(maxZoom, scale));
+          }
+        },
+        fitWidth: () => {
+          pdfViewer.currentScaleValue = 'page-width';
+        },
+        fitPage: () => {
+          pdfViewer.currentScaleValue = 'page-fit';
+        },
+      });
+    }
+
+    loadingTask = getDocument({
+      url: fileUrl,
+      ...pdfDocumentAssets,
+    });
+
+    loadingTask.onProgress = (progress: { loaded: number; total?: number }) => {
+      if (disposed) return;
+      if (progress.total && progress.total > 0) {
+        setLoadPercentage(Math.min(100, Math.round((progress.loaded / progress.total) * 100)));
+      }
+    };
+
+    loadingTask.onPassword = (updatePassword: (password: string) => void, reason: number) => {
+      if (disposed) return;
+      onPasswordRequiredRef.current?.();
+      setPasswordPrompt({
+        status: reason === PasswordResponses.INCORRECT_PASSWORD ? 'wrong' : 'required',
+        submit: (password: string) => updatePassword(password),
+      });
+    };
+
+    void loadingTask.promise
+      .then((doc) => {
+        if (disposed) {
+          void loadingTask?.destroy().catch(() => undefined);
           return;
         }
-
-        void searchPluginInstance
-          .highlight({
-            keyword: trimmed,
-            matchCase: options.matchCase,
-            wholeWords: options.wholeWords,
-          })
-          .then((matches) => {
-            if (disposed || generation !== searchGeneration) return;
-            publishSearchState({
-              keyword: trimmed,
-              matches: matches.map(toSearchMatch),
-              currentIndex: matches.length > 0 ? 1 : 0,
-              options,
-            });
-          }).catch(() => {
-            if (!disposed && generation === searchGeneration) {
-              publishSearchState({ ...emptySearchState, keyword: trimmed, options, error: 'PDF 全文搜索失败，请重试。' });
-            }
-          });
-      },
-      searchNext: () => focusMatch(searchStateRef.current.currentIndex + 1),
-      searchPrevious: () => focusMatch(searchStateRef.current.currentIndex - 1),
-      jumpToMatch: (index) => focusMatch(index),
-      zoomIn: () => {
-        if (scaleRef.current < maxZoom) viewerPluginsRef.current.zoomPluginInstance.zoomTo(Math.min(maxZoom, scaleRef.current + 0.1));
-      },
-      zoomOut: () => {
-        if (scaleRef.current > minZoom) viewerPluginsRef.current.zoomPluginInstance.zoomTo(Math.max(minZoom, scaleRef.current - 0.1));
-      },
-      zoomTo: (scale) => {
-        if (Number.isFinite(scale)) viewerPluginsRef.current.zoomPluginInstance.zoomTo(Math.max(minZoom, Math.min(maxZoom, scale)));
-      },
-      fitWidth: () => viewerPluginsRef.current.zoomPluginInstance.zoomTo(SpecialZoomLevel.PageWidth),
-      fitPage: () => viewerPluginsRef.current.zoomPluginInstance.zoomTo(SpecialZoomLevel.PageFit),
-    });
+        pdfDocument = doc as PdfBridgeDocument;
+        setPasswordPrompt(null);
+        setIsDocumentReady(true);
+        pdfViewer.setDocument(doc);
+        linkService.setDocument(doc);
+        void reportDocumentInfo(pdfDocument, () => disposed);
+      })
+      .catch((error: unknown) => {
+        if (disposed) return;
+        const message =
+          error instanceof Error && error.message ? error.message : 'PDF failed to load';
+        onLoadErrorRef.current?.({ status: 'error', message });
+      });
 
     return () => {
       disposed = true;
-      controller.clear();
+      searchAdapter.dispose();
+      controller?.clear();
+      eventBus.off('pagesinit', handlePagesInit);
+      eventBus.off('pagechanging', handlePageChanging);
+      eventBus.off('scalechanging', handleScaleChanging);
+      eventBus.off('pagerendered', handlePageRendered);
+      pdfViewer.cleanup();
+      previewCache.clearDoc(docKey);
+      viewer.replaceChildren();
+      void loadingTask?.destroy().catch(() => undefined);
     };
-  }, [controller]);
+  }, [fileUrl, sessionId, controller, reportDocumentInfo]);
 
-  const plugins = [toolbarPluginInstance, highlightPluginInstance];
+  const handleMouseUp = useCallback(() => {
+    if (!onHighlightSelectionRef.current || !viewerRef.current) {
+      return;
+    }
+    const snapshot = readViewerSelection(viewerRef.current);
+    setPendingSelection(snapshot);
+  }, []);
+
+  const handleMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('.selection-markup-menu')) {
+      return;
+    }
+    setPendingSelection(null);
+  }, []);
+
+  const selectionTargetPage = pendingSelection
+    ? pageElements.get(pendingSelection.page) ?? null
+    : null;
 
   return (
     <div
@@ -547,67 +719,93 @@ const ReactPdfViewer = memo(function ReactPdfViewer({
           </filter>
         </defs>
       </svg>
-      <Worker workerUrl="/pdf.worker.min.js">
-        <Viewer
-          fileUrl={fileUrl}
-          transformGetDocumentParams={safePdfOptions}
-          plugins={plugins}
-          initialPage={initialPage}
-          enableSmoothScroll={false}
-          defaultScale={restore?.zoom}
-          setRenderRange={renderRange}
-          renderLoader={(percentage) => (
-            <div className="viewer-loading" role="status">
-              Loading PDF {Math.round(percentage)}%
-            </div>
-          )}
-          renderError={(error) => (
-            <ReactPdfLoadError errorMessage={error.message} onLoadError={onLoadError} />
-          )}
-          onDocumentAskPassword={onPasswordRequired}
-          renderProtectedView={({ passwordStatus, verifyPassword }) => (
-            <PdfPasswordPrompt
-              status={passwordStatus === PasswordStatus.WrongPassword ? 'wrong' : 'required'}
-              onSubmit={verifyPassword}
-            />
-          )}
-          onDocumentLoad={(event) => {
-            // Report the page actually opened. Reporting a hard-coded 1 here
-            // overwrote the restored reading position on every open.
-            onPageChange(Math.min(initialPage + 1, event.doc.numPages), event.doc.numPages);
-            void reportDocumentInfo(event.doc);
-          }}
-          onPageChange={(event) => onPageChange(event.currentPage + 1, event.doc.numPages)}
-          onZoom={(event) => {
-            scaleRef.current = event.scale;
-            onZoomChange(event.scale);
-          }}
+
+      {!isDocumentReady && !passwordPrompt && (
+        <div className="viewer-loading" role="status">
+          Loading PDF {loadPercentage}%
+        </div>
+      )}
+
+      {passwordPrompt && (
+        <PdfPasswordPrompt
+          status={passwordPrompt.status}
+          onSubmit={passwordPrompt.submit}
         />
-      </Worker>
+      )}
+
+      <div
+        ref={containerRef}
+        className="pdf-viewer-container"
+        onMouseDown={handleMouseDown}
+        onMouseUp={handleMouseUp}
+      >
+        <div ref={viewerRef} className="pdfViewer" />
+      </div>
+
+      {Array.from(pageElements.entries()).map(([pageNumber, pageElement]) => {
+        const pageAnnotations = annotations.flatMap((annotation) =>
+          annotation.areas
+            .filter((area) => area.pageIndex === pageNumber - 1)
+            .map((area, index) => ({
+              key: `${annotation.id}-${area.pageIndex}-${area.top}-${area.left}-${index}`,
+              area,
+              color: annotation.color,
+              type: annotation.type,
+            })),
+        );
+        if (pageAnnotations.length === 0) {
+          return null;
+        }
+        return createPortal(
+          <div className="reader-highlight-layer" aria-hidden="true">
+            {pageAnnotations.map(({ key, area, color, type }) => (
+              <div
+                key={key}
+                className={`reader-highlight reader-highlight-${type}`}
+                style={{
+                  left: `${area.left}%`,
+                  top: `${area.top}%`,
+                  width: `${area.width}%`,
+                  height: `${area.height}%`,
+                  ...(type === 'underline'
+                    ? { borderBottom: `2px solid ${color}` }
+                    : { background: color }),
+                }}
+              />
+            ))}
+          </div>,
+          pageElement,
+          `highlights-${pageNumber}`,
+        );
+      })}
+
+      {pendingSelection && selectionTargetPage && onHighlightSelection &&
+        createPortal(
+          <SelectionMarkupMenu
+            left={pendingSelection.anchor.left}
+            top={pendingSelection.anchor.top}
+            onApply={(kind, color) => {
+              onHighlightSelectionRef.current?.({
+                selectedText: pendingSelection.selectedText,
+                page: pendingSelection.page,
+                areas: pendingSelection.areas,
+                kind,
+                color,
+              });
+              window.getSelection()?.removeAllRanges();
+              setPendingSelection(null);
+            }}
+            onDismiss={() => {
+              window.getSelection()?.removeAllRanges();
+              setPendingSelection(null);
+            }}
+          />,
+          selectionTargetPage,
+          'selection-markup-menu',
+        )}
     </div>
   );
 });
-
-function ReactPdfLoadError({
-  errorMessage,
-  onLoadError,
-}: {
-  errorMessage?: string;
-  onLoadError?(error: ViewerLoadError): void;
-}) {
-  const message = errorMessage ?? 'PDF failed to load';
-
-  useEffect(() => {
-    onLoadError?.({ status: 'error', message });
-  }, [message, onLoadError]);
-
-  return (
-    <section className="viewer-load-error" role="alert">
-      <h2>PDF failed to load</h2>
-      <p>{message}</p>
-    </section>
-  );
-}
 
 const selectionActions: { kind: ViewerSelectionKind; label: string }[] = [
   { kind: 'highlight', label: '高亮' },
@@ -615,18 +813,12 @@ const selectionActions: { kind: ViewerSelectionKind; label: string }[] = [
   { kind: 'note', label: '笔记' },
 ];
 
-/**
- * Markup menu shown next to a text selection. It lets the reader pick a colour
- * and choose between a highlight, an underline, or a note anchored to the
- * selected text, instead of always producing the same yellow highlight.
- */
 function SelectionMarkupMenu({
   left,
   top,
   onApply,
   onDismiss,
 }: {
-  /** Position of the selection within the page, in percent. */
   left: number;
   top: number;
   onApply(kind: ViewerSelectionKind, color: string): void;
@@ -680,33 +872,4 @@ function SelectionMarkupMenu({
       </div>
     </div>
   );
-}
-
-const excerptPadding = 40;
-
-/**
- * Builds a result-list entry from a viewer match. `highlight()` returns matches
- * in document order, so the array position doubles as the 1-based global index
- * that `jumpToMatch` expects.
- */
-function toSearchMatch(match: Match, position: number): ViewerSearchMatch {
-  const start = Math.max(0, match.startIndex - excerptPadding);
-  const end = Math.min(match.pageText.length, match.endIndex + excerptPadding);
-  const excerpt = match.pageText.slice(start, end).replace(/\s+/g, ' ').trim();
-
-  return {
-    index: position + 1,
-    page: match.pageIndex + 1,
-    excerpt: `${start > 0 ? '…' : ''}${excerpt}${end < match.pageText.length ? '…' : ''}`,
-  };
-}
-
-function mapHighlightArea(area: HighlightArea): ViewerHighlightArea {
-  return {
-    pageIndex: area.pageIndex,
-    top: area.top,
-    left: area.left,
-    height: area.height,
-    width: area.width,
-  };
 }
