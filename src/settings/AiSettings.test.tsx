@@ -2,9 +2,14 @@ import { webcrypto } from 'node:crypto';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiService } from '../ai/aiService';
+import { defaultAiPrompts } from '../ai/aiPrompts';
+import { ResearchContext } from '../app/ResearchContext';
+import { CommandRegistry } from '../commands/commandRegistry';
 import { LibraryService } from '../library/libraryService';
 import type { LibrarySnapshot } from '../library/libraryModels';
 import { AiSettings } from './AiSettings';
+import { SettingsWorkspace } from './SettingsWorkspace';
+import { defaultReaderPreferences } from '../preferences/preferencesStore';
 
 async function setup() {
   let data: LibrarySnapshot | null = null;
@@ -30,6 +35,37 @@ function fillProvider() {
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 
 describe('AI settings', () => {
+  it('edits, saves and restores prompts per mode through the desktop settings navigation', async () => {
+    const { library, ai } = await setup();
+    const mountSettings = () => render(<ResearchContext.Provider value={{ library, ai }}>
+      <SettingsWorkspace commandRegistry={new CommandRegistry()} preferences={defaultReaderPreferences} openSessionCount={0}
+        recentDocumentCount={0} onClose={vi.fn()} onSave={vi.fn()} />
+    </ResearchContext.Provider>);
+    const mount = mountSettings();
+    fireEvent.click(screen.getByRole('button', { name: 'AI 提示词' }));
+    expect(screen.getByRole('textbox', { name: '文献问答系统提示词' })).toHaveValue(defaultAiPrompts.library);
+    const mode = screen.getByRole('combobox', { name: '使用场景' });
+    fireEvent.change(mode, { target: { value: 'reader' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '阅读抽屉系统提示词' }), { target: { value: '回答先给出结论。' } });
+    fireEvent.change(mode, { target: { value: 'direct' } });
+    expect(screen.getByRole('textbox', { name: '模型直答系统提示词' })).toHaveValue(defaultAiPrompts.direct);
+    fireEvent.click(screen.getByRole('button', { name: '保存提示词' }));
+    await screen.findByText('提示词已保存。');
+    mount.unmount();
+
+    mountSettings();
+    fireEvent.click(screen.getByRole('button', { name: 'AI 提示词' }));
+    fireEvent.change(screen.getByRole('combobox', { name: '使用场景' }), { target: { value: 'reader' } });
+    const editor = screen.getByRole('textbox', { name: '阅读抽屉系统提示词' });
+    expect(editor).toHaveValue('回答先给出结论。');
+    fireEvent.click(screen.getByRole('button', { name: '恢复此场景默认' }));
+    expect(editor).toHaveValue(defaultAiPrompts.reader);
+    fireEvent.click(screen.getByRole('button', { name: '保存提示词' }));
+    await screen.findByText('提示词已保存。');
+    expect(library.getView().snapshot.ai.prompts?.reader).toBeUndefined();
+    ai.dispose();
+  });
+
   it('opens the provider selected by the current conversation even when defaults point to another provider', async () => {
     const { library, ai } = await setup();
     const one = await ai.saveProvider({ name: '厂商甲', baseUrl: 'https://one.example/v1', model: 'one' }, 'fixture-one');

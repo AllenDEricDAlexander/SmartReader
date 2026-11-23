@@ -1,6 +1,7 @@
 import { webcrypto } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiService, boundedHistory, parseMetadataResponse, verifyCitations } from './aiService';
+import { defaultAiPrompts, maxAiPromptLength } from './aiPrompts';
 import { KnowledgeService } from './knowledgeService';
 import { LibraryService } from '../library/libraryService';
 import { emptyMetadata, type LibrarySnapshot } from '../library/libraryModels';
@@ -38,6 +39,46 @@ const profile = { name: '兼容厂商', baseUrl: 'https://example.org/v1', model
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 
 describe('research AI service', () => {
+  it('persists independent prompt overrides and applies them to the corresponding model requests', async () => {
+    const { ai, library, completion, storage } = setup();
+    await ai.saveProvider(profile, 'session-key', undefined, true);
+    const paper = await library.importPdf(pdf, 'paper.pdf');
+    const conversations = structuredClone(library.getView().snapshot.aiConversations);
+    const epoch = ai.getView().answerEpoch;
+    const overrides = { library: 'Use evidence and list study limitations.', direct: 'Answer as a research tutor.', reader: 'Explain this PDF in plain language.' };
+    await ai.savePromptOverrides({ library: `  ${overrides.library}  `, direct: overrides.direct });
+    await ai.savePromptOverrides({ reader: overrides.reader });
+    expect(library.getView().snapshot.aiConversations).toEqual(conversations);
+    expect(ai.getView().answerEpoch).toBe(epoch);
+    ai.dispose();
+
+    const restoredLibrary = new LibraryService(storage);
+    const restoredAi = new AiService(restoredLibrary, completion);
+    await restoredLibrary.initialize();
+    expect(restoredLibrary.getView().snapshot.ai.prompts).toEqual(overrides);
+    const latestSystemPrompt = () => completion.mock.calls.at(-1)![2][0];
+    await restoredAi.ask('What did the study find?', { grounding: 'library', paperIds: [paper.id] });
+    expect(latestSystemPrompt()).toEqual({ role: 'system', content: overrides.library });
+    const history = [{ role: 'user' as const, content: 'What is attention?' }, { role: 'assistant' as const, content: 'Attention is focus.' }];
+    await restoredAi.ask('Give an example.', { grounding: 'direct', history });
+    expect(completion.mock.calls.at(-1)![2]).toEqual([
+      { role: 'system', content: overrides.direct }, ...history, { role: 'user', content: 'Give an example.' },
+    ]);
+    await restoredAi.askAboutDocument('Explain', {
+      title: 'Opened PDF', scope: 'page', currentPage: 1, pageCount: 1, signal: new AbortController().signal,
+      readPageText: async () => 'PDF text',
+    });
+    expect(latestSystemPrompt()).toEqual({ role: 'system', content: overrides.reader });
+
+    await expect(restoredAi.savePromptOverrides({ library: ' ', reader: 'x'.repeat(maxAiPromptLength + 1) })).rejects.toThrow('每个提示词最多');
+    expect(restoredLibrary.getView().snapshot.ai.prompts).toEqual(overrides);
+    await restoredAi.savePromptOverrides({ direct: '   ', reader: defaultAiPrompts.reader });
+    expect(restoredLibrary.getView().snapshot.ai.prompts).toEqual({ library: overrides.library });
+    await restoredAi.ask('Give an example.', { grounding: 'direct' });
+    expect(latestSystemPrompt()).toEqual({ role: 'system', content: defaultAiPrompts.direct });
+    restoredAi.dispose();
+  });
+
   it('uses the open PDF for full-document questions and removes unsupported citations', async () => {
     const { ai, completion } = setup();
     await ai.saveProvider(profile, 'session-key');

@@ -9,13 +9,14 @@ import { DesktopIntegrationSettings } from './DesktopIntegrationSettings';
 import { SessionRestoreSettings } from './SessionRestoreSettings';
 import { ShortcutSettings } from './ShortcutSettings';
 import { AiSettings } from './AiSettings';
+import { AiPromptSettings } from './AiPromptSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { AboutSettings } from './AboutSettings';
 import type { HomeAppVersion } from '../home/homeTypes';
 import type { CacheStats } from '../persistence/persistenceApi';
 import { useResearch } from '../app/ResearchContext';
 
-export type SettingsSection = 'appearance' | 'shortcuts' | 'cache' | 'desktop' | 'restore' | 'ai' | 'about';
+export type SettingsSection = 'appearance' | 'shortcuts' | 'cache' | 'desktop' | 'restore' | 'ai' | 'ai-prompts' | 'about';
 
 type SettingsWorkspaceProps = {
   commandRegistry: CommandRegistry;
@@ -38,6 +39,10 @@ const sections: Array<{ id: SettingsSection; label: string }> = [
   { id: 'about', label: '版本信息' },
   { id: 'desktop', label: '桌面集成' },
   { id: 'restore', label: '会话恢复' },
+];
+const aiSections: Array<{ id: SettingsSection; label: string }> = [
+  { id: 'ai', label: 'AI 厂商' },
+  { id: 'ai-prompts', label: 'AI 提示词' },
 ];
 
 type PreferenceField = Exclude<keyof ReaderPreferences, 'shortcuts'>;
@@ -139,7 +144,7 @@ export function SettingsWorkspace({
           </div>
         </div>
         <nav className="workspace-nav" aria-label="设置导航">
-          {[...sections, ...(research ? [{ id: 'ai' as const, label: 'AI 厂商' }] : [])].map((section) => (
+          {[...sections, ...(research ? aiSections : [])].map((section) => (
             <button
               key={section.id}
               type="button"
@@ -158,7 +163,7 @@ export function SettingsWorkspace({
             <h1>设置</h1>
           </div>
           <div className="workspace-actions">
-            {activeSection !== 'ai' ? <>
+            {activeSection !== 'ai' && activeSection !== 'ai-prompts' ? <>
             <button
               type="button"
               className="secondary-action"
@@ -195,6 +200,7 @@ export function SettingsWorkspace({
             />
           ) : null}
           {activeSection === 'ai' && research ? <AiSettings library={research.library} ai={research.ai} /> : null}
+          {activeSection === 'ai-prompts' && research ? <AiPromptSettings library={research.library} ai={research.ai} /> : null}
           {activeSection === 'shortcuts' ? (
             <ShortcutSettings
               commandRegistry={commandRegistry}

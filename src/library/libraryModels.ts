@@ -94,11 +94,15 @@ export type AiProviderProfile = {
   storedKey?: string | null;
 };
 
+export type AiPromptKind = 'library' | 'direct' | 'reader';
+export type AiPromptOverrides = Partial<Record<AiPromptKind, string>>;
+
 export type AiSettings = {
   providers: AiProviderProfile[];
   activeProviderId: string | null;
   autoEnrich: boolean;
   knowledge?: { backend: 'local' | 'milvus'; milvusUrl: string };
+  prompts?: AiPromptOverrides;
 };
 
 export type LibraryPreferences = {
