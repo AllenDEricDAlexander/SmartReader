@@ -1,5 +1,6 @@
 import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from 'pdfjs-dist';
 import { pdfDocumentAssets } from '../platform/pdfAssets';
+import { readPdfPageText } from '../viewer/pdfPageText';
 import { emptyMetadata, type IndexedPage, type PaperMetadata } from './libraryModels';
 
 export type PdfExtraction = {
@@ -45,15 +46,7 @@ export async function extractPdf(
     for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
       const page = await Promise.race([doc.getPage(pageNumber), aborted]);
       try {
-        const content = await Promise.race([page.getTextContent(), aborted]);
-        const text = content.items
-          .map((item) => ('str' in item ? `${item.str}${item.hasEOL ? '\n' : ' '}` : ''))
-          .join('')
-          .replace(/\u0000/g, '')
-          .replace(/[^\S\n]+/g, ' ')
-          .replace(/ *\n */g, '\n')
-          .replace(/\n{3,}/g, '\n\n')
-          .trim();
+        const text = await Promise.race([readPdfPageText(page), aborted]);
         pages.push({ page: pageNumber, text });
       } finally {
         page.cleanup();

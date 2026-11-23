@@ -1572,6 +1572,7 @@ export function ReaderApp({
         activeSessionIsFavorite={activeSessionIsFavorite}
         activeSidebarPage={homeSidebarPage}
         activeViewerController={activeViewerController}
+        readerTextController={bridgeViewerController}
         activeWorkspace={activeWorkspace}
         appVersion={appVersion}
         availableTags={availableTags}

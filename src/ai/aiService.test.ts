@@ -38,6 +38,41 @@ const profile = { name: '兼容厂商', baseUrl: 'https://example.org/v1', model
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 
 describe('research AI service', () => {
+  it('uses the open PDF for full-document questions and removes unsupported citations', async () => {
+    const { ai, completion } = setup();
+    await ai.saveProvider(profile, 'session-key');
+    completion.mockResolvedValueOnce('Evidence [S1] and [S2], invented [S99].');
+    const readPageText = vi.fn(async (page: number) => page === 10 ? 'The hippocampus is mentioned here.' : `Text from page ${page}.`);
+    const answer = await ai.askAboutDocument('Where is the hippocampus mentioned?', {
+      title: 'Reading-only PDF', scope: 'document', currentPage: 2, pageCount: 12, readPageText,
+      signal: new AbortController().signal,
+    });
+    const messages = completion.mock.calls.at(-1)![2];
+    const payload = JSON.parse(messages.at(-1).content);
+    expect(readPageText).toHaveBeenCalledTimes(12);
+    expect(payload.sources).toHaveLength(6);
+    expect(payload.sources.slice(0, 2)).toEqual([
+      { label: 'S1', page: 2, excerpt: 'Text from page 2.' },
+      { label: 'S2', page: 10, excerpt: 'The hippocampus is mentioned here.' },
+    ]);
+    expect(answer.text).toContain('Evidence [S1] and [S2]');
+    expect(answer.text).not.toContain('[S99]');
+    ai.dispose();
+  });
+
+  it('keeps a textless current page from triggering a provider request', async () => {
+    const { ai, completion } = setup();
+    await ai.saveProvider(profile, 'session-key');
+    const readPageText = vi.fn(async () => '  ');
+    await expect(ai.askAboutDocument('Summarize this page', {
+      title: 'Scanned PDF', scope: 'page', currentPage: 3, pageCount: 4, readPageText,
+      signal: new AbortController().signal,
+    })).rejects.toThrow('当前页没有可读取的文字');
+    expect(readPageText).toHaveBeenCalledExactlyOnceWith(3);
+    expect(completion).not.toHaveBeenCalled();
+    ai.dispose();
+  });
+
   it('normalizes model presets and preserves them when an existing caller saves without a model list', async () => {
     const { ai, library } = setup();
     const provider = await ai.saveProvider({ ...profile, models: [' research-model ', 'fast-model', '', 'fast-model', ' deep-model '] });

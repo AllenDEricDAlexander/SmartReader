@@ -352,6 +352,58 @@ describe('desktop research App integration', () => {
     expect(JSON.stringify(app.snapshot())).toContain('A follow-up after reading the citation');
     app.ai.dispose();
   });
+
+  it('keeps reading chat tied to its PDF, cancels on tab change and jumps to cited pages', async () => {
+    const app = fixture();
+    await app.ai.saveProvider({ name: 'Test AI', baseUrl: 'https://api.example.org/v1', model: 'chat-model' }, 'test-key');
+    const controller = new ViewerController();
+    const readPageText = vi.spyOn(controller, 'readPageText').mockResolvedValue('Text from the active PDF page.');
+    const jump = vi.spyOn(controller, 'jumpToPage');
+    render(<App research={app.research} bridge={app.bridge} persistence={app.persistence} viewerController={controller} viewerRenderer={renderer} />);
+    await openNative();
+    fireEvent.click(screen.getByRole('button', { name: '阅读到第 5 页' }));
+    fireEvent.click(screen.getByRole('button', { name: '文献信息' }));
+    const toggle = screen.getByRole('button', { name: 'AI 助手' });
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('complementary', { name: '文献信息' })).toBeNull();
+    expect(screen.getByLabelText('测试 PDF 视图')).toBeInTheDocument();
+    const drawer = () => within(screen.getByRole('complementary', { name: 'AI 阅读助手' }));
+    fireEvent.click(drawer().getByRole('button', { name: '总结当前页' }));
+    app.completion.mockResolvedValueOnce('Document answer [S1]');
+    fireEvent.click(drawer().getByRole('button', { name: '发送问题' }));
+    const citation = await drawer().findByRole('button', { name: 'S1 第 5 页' });
+    expect(readPageText).toHaveBeenCalledExactlyOnceWith(expect.any(String), 5);
+    fireEvent.click(citation);
+    expect(jump).toHaveBeenCalledWith(5);
+    fireEvent.keyDown(citation, { key: 'Escape' });
+    expect(toggle).toHaveFocus();
+    fireEvent.click(toggle);
+    expect(drawer().getByText('Document answer')).toBeInTheDocument();
+
+    let finish!: (text: string) => void;
+    app.completion.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    fireEvent.change(drawer().getByRole('textbox', { name: '阅读问题' }), { target: { value: 'Follow-up' } });
+    fireEvent.click(drawer().getByRole('button', { name: '发送问题' }));
+    await waitFor(() => expect(app.streaming).toHaveBeenCalledTimes(2));
+    const followUp = app.completion.mock.calls.at(-1)!;
+    expect(followUp[2]).toContainEqual({ role: 'assistant', content: 'Document answer [S1]' });
+    const signal = (followUp[3] as { signal: AbortSignal }).signal;
+
+    vi.mocked(app.bridge.openNativePdf).mockResolvedValueOnce({ ...app.opened,
+      source: { kind: 'desktop-path', path: '/research/other.pdf', name: 'other.pdf' },
+      bytes: new TextEncoder().encode('%PDF-1.7\nother paper'),
+    });
+    fireEvent.click(screen.getByRole('button', { name: '打开新文件' }));
+    await screen.findByRole('tab', { name: 'other.pdf', selected: true });
+    expect(signal.aborted).toBe(true);
+    await act(async () => { finish('Stale answer from the first PDF'); });
+    expect(drawer().queryByText('Document answer')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'cognition.pdf' }));
+    expect(drawer().getByText('Document answer')).toBeInTheDocument();
+    expect(drawer().queryByText('Stale answer from the first PDF')).toBeNull();
+    expect(JSON.stringify(app.snapshot())).not.toContain('Document answer');
+    app.ai.dispose();
+  });
   it('imports a native PDF into the managed reader and persists bookmarks, editable notes and favorites only in the library', async () => {
     const app = fixture();
     render(<App research={app.research} bridge={app.bridge} persistence={app.persistence} viewerRenderer={renderer} />);

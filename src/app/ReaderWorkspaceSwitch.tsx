@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type {
   ChangeEvent,
   Dispatch,
@@ -29,7 +30,8 @@ import type { ReaderPreferences } from '../preferences/preferencesModels';
 import { SettingsWorkspace, type SettingsSection } from '../settings/SettingsWorkspace';
 import type { Tag } from '../tags/tagModels';
 import { TagManager } from '../tags/TagManager';
-import type { ViewerActions } from '../viewer/viewerController';
+import { ReaderAiDrawer, type ReaderAiTurn } from '../reader/ReaderAiDrawer';
+import type { ViewerActions, ViewerController } from '../viewer/viewerController';
 import type {
   ViewerDocumentInfo,
   ViewerSearchState,
@@ -60,6 +62,7 @@ type ReaderWorkspaceSwitchProps = {
   activeSessionIsFavorite: boolean;
   activeSidebarPage: HomeSidebarPage;
   activeViewerController: ViewerActions;
+  readerTextController?: ViewerController;
   activeWorkspace: AppWorkspace;
   appVersion: AppVersion;
   availableTags: Tag[];
@@ -160,6 +163,7 @@ export function ReaderWorkspaceSwitch({
   activeSessionIsFavorite,
   activeSidebarPage,
   activeViewerController,
+  readerTextController,
   activeWorkspace,
   appVersion,
   availableTags,
@@ -238,6 +242,17 @@ export function ReaderWorkspaceSwitch({
   updateManagedBookmark,
 }: ReaderWorkspaceSwitchProps) {
   const research = useResearch();
+  const [readerAiOpen, setReaderAiOpen] = useState(false);
+  const [readerAiTurns, setReaderAiTurns] = useState(new Map<string, readonly ReaderAiTurn[]>());
+
+  useEffect(() => {
+    if (!readerAiTurns.size) return;
+    const availableIds = new Set(documents.sessions.map(({ id }) => id));
+    if ([...readerAiTurns.keys()].some((id) => !availableIds.has(id))) {
+      setReaderAiTurns((current) => new Map([...current].filter(([id]) => availableIds.has(id))));
+    }
+  }, [documents.sessions, readerAiTurns]);
+
   return (
     <>
       {settingsOpen || activeWorkspace === 'settings' ? (
@@ -350,6 +365,28 @@ export function ReaderWorkspaceSwitch({
           selectedAnnotation={selectedAnnotation}
           sidebarOpen={sidebarOpen}
           viewerContent={viewerContent}
+          readerAi={research && readerTextController ? {
+            open: readerAiOpen,
+            setOpen: setReaderAiOpen,
+            render: (onClose) => <ReaderAiDrawer
+              ai={research.ai}
+              library={research.library}
+              session={activeSession}
+              turns={readerAiTurns.get(activeSession.id) ?? []}
+              readPageText={(page) => readerTextController.readPageText(activeSession.id, page)}
+              onAddTurn={(turn) => setReaderAiTurns((current) => new Map(current).set(activeSession.id, [
+                ...(current.get(activeSession.id) ?? []), turn,
+              ]))}
+              onClear={() => setReaderAiTurns((current) => {
+                const next = new Map(current);
+                next.delete(activeSession.id);
+                return next;
+              })}
+              onJumpToPage={jumpToActiveDocumentPage}
+              onOpenSettings={() => openSettingsWorkspace('ai')}
+              onClose={onClose}
+            />,
+          } : undefined}
           addBookmarkForActivePage={addBookmarkForActivePage}
           addPageNote={addPageNote}
           deleteBookmark={deleteBookmark}

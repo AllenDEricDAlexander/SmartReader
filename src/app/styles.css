@@ -2527,6 +2527,7 @@ select {
   min-width: 0;
   min-height: 0;
   display: flex;
+  position: relative;
 }
 
 .reader-body > .viewer-pane {

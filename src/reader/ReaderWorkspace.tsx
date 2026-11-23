@@ -6,6 +6,7 @@ type ReaderWorkspaceProps = {
   leftPanel: ReactNode;
   viewer: ReactNode;
   documentInfoDrawer: ReactNode;
+  aiDrawer?: ReactNode;
   statusBar: ReactNode;
 };
 
@@ -15,6 +16,7 @@ export function ReaderWorkspace({
   leftPanel,
   viewer,
   documentInfoDrawer,
+  aiDrawer,
   statusBar,
 }: ReaderWorkspaceProps) {
   return (
@@ -25,6 +27,7 @@ export function ReaderWorkspace({
         {leftPanel}
         <section className="viewer-pane">{viewer}</section>
         {documentInfoDrawer}
+        {aiDrawer}
       </div>
       {statusBar}
     </section>

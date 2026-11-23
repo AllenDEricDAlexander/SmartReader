@@ -14,15 +14,24 @@ export type ViewerActions = {
   fitPage(): void;
 };
 
-export class ViewerController {
-  private actions: ViewerActions | null = null;
+type BoundViewerActions = ViewerActions & {
+  readPageText?(sessionId: string, page: number): Promise<string>;
+};
 
-  bind(actions: ViewerActions): void {
+export class ViewerController {
+  private actions: BoundViewerActions | null = null;
+
+  bind(actions: BoundViewerActions): void {
     this.actions = actions;
   }
 
   clear(): void {
     this.actions = null;
+  }
+
+  async readPageText(sessionId: string, page: number): Promise<string> {
+    if (!this.actions?.readPageText) throw new Error('PDF 阅读器尚未准备好读取正文。');
+    return this.actions.readPageText(sessionId, page);
   }
 
   jumpToPage(page: number): boolean {

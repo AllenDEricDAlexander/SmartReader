@@ -31,6 +31,7 @@ import {
 import { pdfDocumentAssets } from '../platform/pdfAssets';
 import { PdfPasswordPrompt } from './PdfPasswordPrompt';
 import { loadPdfOutline, type PdfOutlineDocument } from './pdfOutline';
+import { readPdfPageText } from './pdfPageText';
 import {
   attachPagePreview,
   PdfPagePreviewCache,
@@ -436,6 +437,7 @@ const PdfJsViewer = memo(function PdfJsViewer({
     const previewCache = previewCacheRef.current;
     let pdfDocument: PdfBridgeDocument | null = null;
     let loadingTask: PDFDocumentLoadingTask | null = null;
+    const pageTexts = new Map<number, Promise<string>>();
 
     setIsDocumentReady(false);
     setLoadPercentage(0);
@@ -585,6 +587,20 @@ const PdfJsViewer = memo(function PdfJsViewer({
 
     if (controller) {
       controller.bind({
+        async readPageText(requestedSession, page) {
+          if (disposed || !pdfDocument || requestedSession !== sessionId) {
+            throw new Error('PDF 阅读器尚未准备好读取正文。');
+          }
+          let text = pageTexts.get(page);
+          if (!text) {
+            text = pdfDocument.getPage(page).then(readPdfPageText).catch((error: unknown) => {
+              pageTexts.delete(page);
+              throw error;
+            });
+            pageTexts.set(page, text);
+          }
+          return text;
+        },
         jumpToPage: (page) => {
           if (!pdfDocument) return;
           const clamped = Math.max(1, Math.min(page, pdfDocument.numPages));

@@ -34,6 +34,7 @@ type ReaderWorkspaceViewProps = {
   selectedAnnotation: ReaderAnnotation | null;
   sidebarOpen: boolean;
   viewerContent: ReactNode;
+  readerAi?: { open: boolean; setOpen(open: boolean): void; render(onClose: () => void): ReactNode };
   addBookmarkForActivePage(): void;
   addPageNote(): void;
   deleteBookmark(bookmark: Bookmark): void | Promise<void>;
@@ -71,6 +72,7 @@ export function ReaderWorkspaceView({
   selectedAnnotation,
   sidebarOpen,
   viewerContent,
+  readerAi,
   addBookmarkForActivePage,
   addPageNote,
   deleteBookmark,
@@ -94,6 +96,7 @@ export function ReaderWorkspaceView({
   const [documentInfoOpen, setDocumentInfoOpen] = useState(false);
   const outlineButton = useRef<HTMLButtonElement>(null);
   const documentInfoButton = useRef<HTMLButtonElement>(null);
+  const aiButton = useRef<HTMLButtonElement>(null);
   const outlineVisible = outlineOpen && activeSession.status !== 'error';
   const activeDocumentInfo = documentInfo?.sessionId === activeSession.id ? documentInfo : null;
   const goToAdjacentPage = (delta: number) => {
@@ -119,7 +122,16 @@ export function ReaderWorkspaceView({
           onToggleOutline={() => setOutlineOpen((open) => !open)}
           documentInfoOpen={documentInfoOpen}
           documentInfoButtonRef={documentInfoButton}
-          onToggleDocumentInfo={() => setDocumentInfoOpen((open) => !open)}
+          onToggleDocumentInfo={() => {
+            readerAi?.setOpen(false);
+            setDocumentInfoOpen((open) => !open);
+          }}
+          aiOpen={readerAi?.open}
+          aiButtonRef={aiButton}
+          onToggleAi={readerAi ? () => {
+            setDocumentInfoOpen(false);
+            readerAi.setOpen(!readerAi.open);
+          } : undefined}
           onSearchTextChange={setSearchText}
           onPageInputChange={setPageInput}
           onSearchCompositionChange={setSearchComposing}
@@ -197,6 +209,10 @@ export function ReaderWorkspaceView({
           onClose={() => { setDocumentInfoOpen(false); documentInfoButton.current?.focus(); }}
         />
       ) : null}
+      aiDrawer={readerAi?.open ? readerAi.render(() => {
+        readerAi.setOpen(false);
+        aiButton.current?.focus({ preventScroll: true });
+      }) : null}
       statusBar={<ReaderStatusBar activeSession={activeSession} controller={activeViewerController} />}
     />
   );

@@ -9,6 +9,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Sparkles,
   Star,
   StickyNote,
   X,
@@ -31,6 +32,9 @@ type ReaderToolbarProps = {
   documentInfoOpen?: boolean;
   documentInfoButtonRef?: RefObject<HTMLButtonElement>;
   onToggleDocumentInfo?(): void;
+  aiOpen?: boolean;
+  aiButtonRef?: RefObject<HTMLButtonElement>;
+  onToggleAi?(): void;
   onSearchTextChange(value: string): void;
   onPageInputChange(value: string): void;
   onSearchCompositionChange(composing: boolean): void;
@@ -61,6 +65,9 @@ export function ReaderToolbar({
   documentInfoOpen = false,
   documentInfoButtonRef,
   onToggleDocumentInfo,
+  aiOpen = false,
+  aiButtonRef,
+  onToggleAi,
   onSearchTextChange,
   onPageInputChange,
   onSearchCompositionChange,
@@ -218,6 +225,11 @@ export function ReaderToolbar({
       </div>
 
       <div className="toolbar-group push">
+        {onToggleAi ? <button type="button" className="toolbar-text-button toolbar-ai-toggle" ref={aiButtonRef}
+          onClick={onToggleAi} aria-expanded={aiOpen} aria-controls={aiOpen ? 'reader-ai' : undefined}
+          title={aiOpen ? '收起 AI 阅读助手' : '展开 AI 阅读助手'}>
+          <Sparkles size={16} aria-hidden="true" />AI 助手
+        </button> : null}
         <button
           type="button"
           className="toolbar-icon-button"
