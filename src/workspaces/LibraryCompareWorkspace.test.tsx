@@ -35,10 +35,16 @@ describe('library PDF comparison', () => {
     const fit = vi.spyOn(ViewerController.prototype, 'fitPage');
     render(<LibraryCompareWorkspace library={library} onClose={vi.fn()} renderer={renderer} />);
     await waitFor(() => expect(screen.getAllByTestId('rendered-pdf')).toHaveLength(2));
+    // The renderer reports page count in an effect; DOM presence alone does not
+    // mean both panes have finished their initial progress synchronization.
+    await waitFor(() => {
+      expect(screen.getByRole('spinbutton', { name: '左侧页码' })).toHaveAttribute('max', '10');
+      expect(screen.getByRole('spinbutton', { name: '右侧页码' })).toHaveAttribute('max', '10');
+    });
     expect(screen.getByRole('combobox', { name: '左侧文献' })).toHaveValue('paper-1');
     expect(screen.getByRole('combobox', { name: '右侧文献' })).toHaveValue('paper-2');
     fireEvent.click(side('左侧').getByRole('button', { name: '阅读到第 4 页' }));
-    expect(screen.getByRole('spinbutton', { name: '左侧页码' })).toHaveValue(4);
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '左侧页码' })).toHaveValue(4));
     expect(screen.getByRole('spinbutton', { name: '右侧页码' })).toHaveValue(1);
     fireEvent.click(side('右侧').getByRole('button', { name: '缩放到 150%' }));
     expect(screen.getByLabelText('左侧缩放比例')).toHaveTextContent('100%');
