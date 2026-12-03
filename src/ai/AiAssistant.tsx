@@ -14,6 +14,7 @@ import { formatTokenCount } from './AiTokenUsage';
 import { HypergraphPanel, HypergraphReasoning } from './HypergraphPanel';
 import { createThinkingTimer, ThinkingBlock } from './ThinkingBlock';
 import type { AiTokenUsage } from './openAiClient';
+import { isProviderReady } from './readerProviderSelection';
 import './aiWorkspace.css';
 
 type AiAssistantProps = {
@@ -168,7 +169,7 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
   const modelAvailable = Boolean(profile && providerModels(profile).includes(selectedModel));
   const provider = profile ? { ...profile, model: selectedModel } : undefined;
   const selectionUnavailable = Boolean(selectedProviderId && (!profile || !modelAvailable));
-  const configured = Boolean(provider && modelAvailable && activity.keyProviderIds.includes(provider.id));
+  const configured = Boolean(provider && modelAvailable && isProviderReady(provider, activity.keyProviderIds));
   const graphBuilding = Boolean(activity.hypergraphBuilding);
   const busy = pending || activity.asking || activity.conversationBusy || addingFiles || buildingIndex || switching || changingKnowledge || graphBuilding;
   useEffect(() => { onBusyChange(busy); return () => onBusyChange(false); }, [busy, onBusyChange]);
@@ -570,7 +571,7 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
           : '此会话使用的模型已不在厂商配置中，请重新选择模型。聊天记录与原选择仍然保留。'}</p> : null}
         {!configured && !selectionUnavailable ? (
           <div className="ai-setup-notice">
-            <p>请先配置 AI 厂商，并输入或解锁 API Key。</p>
+            <p>{provider ? '当前厂商的密钥已加密保存，请前往 AI 设置输入密码解锁。' : '请先配置 AI 厂商和模型。'}</p>
             {onOpenSettings ? <button type="button" onClick={onOpenSettings}>打开 AI 设置</button> : null}
           </div>
         ) : null}

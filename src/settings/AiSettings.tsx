@@ -1,6 +1,7 @@
 import { Cloud, Database, KeyRound, Plus, Server, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { AiService } from '../ai/aiService';
+import { isProviderReady } from '../ai/readerProviderSelection';
 import { MAX_AI_TOKEN_LIMIT, providerModels, type AiProviderProfile } from '../library/libraryModels';
 import { errorMessage, type LibraryService } from '../library/libraryService';
 import { SettingsBadge, SettingsGroup, SettingsRow, SettingsSwitch } from './SettingsPrimitives';
@@ -24,10 +25,10 @@ type ProviderDraft = {
 type Action = 'save' | 'select' | 'remove' | 'unlock' | 'test' | 'embedding' | 'forget' | 'knowledge' | 'automatic';
 type FeedbackArea = 'provider' | 'knowledge' | 'automatic';
 
-function keyState(provider: AiProviderProfile, hasKey: boolean) {
-  if (hasKey || provider.storedKey) return { id: 'ready', label: '已就绪', tone: 'success' } as const;
-  if (provider.savedKey) return { id: 'locked', label: '待解锁', tone: 'warning' } as const;
-  return { id: 'empty', label: '未配置', tone: 'neutral' } as const;
+function keyState(provider: AiProviderProfile, keyProviderIds: readonly string[]) {
+  if (!isProviderReady(provider, keyProviderIds)) return { id: 'locked', label: '待解锁', tone: 'warning' } as const;
+  if (keyProviderIds.includes(provider.id) || provider.storedKey) return { id: 'ready', label: '已就绪', tone: 'success' } as const;
+  return { id: 'keyless', label: '无鉴权直连', tone: 'neutral' } as const;
 }
 
 function providerDraft(provider?: AiProviderProfile): ProviderDraft {
@@ -76,14 +77,18 @@ export function AiSettings({ library, ai }: AiSettingsProps) {
   const selectedInitially = useRef(libraryView.loaded);
   const providerNameRef = useRef<HTMLInputElement>(null);
   const unlockFormId = useId();
+  const apiKeyHelpId = useId();
   const generationHelpId = useId();
   const rerankHelpId = useId();
   const selected = settings.providers.find((provider) => provider.id === draft.id);
   const hasKey = selected ? activity.keyProviderIds.includes(selected.id) : false;
-  const selectedKeyState = selected ? keyState(selected, hasKey) : null;
+  const hasConfiguredKey = Boolean(hasKey || selected?.savedKey || selected?.storedKey);
+  const selectedKeyState = selected ? keyState(selected, activity.keyProviderIds) : null;
+  const selectedLocked = selected && !isProviderReady(selected, activity.keyProviderIds);
   const active = settings.providers.find((provider) => provider.id === currentProviderId);
+  const activeLocked = active && !isProviderReady(active, activity.keyProviderIds);
   const activeReady = Boolean(active && providerModels(active).includes(activity.conversationSelection?.model ?? active.model)
-    && activity.keyProviderIds.includes(active.id));
+    && !activeLocked);
   const savedDraft = providerDraft(selected);
   const dirty = !selected || Boolean(apiKey) || (Object.keys(savedDraft) as Array<keyof ProviderDraft>)
     .some((field) => draft[field] !== savedDraft[field]);
@@ -194,7 +199,7 @@ export function AiSettings({ library, ai }: AiSettingsProps) {
       >
         <div className="settings-ai-provider-grid" role="group" aria-label="选择厂商配置">
           {settings.providers.map((provider) => {
-            const state = keyState(provider, activity.keyProviderIds.includes(provider.id));
+            const state = keyState(provider, activity.keyProviderIds);
             return (
               <button
                 key={provider.id}
@@ -236,7 +241,7 @@ export function AiSettings({ library, ai }: AiSettingsProps) {
       {!error && libraryView.error ? <p className="settings-ai-feedback" data-tone="error" role="alert">{libraryView.error}</p> : null}
       {!libraryView.loaded && !libraryView.error ? <p role="status">正在加载 AI 设置…</p> : null}
 
-      {selected?.savedKey && !hasKey ? (
+      {selected && selectedLocked ? (
         <form id={unlockFormId} hidden onSubmit={(event) => {
           event.preventDefault();
           if (!unlockPassword) return;
@@ -368,9 +373,9 @@ export function AiSettings({ library, ai }: AiSettingsProps) {
           >
             <div className="settings-ai-block settings-ai-form-grid">
               <label>
-                <span>API Key</span>
-                <input aria-label="API Key" type="password" autoComplete="off" spellCheck={false} value={apiKey}
-                  placeholder={hasKey ? '留空保留当前密钥' : '输入厂商 API Key'}
+                <span>API Key <small id={apiKeyHelpId}>可选（本地或免鉴权服务可留空）</small></span>
+                <input aria-label="API Key" aria-describedby={apiKeyHelpId} type="password" autoComplete="off" spellCheck={false} value={apiKey}
+                  placeholder={hasConfiguredKey ? '留空保留当前密钥' : '输入厂商 API Key'}
                   onChange={(event) => setApiKey(event.target.value)}
                 />
               </label>
@@ -388,7 +393,7 @@ export function AiSettings({ library, ai }: AiSettingsProps) {
                 <label className="settings-ai-full-width">
                   <span>密钥保存密码</span>
                   <input aria-label="密钥保存密码" type="password" autoComplete="new-password"
-                    required minLength={8} value={savePassword} placeholder="至少 8 个字符，重启后用于解锁"
+                    required={Boolean(apiKey.trim())} minLength={8} value={savePassword} placeholder="至少 8 个字符，重启后用于解锁"
                     onChange={(event) => setSavePassword(event.target.value)}
                   />
                 </label>
@@ -407,9 +412,9 @@ export function AiSettings({ library, ai }: AiSettingsProps) {
               <div className="settings-ai-block settings-ai-subsection">
                 <div className="settings-ai-actions">
                   <KeyRound size={15} aria-hidden="true" />
-                  <strong>{selected.storedKey ? '密钥已在本机保存，启动即可用' : hasKey ? '密钥已在当前会话可用' : selected.savedKey ? '已加密保存，待解锁' : '未配置密钥'}</strong>
+                  <strong>{selected.storedKey ? '密钥已在本机保存，启动即可用' : hasKey ? '密钥已在当前会话可用' : selectedLocked ? '已加密保存，待解锁' : '未配置密钥（无鉴权直连，适用于本地模型服务）'}</strong>
                 </div>
-                {selected.savedKey && !hasKey ? (
+                {selectedLocked ? (
                   <div className="settings-ai-unlock" role="group" aria-label="解锁已保存的密钥">
                     <label>
                       <span>密钥解锁密码</span>
@@ -424,17 +429,17 @@ export function AiSettings({ library, ai }: AiSettingsProps) {
                   </div>
                 ) : null}
                 <div className="settings-ai-actions">
-                  <button type="button" disabled={dirty || !hasKey}
+                  <button type="button" disabled={dirty || selectedLocked}
                     onClick={() => void runAction('test', () => ai.testConnection(selected.id), () => setNotice('连接验证成功。'))}
                   >
                     {busy === 'test' ? '正在验证…' : '验证连接'}
                   </button>
-                  <button type="button" disabled={dirty || !hasKey || !selected.embeddingModel}
+                  <button type="button" disabled={dirty || selectedLocked || !selected.embeddingModel}
                     onClick={() => void runAction('embedding', () => ai.testEmbeddingConnection(selected.id), (dimension) => setNotice(`向量模型验证成功，维度 ${dimension}。`))}
                   >
                     {busy === 'embedding' ? '验证向量中…' : '验证向量模型'}
                   </button>
-                  {hasKey || selected.savedKey || selected.storedKey ? (
+                  {hasConfiguredKey ? (
                     <button type="button" onClick={() => void runAction('forget', () => ai.forgetKey(selected.id), () => {
                       setApiKey('');
                       setUnlockPassword('');
@@ -537,7 +542,7 @@ export function AiSettings({ library, ai }: AiSettingsProps) {
           title="导入后自动 AI 补全与分类"
           description={activeReady
             ? `使用当前厂商 ${active?.name}，在本地索引后补全文献信息并按五个维度归类。`
-            : '需先配置当前厂商并输入或解锁密钥。'}
+            : activeLocked ? '请先输入密码解锁当前厂商的密钥。' : '请先配置当前 AI 厂商和模型。'}
         >
           <SettingsSwitch aria-label="导入后自动 AI 补全与分类" checked={settings.autoEnrich}
             disabled={disabled || (!activeReady && !settings.autoEnrich)}

@@ -5,7 +5,7 @@ import { formatTokenCount } from '../ai/AiTokenUsage';
 import { ThinkingBlock, createThinkingTimer } from '../ai/ThinkingBlock';
 import type { AiService, ReaderAiAnswer } from '../ai/aiService';
 import type { AiTokenUsage } from '../ai/openAiClient';
-import { resolveReaderProvider } from '../ai/readerProviderSelection';
+import { isProviderLocked, resolveReaderProvider } from '../ai/readerProviderSelection';
 import type { ReaderAiScope } from '../ai/readerSources';
 import { useLibraryView } from '../app/ResearchContext';
 import type { DocumentSession } from '../documents/documentModels';
@@ -239,18 +239,12 @@ export function ReaderAiDrawer({
           <LoaderCircle size={16} className="ai-thinking-spinner" aria-hidden="true" />正在加载 AI 设置…
         </div> : !current ? <div className="reader-ai-state">
           <Settings size={17} aria-hidden="true" />
-          <div><strong>还没有 AI 厂商</strong><p>配置厂商和密钥后，就可以针对这份 PDF 提问。</p>
+          <div><strong>还没有 AI 厂商</strong><p>配置厂商后，就可以针对这份 PDF 提问。</p>
             <button type="button" onClick={onOpenSettings}>前往 AI 设置添加厂商</button>
           </div>
-        </div> : !current.ready ? current.provider.savedKey ? (
+        </div> : !current.ready ? (
           <ReaderAiUnlock key={current.provider.id} ai={ai} provider={current.provider} onOpenSettings={onOpenSettings} />
-        ) : <div className="reader-ai-state reader-ai-state-warning">
-          <LockKeyhole size={17} aria-hidden="true" />
-          <div><strong>需要厂商密钥</strong>
-            <p>「{current.provider.name}」的会话密钥已失效或尚未输入，请前往 AI 设置重新输入或开启本机记住。</p>
-            <button type="button" onClick={onOpenSettings}>打开 AI 设置</button>
-          </div>
-        </div> : !pdfReady ? <div className="reader-ai-state" role="status">
+        ) : !pdfReady ? <div className="reader-ai-state" role="status">
           <FileText size={17} aria-hidden="true" />{session.status === 'error' ? 'PDF 加载失败，请重新打开文档。' : '等待 PDF 加载完成。'}
         </div> : null}
         {transcriptTurns.map(({ question, context, answer }, index) => {
@@ -343,7 +337,7 @@ function ReaderAiModelPicker({ selected, providers, keyProviderIds, disabled, on
   const { provider, model, ready } = selected;
   const models = providerModels(provider);
   const canSwitch = providers.length > 1 || models.length > 1;
-  const status = ready ? '密钥就绪' : provider.savedKey ? '密钥待解锁' : '需要密钥';
+  const status = !ready ? '密钥待解锁' : keyProviderIds.includes(provider.id) ? '密钥就绪' : '无鉴权直连';
   const showOptions = canSwitch && open && !disabled;
 
   useEffect(() => {
@@ -358,10 +352,11 @@ function ReaderAiModelPicker({ selected, providers, keyProviderIds, disabled, on
   const badge = <>
     <span className="reader-ai-model-dot" data-ready={ready} aria-hidden="true" />
     <span className="reader-ai-model-label">{provider.name} · {model}</span>
+    <span className="reader-ai-model-status">{status}</span>
   </>;
 
   if (!canSwitch) return <span className="reader-ai-model-pill" title={`${provider.name} · ${model} · ${status}`}>
-    {badge}<span className="reader-ai-model-status">{status}</span>
+    {badge}
   </span>;
 
   return <div ref={container} className="reader-ai-model-picker" onBlur={(event) => {
@@ -385,9 +380,11 @@ function ReaderAiModelPicker({ selected, providers, keyProviderIds, disabled, on
           const defaultModel = next && (next.model.trim() || providerModels(next)[0]);
           if (next && defaultModel) onSelect({ providerId: next.id, model: defaultModel });
         }}>
-          {providers.map(({ id, name, savedKey }) => <option key={id} value={id}>
-            {name}{!keyProviderIds.includes(id) ? savedKey ? ' · 待解锁' : ' · 需要密钥' : ''}
-          </option>)}
+          {providers.map((item) => {
+            const hint = isProviderLocked(item, keyProviderIds) ? ' · 待解锁'
+              : keyProviderIds.includes(item.id) ? '' : ' · 无鉴权直连';
+            return <option key={item.id} value={item.id}>{item.name}{hint}</option>;
+          })}
         </select>
       </label>
       <label>模型

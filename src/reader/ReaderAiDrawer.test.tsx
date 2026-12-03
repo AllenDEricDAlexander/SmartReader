@@ -100,9 +100,9 @@ beforeEach(() => vi.stubGlobal('crypto', webcrypto));
 afterEach(() => vi.useRealTimers());
 
 describe('ReaderAiDrawer', () => {
-  it.each([null, 'missing-key'])('initializes a cold library and uses a remembered key when the active provider is %s', async (activeProviderId) => {
+  it.each([null, 'locked'])('initializes a cold library and uses a remembered key when the active provider is %s', async (activeProviderId) => {
     const providers: AiProviderProfile[] = [
-      { ...profile, id: 'missing-key', savedKey: null },
+      { ...profile, id: 'locked', savedKey: { salt: 'fixture-salt', encrypted: { iv: 'fixture-iv', data: 'fixture-data' } } },
       { ...profile, id: 'remembered', name: '本机厂商', savedKey: null, storedKey: 'remembered-key' },
     ];
     let resolveLoad!: (data: LibraryStorageRecord) => void;
@@ -138,16 +138,21 @@ describe('ReaderAiDrawer', () => {
     } finally { ai.dispose(); }
   });
 
-  it('reports the missing session key and links directly to settings', async () => {
-    const storage = memoryStorage(snapshotWithProviders('session-only', [{ ...profile, id: 'session-only', savedKey: null }]));
-    const { ai, ConnectedDrawer, onOpenSettings, streaming } = openFromDisk(storage);
+  it('sends a reading question directly to a local provider without an API key', async () => {
+    const storage = memoryStorage(snapshotWithProviders('local', [{
+      ...profile, id: 'local', name: '本地模型', baseUrl: 'http://127.0.0.1:11434/v1', savedKey: null,
+    }]));
+    const { ai, ConnectedDrawer, streaming } = openFromDisk(storage);
     try {
       render(<ConnectedDrawer />);
-      expect(await screen.findByText(/「测试厂商」的会话密钥已失效/)).toBeInTheDocument();
-      expect(screen.getByRole('textbox', { name: '阅读问题' })).toBeDisabled();
-      fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
-      expect(onOpenSettings).toHaveBeenCalledOnce();
-      expect(streaming).not.toHaveBeenCalled();
+      expect(await screen.findByText('无鉴权直连')).toBeVisible();
+      expect(screen.getByRole('textbox', { name: '阅读问题' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: '解锁密钥' })).not.toBeInTheDocument();
+      submit('请解释当前 PDF 页');
+      expect(await screen.findByRole('button', { name: 'S1 第 2 页' })).toBeInTheDocument();
+      expect(streaming).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'local', model: 'paper-model' }), '', expect.any(Array), expect.any(Object),
+      );
     } finally { ai.dispose(); }
   });
 
@@ -182,7 +187,7 @@ describe('ReaderAiDrawer', () => {
   it('switches provider and model locally and sends the selected pair with a full-document starter', async () => {
     const storage = memoryStorage(snapshotWithProviders('first-provider', [
       { ...profile, id: 'first-provider', storedKey: 'first-key', savedKey: null },
-      { ...profile, id: 'second-provider', name: '第二厂商', model: 'default', models: ['default', 'alternate'], storedKey: 'second-key', savedKey: null },
+      { ...profile, id: 'second-provider', name: '第二厂商', model: 'default', models: ['default', 'alternate'], savedKey: null },
     ]));
     const { ai, library, ConnectedDrawer, streaming, readPageText } = openFromDisk(storage);
     const request = vi.spyOn(ai, 'askAboutDocument');
@@ -190,9 +195,10 @@ describe('ReaderAiDrawer', () => {
       render(<ConnectedDrawer />);
       const picker = await screen.findByRole('button', { name: /切换阅读模型，测试厂商/ });
       fireEvent.click(picker);
+      expect(screen.getByRole('option', { name: '第二厂商 · 无鉴权直连' })).toBeInTheDocument();
       fireEvent.change(screen.getByRole('combobox', { name: '阅读厂商' }), { target: { value: 'second-provider' } });
       fireEvent.change(screen.getByRole('combobox', { name: '阅读模型' }), { target: { value: 'alternate' } });
-      expect(screen.getByRole('button', { name: /切换阅读模型，第二厂商 · alternate/ })).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.getByRole('button', { name: /切换阅读模型，第二厂商 · alternate，无鉴权直连/ })).toHaveAttribute('aria-expanded', 'false');
       expect(library.getView().snapshot.ai.activeProviderId).toBe('first-provider');
 
       const scope = within(screen.getByRole('group', { name: '提问范围' }));
@@ -213,7 +219,7 @@ describe('ReaderAiDrawer', () => {
       expect(request).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
         providerId: 'second-provider', model: 'alternate', scope: 'document', currentPage: 2,
       }));
-      expect(streaming.mock.calls[0].slice(0, 2)).toEqual([expect.objectContaining({ id: 'second-provider', model: 'alternate' }), 'second-key']);
+      expect(streaming.mock.calls[0].slice(0, 2)).toEqual([expect.objectContaining({ id: 'second-provider', model: 'alternate' }), '']);
       expect(readPageText.mock.calls.flat()).toEqual([1, 2, 3]);
     } finally { ai.dispose(); }
   });

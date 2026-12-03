@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiService } from '../ai/aiService';
 import { defaultAiPrompts, maxAiPromptLength } from '../ai/aiPrompts';
+import type { requestEmbeddings } from '../ai/embeddingsClient';
 import { ResearchContext } from '../app/ResearchContext';
 import { CommandRegistry } from '../commands/commandRegistry';
 import { LibraryService } from '../library/libraryService';
@@ -11,7 +12,7 @@ import { AiSettings } from './AiSettings';
 import { SettingsWorkspace } from './SettingsWorkspace';
 import { defaultReaderPreferences } from '../preferences/preferencesStore';
 
-async function setup() {
+async function setup(embeddings?: typeof requestEmbeddings) {
   let data: LibrarySnapshot | null = null;
   let revision = 0;
   const library = new LibraryService({
@@ -21,7 +22,7 @@ async function setup() {
   });
   await library.initialize();
   const completion = vi.fn().mockResolvedValue('OK');
-  const ai = new AiService(library, completion);
+  const ai = new AiService(library, completion, { embeddings });
   return { library, ai, completion };
 }
 
@@ -141,19 +142,32 @@ describe('AI settings', () => {
     ai.dispose();
   });
 
-  it('preconfigures providers and models without requiring a key before they are used', async () => {
-    const { library, ai } = await setup();
+  it('saves a local provider without a key, verifies both models and enables auto-enrichment', async () => {
+    const embeddings = vi.fn<typeof requestEmbeddings>().mockResolvedValue([[0, 1, 0]]);
+    const { library, ai, completion } = await setup(embeddings);
     render(<AiSettings library={library} ai={ai} />);
-    fillProvider();
-    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('厂商名称'), { target: { value: '本地模型服务' } });
+    fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'http://localhost:11434/v1' } });
+    fireEvent.change(screen.getByLabelText('模型名称'), { target: { value: 'local-model' } });
     fireEvent.change(screen.getByLabelText('其他可选模型'), { target: { value: 'fast-model' } });
+    fireEvent.change(screen.getByLabelText('Embedding 模型'), { target: { value: 'local-embedding' } });
+    expect(screen.getByLabelText('API Key')).toHaveAccessibleDescription('可选（本地或免鉴权服务可留空）');
     fireEvent.click(screen.getByRole('button', { name: '保存厂商配置' }));
     await screen.findByText('厂商配置已保存。');
     const provider = library.getView().snapshot.ai.providers[0];
-    expect(provider.models).toEqual(['user-selected-model', 'fast-model']);
-    expect(within(screen.getByRole('group', { name: '选择厂商配置' })).getByRole('button', { name: /我的兼容厂商.*未配置/ })).toBeInTheDocument();
+    expect(provider.models).toEqual(['local-model', 'fast-model']);
+    expect(within(screen.getByRole('group', { name: '选择厂商配置' })).getByRole('button', { name: /本地模型服务.*无鉴权直连/ })).toBeInTheDocument();
+    expect(screen.getByText('未配置密钥（无鉴权直连，适用于本地模型服务）')).toBeInTheDocument();
     expect(ai.hasApiKey(provider.id)).toBe(false);
-    expect(screen.getByRole('button', { name: '验证连接' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '验证连接' }));
+    await screen.findByText('连接验证成功。');
+    expect(completion).toHaveBeenCalledWith(expect.objectContaining({ id: provider.id }), '', expect.any(Array), expect.any(Object));
+    fireEvent.click(screen.getByRole('button', { name: '验证向量模型' }));
+    await screen.findByText('向量模型验证成功，维度 3。');
+    expect(embeddings).toHaveBeenCalledWith(expect.objectContaining({ embeddingModel: 'local-embedding' }), '', ['知识库向量连接验证。']);
+    fireEvent.click(screen.getByLabelText('导入后自动 AI 补全与分类'));
+    await screen.findByText('自动补全设置已保存。');
+    expect(library.getView().snapshot.ai.autoEnrich).toBe(true);
     ai.dispose();
   });
 
@@ -261,7 +275,7 @@ describe('AI settings', () => {
     ai.dispose();
   });
 
-  it('saves and clears optional rerank settings and requires a new key after changing the endpoint', async () => {
+  it('saves and clears optional rerank settings and discards the old key after changing the endpoint', async () => {
     const { library, ai } = await setup();
     const saved = await ai.saveProvider({ name: '兼容厂商', baseUrl: 'https://chat.example/v1', model: 'chat-model' }, 'old-key');
     const first = render(<AiSettings library={library} ai={ai} />);
@@ -273,6 +287,7 @@ describe('AI settings', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存厂商配置' }));
     await screen.findByText('厂商配置已保存。');
     expect(ai.hasApiKey(saved.id)).toBe(false);
+    expect(screen.getByRole('button', { name: '验证连接' })).toBeEnabled();
     expect(library.getView().snapshot.ai.providers[0]).toMatchObject({
       rerankModel: 'BAAI/bge-reranker-v2-m3', rerankBaseUrl: 'https://rank.example/v1/rerank',
     });
@@ -368,6 +383,18 @@ describe('AI settings', () => {
     ai.dispose();
   });
 
+  it.each(['device', 'password'] as const)('requires a key when %s persistence is explicitly selected', async (mode) => {
+    const { library, ai } = await setup();
+    render(<AiSettings library={library} ai={ai} />);
+    fillProvider();
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('密钥保存方式'), { target: { value: mode } });
+    fireEvent.click(screen.getByRole('button', { name: '保存厂商配置' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('保存密钥前请先输入 API Key。');
+    expect(library.getView().snapshot.ai.providers).toEqual([]);
+    ai.dispose();
+  });
+
   it('unlocks saved keys, validates the selected provider and forgets secrets', async () => {
     const { library, ai: previous, completion } = await setup();
     const provider = await previous.saveProvider({ name: '兼容服务', baseUrl: 'https://api.example.com/v1', model: 'chosen-model' }, 'stored-secret', 'saved password');
@@ -376,6 +403,8 @@ describe('AI settings', () => {
     render(<AiSettings library={library} ai={ai} />);
     const providers = within(screen.getByRole('group', { name: '选择厂商配置' }));
     expect(providers.getByRole('button', { name: /兼容服务.*待解锁/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '验证连接' })).toBeDisabled();
+    expect(screen.getByLabelText('导入后自动 AI 补全与分类')).toBeDisabled();
     expect(screen.getByLabelText('密钥解锁密码')).toHaveAttribute('type', 'password');
     fireEvent.change(screen.getByLabelText('密钥解锁密码'), { target: { value: 'saved password' } });
     fireEvent.click(screen.getByRole('button', { name: '解锁密钥' }));
@@ -389,6 +418,7 @@ describe('AI settings', () => {
     await screen.findByText('会话密钥、本机密钥和加密保存的密钥均已清除。');
     expect(ai.hasApiKey(provider.id)).toBe(false);
     expect(library.getView().snapshot.ai.providers[0].savedKey).toBeNull();
+    expect(screen.getByRole('button', { name: '验证连接' })).toBeEnabled();
     ai.dispose();
   });
 
@@ -402,7 +432,7 @@ describe('AI settings', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存厂商配置' }));
     await screen.findByText('厂商配置已保存。');
     expect(ai.hasApiKey(provider.id)).toBe(false);
-    expect(screen.getByRole('button', { name: '验证连接' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '验证连接' })).toBeEnabled();
     ai.dispose();
   });
 

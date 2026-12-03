@@ -184,7 +184,7 @@ export function HypergraphPanel({ ai, paperIds, canBuild, disabled, configuratio
       {!stats && !statsError && scope.length > 0 ? <p className="ai-muted" role="status">正在读取超图状态…</p> : null}
       {failures ? <p className="ai-muted">{failures} 篇构建失败。更新索引时可以重试。</p> : null}
       {!scope.length ? <p className="ai-muted">当前范围没有可构建超图的未加密文献。</p> : null}
-      {!canBuild && scope.length > 0 ? <p className="ai-muted">构建需要已配置的 AI 模型和可用密钥。</p> : null}
+      {!canBuild && scope.length > 0 ? <p className="ai-muted">请先配置 AI 模型；若密钥已加密保存，请先解锁。</p> : null}
       <div className="ai-graph-actions">
         <label htmlFor={`${id}-mode`}>构建粒度</label>
         <select id={`${id}-mode`} value={mode} disabled={controlsDisabled || !canBuild || !scope.length}

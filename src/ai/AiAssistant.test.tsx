@@ -162,19 +162,36 @@ describe('AI research assistant', () => {
     ai.dispose();
   });
 
-  it('lets users return to a ready provider after choosing a preset without an unlocked key', async () => {
-    const { library, ai } = await setup();
-    const first = library.getView().snapshot.ai.providers[0];
-    const second = await ai.saveProvider({ name: '稍后配置密钥', baseUrl: 'https://later.example/v1', model: 'later-model' });
+  it('answers and builds a hybrid index without a key while a provider with an encrypted key stays locked', async () => {
+    const { library, ai: previous, completion, streaming } = await setup(false);
+    const first = await previous.saveProvider({ name: '本地服务', baseUrl: 'http://localhost:11434/v1', model: 'local-model', embeddingModel: 'local-embedding' });
+    const second = await previous.saveProvider({ name: '加密厂商', baseUrl: 'https://later.example/v1', model: 'later-model' }, 'encrypted-key', 'saved password');
+    previous.dispose();
+    const embeddings = vi.fn(async (_provider, _key, inputs: string[]) => inputs.map(() => [1, 0, 0]));
+    const ai = new AiService(library, completion, { ...createKnowledgeTestDependencies(), embeddings }, streaming as never);
+    await ai.loadAssistantSession();
     render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} />);
+    expect(screen.getByRole('button', { name: '重建混合索引' })).toBeEnabled();
+    const question = screen.getByLabelText('科研问题');
+    fireEvent.change(question, { target: { value: '注意力的结论是什么？' } });
+    const send = screen.getByRole('button', { name: '检索并提问' });
+    expect(send).toBeEnabled();
+
     fireEvent.change(screen.getByLabelText('AI 厂商'), { target: { value: second.id } });
     await waitFor(() => expect(screen.getByLabelText('聊天模型')).toHaveValue('later-model'));
-    expect(screen.getByText(/先配置 AI 厂商/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '检索并提问' })).toBeDisabled();
+    expect(screen.getByText(/当前厂商的密钥已加密保存/)).toBeInTheDocument();
+    expect(send).toBeDisabled();
+    expect(completion).not.toHaveBeenCalled();
     expect(screen.getByLabelText('AI 厂商')).toBeEnabled();
+
     fireEvent.change(screen.getByLabelText('AI 厂商'), { target: { value: first.id } });
-    await waitFor(() => expect(screen.getByLabelText('聊天模型')).toHaveValue('selected-model'));
-    expect(screen.queryByText(/先配置 AI 厂商/)).not.toBeInTheDocument();
+    await waitFor(() => expect(send).toBeEnabled());
+    expect(screen.getByLabelText('聊天模型')).toHaveValue('local-model');
+    expect(screen.queryByText(/当前厂商的密钥已加密保存/)).not.toBeInTheDocument();
+    fireEvent.click(send);
+    await screen.findByText('注意力可以改善记忆。[S1]');
+    expect(embeddings).toHaveBeenCalledWith(expect.objectContaining({ id: first.id, embeddingModel: 'local-embedding' }), '', expect.any(Array), expect.any(Object));
+    expect(completion).toHaveBeenCalledWith(expect.objectContaining({ id: first.id, model: 'local-model' }), '', expect.any(Array), expect.any(Object));
     ai.dispose();
   });
 
@@ -207,7 +224,7 @@ describe('AI research assistant', () => {
     ai.dispose();
   });
 
-  it('guides users to settings before a provider and key are configured', async () => {
+  it('guides users to settings before a provider is configured', async () => {
     const { library, ai } = await setup(false);
     const onOpenSettings = vi.fn();
     render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} onOpenSettings={onOpenSettings} />);
