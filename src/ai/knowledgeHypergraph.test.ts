@@ -180,6 +180,32 @@ describe('hypergraph retrieval and the native adapter', () => {
     expect(app.store.search.mock.lastCall?.[0]).toMatchObject({ queryVector: [1, 0], embeddingKey: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 
+  it('builds and searches a scoped graph with a keyless chat and embedding provider', async () => {
+    const configured = { ...provider, baseUrl: 'http://localhost:11434/v1', embeddingModel: 'local-embedding' };
+    const app = setup(configured);
+    const question = 'Which method improves F1?';
+    const search = (paperIds: string[]) => app.graph.search(question, paperIds, configured, '', app.options);
+
+    await expect(search([paperId])).resolves.toEqual({ entities: [], hyperedges: [], chunkIds: [] });
+    expect(app.embeddings).not.toHaveBeenCalled();
+    expect(app.store.search).not.toHaveBeenCalled();
+
+    await expect(app.graph.buildPaper({ ...app.options, plan: app.plan, contentKey, provider: configured, key: '' })).resolves.toBe('ready');
+    expect(app.completion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: configured.model }), '', expect.any(Array),
+      expect.objectContaining({ signal: app.controller.signal }));
+    expect(app.embeddings).toHaveBeenCalledExactlyOnceWith(configured, '', expect.arrayContaining([claim.summary]), { signal: app.controller.signal });
+    const embeddingKey = await hypergraphEmbeddingKey(configured);
+    expect(app.stored.get(paperId)).toMatchObject({ status: 'ready', embeddingKey, hyperedges: [{ chunkId: claim.chunkId, embedding: [1, 0] }] });
+
+    await expect(search([otherPaperId])).resolves.toEqual({ entities: [], hyperedges: [], chunkIds: [] });
+    expect(app.embeddings).toHaveBeenCalledOnce();
+    await expect(search([paperId])).resolves.toEqual(graphResult);
+    expect(app.embeddings).toHaveBeenLastCalledWith(configured, '', [question], { signal: app.controller.signal });
+    expect(app.store.search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      paperIds: [paperId], queryVector: [1, 0], embeddingKey, queryTerms: expect.arrayContaining(['f1']),
+    }));
+  });
+
   it('does not retry via lexical search when query-vector cancellation invalidates access', async () => {
     const app = setup({ ...provider, embeddingModel: 'embedding' });
     await app.build();

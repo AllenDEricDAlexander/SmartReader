@@ -89,8 +89,8 @@ export class KnowledgeService {
     if (search?.backend === 'milvus' && !publicPaper) {
       throw new Error('加密文献仅支持本地向量检索，请切换本地模式。');
     }
-    const embeddingProvider = provider?.embeddingModel?.trim() && key.trim() ? provider : undefined;
-    if (search?.backend === 'milvus' && !embeddingProvider) throw new Error('云端向量检索需要先配置 embedding 模型和密钥。');
+    const embeddingProvider = provider?.embeddingModel?.trim() ? provider : undefined;
+    if (search?.backend === 'milvus' && !embeddingProvider) throw new Error('云端向量检索需要先配置 embedding 模型。');
     const force = options.force ?? false;
     if (publicPaper && this.storage.saveChunks) {
       const indexed = !force && (await this.storage.chunkStatus?.([{ paperId: paper.id, contentKey, chunkCount: chunks.length }]))?.includes(paper.id);
@@ -177,8 +177,8 @@ export class KnowledgeService {
     if (settings.backend === 'milvus' && papers.some((paper) => records.find((record) => record.id === paper.id)?.kind === 'encrypted')) {
       throw new Error('加密文献仅支持本地向量检索，请切换本地模式。');
     }
-    const usesVector = Boolean(provider.embeddingModel?.trim() && key.trim());
-    if (settings.backend === 'milvus' && !usesVector) throw new Error('云端向量检索需要先配置 embedding 模型和密钥。');
+    const usesVector = Boolean(provider.embeddingModel?.trim());
+    if (settings.backend === 'milvus' && !usesVector) throw new Error('云端向量检索需要先配置 embedding 模型。');
     const search: KnowledgeSearchOptions = { ...settings, milvusKey, signal, assertAccess };
     const hybrid = settings.backend === 'local' && Boolean(this.store.searchHybrid);
     if (!hybrid && !usesVector) throw new Error('当前知识库适配器未提供本地全文检索。');
@@ -274,7 +274,7 @@ export class KnowledgeService {
     question: string, parents: KnowledgeChunk[], provider: AiProviderProfile, key: string, signal: AbortSignal,
     assertScopeContent: () => void,
   ): Promise<KnowledgeChunk[]> {
-    if (!provider.rerankModel?.trim() || !key.trim() || parents.length < 2) return parents;
+    if (!provider.rerankModel?.trim() || parents.length < 2) return parents;
     const paperIds = new Set(parents.map(({ paperId }) => paperId));
     const publicScope = () => {
       const records = this.library.getView().snapshot.papers;

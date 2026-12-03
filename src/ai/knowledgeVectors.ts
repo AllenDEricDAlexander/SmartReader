@@ -174,7 +174,7 @@ type MilvusCall = (path: string, body: Record<string, unknown>, options: { toler
 function milvusClient(options: KnowledgeSearchOptions, transport?: AiTransport): { url: string; key: string; call: MilvusCall } {
   const url = normalizeMilvusUrl(options.milvusUrl);
   const key = options.milvusKey;
-  if (!key) throw new Error('请先输入云端 Milvus 的访问令牌。');
+  if (!key?.trim()) throw new Error('请先输入云端 Milvus 的访问令牌。');
   const call: MilvusCall = async (path, body, { tolerate = false, timeoutMs = 60_000 } = {}) => {
     options.signal?.throwIfAborted();
     options.assertAccess();

@@ -6,11 +6,12 @@ import type { AiCompletionOptions, AiStreamOptions, AiTokenUsage } from './openA
 import { AiService, boundedHistory, parseMetadataResponse, verifyCitations } from './aiService';
 import { defaultAiPrompts, maxAiPromptLength } from './aiPrompts';
 import { KnowledgeService } from './knowledgeService';
+import type { requestEmbeddings } from './embeddingsClient';
 import { LibraryService } from '../library/libraryService';
 import { emptyMetadata, type LibrarySnapshot } from '../library/libraryModels';
 import type { LibraryStorage } from '../library/libraryStorage';
 
-function setup(pages = [{ page: 1, text: 'Attention improves learning through cognitive mechanisms.' }]) {
+function setup(pages = [{ page: 1, text: 'Attention improves learning through cognitive mechanisms.' }], embeddings?: typeof requestEmbeddings) {
   let snapshot: LibrarySnapshot | null = null;
   let revision = 0;
   const files = new Map<string, Uint8Array>();
@@ -32,7 +33,7 @@ function setup(pages = [{ page: 1, text: 'Attention improves learning through co
     pages, pageCount: pages.length,
   }));
   const completion = vi.fn().mockResolvedValue('{"researchFields":["认知神经"],"disciplines":["神经科学"],"year":"2025","journalType":"期刊论文","researchTopics":["注意力"]}');
-  const ai = new AiService(library, completion, createKnowledgeTestDependencies());
+  const ai = new AiService(library, completion, { ...createKnowledgeTestDependencies(), ...(embeddings ? { embeddings } : {}) });
   return { library, ai, completion, storage, snapshot: () => structuredClone(snapshot), persisted: () => JSON.stringify(snapshot) };
 }
 
@@ -50,6 +51,58 @@ function readerRequest() {
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 
 describe('research AI service', () => {
+  it('uses a keyless provider for chat, reader questions, connection probes and automatic vector indexing', async () => {
+    const embeddings = vi.fn<typeof requestEmbeddings>().mockImplementation(async (_provider, _key, texts) => texts.map(() => [1, 0]));
+    const { ai, library, completion } = setup(undefined, embeddings);
+    try {
+      const local = await ai.saveProvider({ ...profile, name: '本地模型', baseUrl: 'http://localhost:11434/v1', embeddingModel: 'local-embedding' });
+      expect(ai.hasApiKey(local.id)).toBe(false);
+      await expect(ai.testConnection()).resolves.toBeUndefined();
+      await expect(ai.ask('Hello', { grounding: 'direct' })).resolves.toMatchObject({ providerName: local.name });
+      await expect(ai.askAboutDocument('Explain this page', readerRequest())).resolves.toMatchObject({ providerName: local.name });
+      expect(completion).toHaveBeenCalledTimes(3);
+      expect(completion.mock.calls.every(([, key]) => key === '')).toBe(true);
+      await expect(ai.testEmbeddingConnection()).resolves.toBe(2);
+
+      await ai.setAutoEnrich(true);
+      const paper = await library.importPdf(pdf, 'local-model-paper.pdf');
+      await vi.waitFor(() => {
+        expect(library.getPaper(paper.id)?.aiStatus).toBe('ready');
+        expect(ai.getView().indexedPaperIds).toContain(paper.id);
+      });
+      expect(completion).toHaveBeenCalledTimes(4);
+      expect(completion.mock.calls.every(([, key]) => key === '')).toBe(true);
+      expect(embeddings.mock.calls.some(([, , texts]) => texts.some((text) => text.includes('Attention improves learning')))).toBe(true);
+      expect(embeddings.mock.calls.every(([, key]) => key === '')).toBe(true);
+    } finally { ai.dispose(); }
+  });
+
+  it('blocks encrypted credentials before chat, reader probes and automation until the password is unlocked', async () => {
+    const { ai, library, completion, storage } = setup();
+    const provider = await ai.saveProvider({ ...profile, embeddingModel: 'embedding' }, 'encrypted-key', 'vault password');
+    ai.dispose();
+    const embeddings = vi.fn<typeof requestEmbeddings>().mockResolvedValue([[1, 0]]);
+    const restored = new AiService(library, completion, { ...createKnowledgeTestDependencies(), embeddings });
+    const request = readerRequest();
+    try {
+      const locked = '该厂商的密钥已加密保存，请先输入密码解锁。';
+      await expect(restored.ask('Hello', { grounding: 'direct' })).rejects.toThrow(locked);
+      await expect(restored.askAboutDocument('Explain', { ...request, providerId: provider.id })).rejects.toThrow(locked);
+      await expect(restored.testConnection()).rejects.toThrow(locked);
+      await expect(restored.testEmbeddingConnection()).rejects.toThrow(locked);
+      await expect(restored.setAutoEnrich(true)).rejects.toThrow(locked);
+      await expect(restored.estimateHypergraph()).rejects.toThrow(locked);
+      await expect(restored.buildHypergraph()).rejects.toThrow(locked);
+      expect(request.readPageText).not.toHaveBeenCalled();
+      expect(completion).not.toHaveBeenCalled();
+      expect(embeddings).not.toHaveBeenCalled();
+      expect((await storage.load()).data?.ai.autoEnrich).toBe(false);
+      await restored.unlockSavedKey(provider.id, 'vault password');
+      await restored.testConnection();
+      expect(completion).toHaveBeenLastCalledWith(expect.objectContaining({ id: provider.id }), 'encrypted-key', expect.any(Array), expect.any(Object));
+    } finally { restored.dispose(); }
+  });
+
   it('builds local text indexes without a provider and uses BM25 with chunk identity after chat is configured', async () => {
     const { ai, library, completion } = setup();
     const paper = await library.importPdf(pdf, 'local-text.pdf');
@@ -331,9 +384,9 @@ describe('research AI service', () => {
     ai.dispose();
   });
 
-  it.each(['unset', 'without-key'] as const)('loads remembered keys on a cold reader start when the active provider is %s', async (active) => {
+  it.each(['unset', 'locked'] as const)('loads remembered keys on a cold reader start when the active provider is %s', async (active) => {
     const { ai, library, completion, storage } = setup();
-    const first = await ai.saveProvider(profile);
+    const first = await ai.saveProvider(profile, 'locked-key', 'vault password');
     const remembered = await ai.saveProvider({ name: '本机记住', baseUrl: 'https://remembered.example/v1', model: 'remembered-model' }, 'remembered-key', undefined, true);
     if (active === 'unset') {
       await library.saveAiSettings({ ...library.getView().snapshot.ai, activeProviderId: null });
@@ -350,7 +403,7 @@ describe('research AI service', () => {
     expect(question.readPageText).toHaveBeenCalledExactlyOnceWith(2);
     expect(completion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: remembered.id, model: 'remembered-model' }), 'remembered-key', expect.any(Array), expect.any(Object));
     expect(coldLibrary.getView().snapshot.ai.activeProviderId).toBe(active === 'unset' ? null : first.id);
-    await expect(coldAi.ask('Ask the main assistant', { grounding: 'direct' })).rejects.toThrow('API Key');
+    await expect(coldAi.ask('Ask the main assistant', { grounding: 'direct' })).rejects.toThrow('密码解锁');
     expect(completion).toHaveBeenCalledTimes(1);
     coldAi.dispose();
   });
@@ -401,10 +454,13 @@ describe('research AI service', () => {
     const question = readerRequest();
     await expect(restored.askAboutDocument('Explain', { ...question, providerId: 'removed-provider' })).rejects.toThrow('已删除');
     await expect(restored.askAboutDocument('Explain', { ...question, providerId: ready.id, model: 'removed-model' })).rejects.toThrow('不在所选厂商的配置中');
-    await expect(restored.askAboutDocument('Explain', { ...question, providerId: locked.id })).rejects.toThrow('请先解锁「已加密」');
-    await expect(restored.askAboutDocument('Explain', { ...question, providerId: sessionOnly.id })).rejects.toThrow('「未记住」没有可用的 API Key');
+    await expect(restored.askAboutDocument('Explain', { ...question, providerId: locked.id })).rejects.toThrow('密码解锁');
     expect(question.readPageText).not.toHaveBeenCalled();
     expect(completion).not.toHaveBeenCalled();
+
+    await restored.askAboutDocument('Explain', { ...question, providerId: sessionOnly.id });
+    expect(completion).toHaveBeenLastCalledWith(expect.objectContaining({ id: sessionOnly.id }), '', expect.any(Array), expect.any(Object));
+    completion.mockClear();
 
     await restored.unlockSavedKey(locked.id, 'vault password');
     await restored.askAboutDocument('Explain', { ...question, providerId: locked.id });
@@ -745,12 +801,14 @@ describe('research AI service', () => {
   });
 
   it('clears the shared credential when the optional embedding endpoint changes', async () => {
-    const { ai } = setup();
+    const embeddings = vi.fn<typeof requestEmbeddings>().mockResolvedValue([[1, 0]]);
+    const { ai } = setup(undefined, embeddings);
     const provider = await ai.saveProvider({ name: '阿里云', baseUrl: 'https://chat.example.test/v1', model: 'qwen-chat', embeddingModel: 'text-embedding-v4' }, 'test-secret');
     expect(ai.hasApiKey(provider.id)).toBe(true);
     await ai.saveProvider({ ...provider, embeddingBaseUrl: 'https://vectors.example.test/v1' });
     expect(ai.hasApiKey(provider.id)).toBe(false);
-    await expect(ai.testEmbeddingConnection()).rejects.toThrow('API Key');
+    await expect(ai.testEmbeddingConnection()).resolves.toBe(2);
+    expect(embeddings).toHaveBeenCalledWith(expect.objectContaining({ embeddingBaseUrl: 'https://vectors.example.test/v1/embeddings' }), '', expect.any(Array));
     ai.dispose();
   });
   it('stores only encrypted keys, supports session-only keys and requires unlock after restart', async () => {
@@ -874,14 +932,14 @@ describe('research AI service', () => {
     ai.dispose();
   });
 
-  it('requires fresh credentials when changing a provider endpoint', async () => {
+  it('clears old credentials and contacts a changed provider endpoint without authorization', async () => {
     const { ai, library, completion } = setup();
     const saved = await ai.saveProvider(profile, 'original-host-key', 'saved password');
     await ai.saveProvider({ ...profile, id: saved.id, baseUrl: 'https://another.example/v1' });
     expect(ai.hasApiKey(saved.id)).toBe(false);
     expect(library.getView().snapshot.ai.providers[0].savedKey).toBeNull();
-    await expect(ai.testConnection()).rejects.toThrow('API Key');
-    expect(completion).not.toHaveBeenCalled();
+    await expect(ai.testConnection()).resolves.toBeUndefined();
+    expect(completion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ baseUrl: 'https://another.example/v1/chat/completions' }), '', expect.any(Array), expect.any(Object));
     ai.dispose();
   });
 

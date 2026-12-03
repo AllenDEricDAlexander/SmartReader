@@ -192,6 +192,15 @@ describe('local and cloud vector adapters', () => {
     expect(request.body.outputFields).toEqual(['id', 'paper_fp']);
   });
 
+  it.each([undefined, '', '  '])('rejects a missing Milvus token %j before dispatching requests', async (milvusKey) => {
+    const transport = vi.fn();
+    const store = createKnowledgeVectorStore(vi.fn(), transport);
+    const unauthorized = { ...options, milvusKey };
+    await expect(store.search(scope(), unauthorized)).rejects.toThrow('请先输入云端 Milvus 的访问令牌。');
+    await expect(store.publish(paperA, fingerprint, entries, unauthorized)).rejects.toThrow('请先输入云端 Milvus 的访问令牌。');
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it('rejects a hit from another content or embedding fingerprint even with the same paper and dimension', async () => {
     const transport = vi.fn(async (_request: AiHttpRequest) => ({ status: 200, body: JSON.stringify({ code: 0,
       data: [{ id: `${paperA}:1`, paper_fp: 'd'.repeat(64), distance: 0.98 }] }) }));

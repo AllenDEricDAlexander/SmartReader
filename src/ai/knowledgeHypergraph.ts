@@ -259,7 +259,7 @@ export class HypergraphService {
     const queryTerms = hypergraphQueryTerms(question);
     let queryVector: number[] | undefined;
     let embeddingKey: string | undefined;
-    if (provider?.embeddingModel?.trim() && key.trim()) {
+    if (provider?.embeddingModel?.trim()) {
       // An unbuilt scope falls back to Hybrid without charging for a graph
       // query embedding. The scope remains local even if the provider fails.
       const status = await this.storage.stats(paperIds);

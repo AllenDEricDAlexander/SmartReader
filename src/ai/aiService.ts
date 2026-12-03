@@ -8,7 +8,7 @@ import { normalizeEmbeddingUrl, requestEmbeddings } from './embeddingsClient';
 import { normalizeRerankUrl } from './rerankClient';
 import { createThinkingTimer } from './thinkingTiming';
 import { collectReaderSources, type ReaderAiSource } from './readerSources';
-import { resolveReaderProvider } from './readerProviderSelection';
+import { isProviderLocked, isProviderReady, resolveReaderProvider } from './readerProviderSelection';
 import { aiPromptKinds, defaultAiPrompts, maxAiPromptLength, resolveAiPrompt } from './aiPrompts';
 import { HypergraphService, type HypergraphDependencies, type HypergraphOverviewScope, type HypergraphSearchResult } from './knowledgeHypergraph';
 import { hypergraphModelKey, planHypergraphExtraction, type HypergraphBuildMode } from './hypergraphExtractor';
@@ -146,7 +146,7 @@ export class AiService {
       const selection = this.conversationSelection();
       const provider = library.getView().snapshot.ai.providers.find((item) => item.id === (selection ? selection.providerId : library.getView().snapshot.ai.activeProviderId));
       const localTextOnly = library.getView().snapshot.ai.knowledge?.backend !== 'milvus' && !provider?.embeddingModel;
-      if ((localTextOnly || (provider?.embeddingModel && this.keys.has(provider.id))) && !library.getPaper(paperId)?.knowledgeExcluded) {
+      if ((localTextOnly || (provider?.embeddingModel && isProviderReady(provider, [...this.keys.keys()]))) && !library.getPaper(paperId)?.knowledgeExcluded) {
         void this.buildKnowledge([paperId], false).catch(() => undefined);
       }
     });
@@ -1084,9 +1084,8 @@ export class AiService {
     const model = options.model?.trim() ?? suggested?.model ?? profile.model.trim();
     if (!providerModels(profile).includes(model)) throw new Error('该模型不在所选厂商的配置中，请重新选择。');
     const provider = profile.model === model ? profile : { ...profile, model };
-    const key = this.keys.get(provider.id);
-    if (!key) throw new Error(profile.savedKey
-      ? `请先解锁「${profile.name}」已加密保存的密钥。` : `「${profile.name}」没有可用的 API Key，请前往 AI 设置输入。`);
+    if (isProviderLocked(provider, [...this.keys.keys()])) throw new Error('该厂商的密钥已加密保存，请先输入密码解锁。');
+    const key = this.keys.get(provider.id) ?? '';
     const prompt = resolveAiPrompt('reader', settings.prompts);
     const access = this.library.captureAccess();
     const controller = new AbortController();
@@ -1209,8 +1208,8 @@ export class AiService {
     const model = selection?.model ?? profile.model;
     if (!providerModels(profile).includes(model)) throw new Error('此会话使用的模型已不在厂商配置中，请重新选择模型。');
     const provider = model === profile.model ? profile : { ...profile, model };
-    const key = this.keys.get(provider.id);
-    if (!key) throw new Error('请在 AI 设置中输入 API Key，或解锁已保存的密钥。');
+    if (isProviderLocked(provider, [...this.keys.keys()])) throw new Error('该厂商的密钥已加密保存，请先输入密码解锁。');
+    const key = this.keys.get(provider.id) ?? '';
     return { provider, key };
   }
 

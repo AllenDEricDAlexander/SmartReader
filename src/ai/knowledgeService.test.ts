@@ -476,7 +476,9 @@ describe('SQLite-backed semantic knowledge', () => {
     knowledge.dispose();
   });
 
-  it('deduplicates child hits to parents before re-ranking and sends only children to embeddings', async () => {
+  it.each([
+    { auth: 'authenticated', key: 'test-key' }, { auth: 'keyless', key: '' },
+  ])('indexes child vectors, searches Hybrid, and reranks unique parents with a $auth provider', async ({ key }) => {
     const firstParent = '学习过程与延迟回忆。'.repeat(60);
     const secondParent = '另一页的后续实验。';
     const app = await setup([{ page: 3, text: firstParent }, { page: 5, text: secondParent }]);
@@ -490,12 +492,20 @@ describe('SQLite-backed semantic knowledge', () => {
     const rerank = vi.fn(async () => [{ index: 1, score: 0.99 }]);
     const knowledge = new KnowledgeService(app.library, { ...app, rerank });
     const configured = { ...provider, rerankModel: 'bge-reranker' };
-    const result = await knowledge.retrieve('实验结果如何？', [app.paper], configured, 'test-key',
+    const question = '实验结果如何？';
+    const result = await knowledge.retrieve(question, [app.paper], configured, key,
       app.controller.signal, app.assertAccess);
-    expect(rerank).toHaveBeenCalledExactlyOnceWith(configured, 'test-key', '实验结果如何？', [firstParent, secondParent],
+    expect(rerank).toHaveBeenCalledExactlyOnceWith(configured, key, question, [firstParent, secondParent],
       { signal: app.controller.signal });
+    expect(app.embeddings.mock.calls).toEqual([
+      [configured, key, [question], { signal: app.controller.signal }],
+      [configured, key, chunks.map(({ text }) => text), { signal: app.controller.signal }],
+    ]);
     expect(app.embeddings.mock.calls.flatMap(([, , texts]) => texts)).not.toContain(firstParent);
-    expect(app.embeddings.mock.calls[1][2]).toEqual(chunks.map(({ text }) => text));
+    expect(app.storage.save).toHaveBeenCalledOnce();
+    expect(app.store.searchHybrid).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      question, query: [0, 1], modelKey: expect.any(String), paperIds: [app.paper.id], entries: [],
+    }), expect.objectContaining({ backend: 'local' }));
     expect(result).toMatchObject([
       { page: 5, text: secondParent, chunkId: second.id, source: 'vector', rerankScore: 0.99 },
       { page: 3, text: firstParent, chunkId: chunks[0].id, source: 'hybrid', score: 0.031 },
