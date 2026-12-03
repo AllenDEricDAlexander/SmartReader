@@ -1,7 +1,9 @@
-use rusqlite::{params, Connection};
+use crate::{sql, sql_params};
+use rbatis::{DefaultPool, Executor, RBatis};
+use rbdc_sqlite::{SqliteConnectOptions, SqliteDriver, SqliteJournalMode};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
 use time::OffsetDateTime;
 
@@ -58,7 +60,9 @@ struct Migration {
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
     #[error("database error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Rbatis(#[from] rbatis::Error),
+    #[error("database error: Query returned no rows")]
+    NotFound,
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("json error: {0}")]
@@ -77,7 +81,7 @@ impl serde::Serialize for DbError {
 }
 
 pub struct DatabaseState {
-    pub(crate) connection: Mutex<Connection>,
+    pub(crate) rb: RBatis,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -360,425 +364,444 @@ struct TagActivityInput {
     metadata: serde_json::Value,
 }
 
-pub fn setup_database(app: &AppHandle) -> Result<DatabaseState, DbError> {
+pub async fn setup_database(app: &AppHandle) -> Result<DatabaseState, DbError> {
     let app_data_dir = app
         .path()
         .app_data_dir()
         .map_err(|_| DbError::AppDataDirUnavailable)?;
-    let connection = open_database(&default_database_path(app_data_dir))?;
-    Ok(DatabaseState {
-        connection: Mutex::new(connection),
-    })
+    let rb = open_database(&default_database_path(app_data_dir)).await?;
+    Ok(DatabaseState { rb })
 }
 
-pub fn open_database(path: &Path) -> Result<Connection, DbError> {
-    if let Some(parent) = path.parent() {
+pub async fn open_database(path: &Path) -> Result<RBatis, DbError> {
+    if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-
-    let connection = Connection::open(path)?;
-    enable_foreign_keys(&connection)?;
-    apply_migrations(&connection)?;
-    Ok(connection)
+    let rb = connect_database(path).await?;
+    apply_migrations(&rb).await?;
+    Ok(rb)
 }
 
 pub fn default_database_path(app_data_dir: PathBuf) -> PathBuf {
     app_data_dir.join("smartreader.sqlite3")
 }
 
-pub fn apply_migrations(connection: &Connection) -> Result<(), DbError> {
-    let had_schema_migrations = table_exists(connection, "schema_migrations")?;
+async fn connect_database(path: &Path) -> Result<RBatis, rbatis::Error> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(5));
+    // The default engine has no SQL log interceptor. Database parameters may
+    // contain PDF bytes, extracted text, or user credentials.
+    let rb = RBatis::default();
+    rb.init_option::<SqliteDriver, SqliteConnectOptions, DefaultPool>(SqliteDriver {}, options)?;
+    let pool = rb.get_pool()?;
+    pool.set_max_open_conns(1).await;
+    pool.set_max_idle_conns(1).await;
+    Ok(rb)
+}
 
-    connection.execute(
-        r#"
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-            version TEXT PRIMARY KEY,
-            applied_at TEXT NOT NULL
+#[cfg(test)]
+pub(crate) async fn open_memory() -> RBatis {
+    connect_database(Path::new(":memory:"))
+        .await
+        .expect("in-memory database pool")
+}
+
+pub async fn apply_migrations(rb: &RBatis) -> Result<(), DbError> {
+    let tx = sql::begin(rb).await?;
+    let result = async {
+        let had_schema_migrations = table_exists(&tx, "schema_migrations").await?;
+        tx.exec(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )",
+            vec![],
         )
-        "#,
-        [],
-    )?;
+        .await?;
 
-    if !had_schema_migrations
-        && column_exists(connection, "documents", "favorite")?
-        && table_exists(connection, "annotations")?
-    {
-        mark_migration_applied(connection, "001_init")?;
-        mark_migration_applied(connection, "002_reader_core_completion")?;
+        if !had_schema_migrations
+            && column_exists(&tx, "documents", "favorite").await?
+            && table_exists(&tx, "annotations").await?
+        {
+            mark_migration_applied(&tx, "001_init").await?;
+            mark_migration_applied(&tx, "002_reader_core_completion").await?;
+        }
+        Ok::<_, DbError>(())
     }
+    .await;
+    sql::finish(&tx, result).await?;
+    drop(tx);
 
     for migration in MIGRATIONS {
-        if !migration_applied(connection, migration.version)? {
-            apply_migration(connection, migration)?;
-        }
+        apply_migration(rb, migration).await?;
     }
-
     Ok(())
 }
 
-fn enable_foreign_keys(connection: &Connection) -> Result<(), DbError> {
-    connection.execute_batch("PRAGMA foreign_keys = ON")?;
-    Ok(())
-}
-
-fn apply_migration(connection: &Connection, migration: &Migration) -> Result<(), DbError> {
-    connection.execute_batch("BEGIN IMMEDIATE TRANSACTION")?;
-
-    let result = (|| {
-        connection.execute_batch(migration.sql)?;
-        mark_migration_applied(connection, migration.version)?;
+async fn apply_migration(rb: &RBatis, migration: &Migration) -> Result<(), DbError> {
+    let tx = sql::begin(rb).await?;
+    let result = async {
+        let applied: i64 = sql::scalar(
+            &tx,
+            "SELECT count(*) FROM schema_migrations WHERE version = ?1",
+            sql_params![migration.version],
+        )
+        .await?;
+        if applied == 0 {
+            // The SQLite driver executes the complete script, including the
+            // inner statements of FTS5 triggers.
+            sql::script(&tx, migration.sql).await?;
+            mark_migration_applied(&tx, migration.version).await?;
+        }
         Ok(())
-    })();
-
-    match result {
-        Ok(()) => {
-            connection.execute_batch("COMMIT")?;
-            Ok(())
-        }
-        Err(error) => {
-            let _ = connection.execute_batch("ROLLBACK");
-            Err(error)
-        }
     }
+    .await;
+    sql::finish(&tx, result).await
 }
 
-fn table_exists(connection: &Connection, table_name: &str) -> Result<bool, DbError> {
-    let count: i64 = connection.query_row(
+async fn table_exists(connection: &dyn Executor, table_name: &str) -> Result<bool, DbError> {
+    let count: i64 = sql::scalar(
+        connection,
         "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        [table_name],
-        |row| row.get(0),
-    )?;
-
+        sql_params![table_name],
+    )
+    .await?;
     Ok(count == 1)
 }
 
-fn column_exists(
-    connection: &Connection,
+async fn column_exists(
+    connection: &dyn Executor,
     table_name: &str,
     column_name: &str,
 ) -> Result<bool, DbError> {
-    let count: i64 = connection.query_row(
+    let count: i64 = sql::scalar(
+        connection,
         "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
-        params![table_name, column_name],
-        |row| row.get(0),
-    )?;
-
+        sql_params![table_name, column_name],
+    )
+    .await?;
     Ok(count == 1)
 }
 
-fn migration_applied(connection: &Connection, version: &str) -> Result<bool, DbError> {
-    let count: i64 = connection.query_row(
-        "SELECT count(*) FROM schema_migrations WHERE version = ?1",
-        [version],
-        |row| row.get(0),
-    )?;
-
-    Ok(count == 1)
-}
-
-fn mark_migration_applied(connection: &Connection, version: &str) -> Result<(), DbError> {
-    connection.execute(
-        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-        params![version, now_rfc3339()],
-    )?;
-
+async fn mark_migration_applied(connection: &dyn Executor, version: &str) -> Result<(), DbError> {
+    connection
+        .exec(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            sql_params![version, now_rfc3339()],
+        )
+        .await?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn save_document(
+pub async fn save_document(
     state: State<'_, DatabaseState>,
     document: PersistedDocument,
 ) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    upsert_document(&connection, &document)
+    let connection = state.rb.acquire().await?;
+    upsert_document(&connection, &document).await
 }
 
 #[tauri::command]
-pub fn get_document(
+pub async fn get_document(
     state: State<'_, DatabaseState>,
     document_key: String,
 ) -> Result<Option<PersistedDocument>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    get_document_tx(&connection, &document_key)
+    let connection = state.rb.acquire().await?;
+    get_document_tx(&connection, &document_key).await
 }
 
-pub fn get_document_tx(
-    connection: &Connection,
+pub async fn get_document_tx(
+    connection: &dyn Executor,
     document_key: &str,
 ) -> Result<Option<PersistedDocument>, DbError> {
-    let mut statement = connection.prepare(
-        "SELECT path, display_name, file_size, modified_at, page_count, last_page,
-                progress, missing, last_opened_at FROM documents WHERE document_key = ?1",
-    )?;
-    let mut rows = statement.query([document_key])?;
-    let Some(row) = rows.next()? else {
+    let sql = format!("SELECT {DOCUMENT_COLUMNS} FROM documents WHERE document_key = ?1");
+    let Some(row) = sql::optional(connection, &sql, sql_params![document_key]).await? else {
         return Ok(None);
     };
-    Ok(Some(PersistedDocument {
-        document_key: document_key.to_string(),
-        path: row.get(0)?,
-        display_name: row.get(1)?,
-        file_size: row.get(2)?,
-        modified_at: row.get(3)?,
-        page_count: row.get(4)?,
-        last_page: row.get(5)?,
-        progress: row.get(6)?,
-        missing: row.get::<_, i64>(7)? == 1,
-        last_opened_at: row.get(8)?,
-        tag_ids: list_document_tag_ids_tx(connection, document_key)?,
-    }))
+    Ok(Some(decode_document(connection, &row).await?))
+}
+
+// The SQLite driver interprets JSON-shaped TEXT. Casting projected text
+// to BLOB preserves the stored spelling, including strings such as "null".
+const DOCUMENT_COLUMNS: &str = "
+    CAST(document_key AS BLOB) AS document_key,
+    CAST(path AS BLOB) AS path,
+    CAST(display_name AS BLOB) AS display_name,
+    file_size,
+    CAST(modified_at AS BLOB) AS modified_at,
+    page_count, last_page, progress, missing,
+    CAST(last_opened_at AS BLOB) AS last_opened_at";
+
+async fn decode_document(
+    connection: &dyn Executor,
+    row: &sql::Row,
+) -> Result<PersistedDocument, DbError> {
+    let document_key: String = row.named("document_key")?;
+    let tag_ids = list_document_tag_ids_tx(connection, &document_key).await?;
+    Ok(PersistedDocument {
+        document_key,
+        path: row.named("path")?,
+        display_name: row.named("display_name")?,
+        file_size: row.named("file_size")?,
+        modified_at: row.named("modified_at")?,
+        page_count: row.named("page_count")?,
+        last_page: row.named("last_page")?,
+        progress: row.named("progress")?,
+        missing: row.named::<i64>("missing")? == 1,
+        last_opened_at: row.named("last_opened_at")?,
+        tag_ids,
+    })
 }
 
 #[tauri::command]
-pub fn list_recent_documents(
+pub async fn list_recent_documents(
     state: State<'_, DatabaseState>,
 ) -> Result<Vec<PersistedDocument>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    list_documents(&connection)
+    let connection = state.rb.acquire().await?;
+    list_documents(&connection).await
 }
 
 #[tauri::command]
-pub fn remove_recent_document(
+pub async fn remove_recent_document(
     state: State<'_, DatabaseState>,
     document_key: String,
 ) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    remove_recent_document_tx(&connection, &document_key)
+    let connection = state.rb.acquire().await?;
+    remove_recent_document_tx(&connection, &document_key).await
 }
 
 #[tauri::command]
-pub fn clear_recent_documents(state: State<'_, DatabaseState>) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    clear_recent_documents_tx(&connection)
+pub async fn clear_recent_documents(state: State<'_, DatabaseState>) -> Result<(), DbError> {
+    let connection = state.rb.acquire().await?;
+    clear_recent_documents_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn save_reader_session(
+pub async fn save_reader_session(
     state: State<'_, DatabaseState>,
     session: PersistedReaderSession,
 ) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    save_reader_session_tx(&connection, &session)
+    save_reader_session_tx(&state.rb, &session).await
 }
 
 #[tauri::command]
-pub fn load_reader_session(
+pub async fn load_reader_session(
     state: State<'_, DatabaseState>,
 ) -> Result<Option<PersistedReaderSession>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    load_reader_session_tx(&connection)
+    let connection = state.rb.acquire().await?;
+    load_reader_session_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn save_preferences(
+pub async fn save_preferences(
     state: State<'_, DatabaseState>,
     preferences: serde_json::Value,
 ) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    save_preferences_tx(&connection, &preferences)
+    let connection = state.rb.acquire().await?;
+    save_preferences_tx(&connection, &preferences).await
 }
 
 #[tauri::command]
-pub fn load_preferences(
+pub async fn load_preferences(
     state: State<'_, DatabaseState>,
 ) -> Result<Option<serde_json::Value>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    load_preferences_tx(&connection)
+    let connection = state.rb.acquire().await?;
+    load_preferences_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn load_cache_stats(state: State<'_, DatabaseState>) -> Result<CacheStats, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    load_cache_stats_tx(&connection)
+pub async fn load_cache_stats(state: State<'_, DatabaseState>) -> Result<CacheStats, DbError> {
+    let connection = state.rb.acquire().await?;
+    load_cache_stats_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn save_bookmark(
+pub async fn save_bookmark(
     state: State<'_, DatabaseState>,
     bookmark: PersistedBookmark,
 ) -> Result<PersistedBookmark, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    upsert_bookmark(&connection, bookmark)
+    let connection = state.rb.acquire().await?;
+    upsert_bookmark(&connection, bookmark).await
 }
 
 #[tauri::command]
-pub fn list_bookmarks(
+pub async fn list_bookmarks(
     state: State<'_, DatabaseState>,
     document_key: String,
 ) -> Result<Vec<PersistedBookmark>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    list_bookmarks_for_document(&connection, &document_key)
+    let connection = state.rb.acquire().await?;
+    list_bookmarks_for_document(&connection, &document_key).await
 }
 
 #[tauri::command]
-pub fn list_all_bookmarks(
+pub async fn list_all_bookmarks(
     state: State<'_, DatabaseState>,
 ) -> Result<Vec<PersistedBookmarkRecord>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    list_all_bookmark_records_tx(&connection)
+    let connection = state.rb.acquire().await?;
+    list_all_bookmark_records_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn load_bookmark_dashboard(
+pub async fn load_bookmark_dashboard(
     state: State<'_, DatabaseState>,
 ) -> Result<BookmarkDashboard, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    load_bookmark_dashboard_tx(&connection)
+    let connection = state.rb.acquire().await?;
+    load_bookmark_dashboard_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn delete_bookmark(state: State<'_, DatabaseState>, id: i64) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    connection.execute("DELETE FROM bookmarks WHERE id = ?1", [id])?;
+pub async fn delete_bookmark(state: State<'_, DatabaseState>, id: i64) -> Result<(), DbError> {
+    let connection = state.rb.acquire().await?;
+    connection
+        .exec("DELETE FROM bookmarks WHERE id = ?1", sql_params![id])
+        .await?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn save_annotation(
+pub async fn save_annotation(
     state: State<'_, DatabaseState>,
     annotation: PersistedAnnotation,
 ) -> Result<PersistedAnnotation, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    upsert_annotation(&connection, annotation)
+    upsert_annotation(&state.rb, annotation).await
 }
 
 #[tauri::command]
-pub fn list_annotations(
+pub async fn list_annotations(
     state: State<'_, DatabaseState>,
     document_key: String,
 ) -> Result<Vec<PersistedAnnotation>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    list_annotations_for_document(&connection, &document_key)
+    let connection = state.rb.acquire().await?;
+    list_annotations_for_document(&connection, &document_key).await
 }
 
 #[tauri::command]
-pub fn list_all_annotations(
+pub async fn list_all_annotations(
     state: State<'_, DatabaseState>,
 ) -> Result<Vec<PersistedAnnotationRecord>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    list_all_annotation_records_tx(&connection)
+    let connection = state.rb.acquire().await?;
+    list_all_annotation_records_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn delete_annotation(state: State<'_, DatabaseState>, id: i64) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    connection.execute("DELETE FROM annotations WHERE id = ?1", [id])?;
+pub async fn delete_annotation(state: State<'_, DatabaseState>, id: i64) -> Result<(), DbError> {
+    let connection = state.rb.acquire().await?;
+    connection
+        .exec("DELETE FROM annotations WHERE id = ?1", sql_params![id])
+        .await?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn set_document_favorite(
+pub async fn set_document_favorite(
     state: State<'_, DatabaseState>,
     document_key: String,
     favorite: bool,
 ) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    set_document_favorite_tx(&connection, &document_key, favorite)
+    let connection = state.rb.acquire().await?;
+    set_document_favorite_tx(&connection, &document_key, favorite).await
 }
 
 #[tauri::command]
-pub fn list_favorite_documents(
+pub async fn list_favorite_documents(
     state: State<'_, DatabaseState>,
 ) -> Result<Vec<FavoriteDocument>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    list_favorite_documents_tx(&connection)
+    let connection = state.rb.acquire().await?;
+    list_favorite_documents_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn create_tag(
+pub async fn create_tag(
     state: State<'_, DatabaseState>,
     input: CreateTagInput,
 ) -> Result<PersistedTag, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    create_tag_tx(&connection, input)
+    create_tag_tx(&state.rb, input).await
 }
 
 #[tauri::command]
-pub fn rename_tag(
+pub async fn rename_tag(
     state: State<'_, DatabaseState>,
     id: i64,
     name: String,
 ) -> Result<PersistedTag, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    rename_tag_tx(&connection, id, &name)
+    rename_tag_tx(&state.rb, id, &name).await
 }
 
 #[tauri::command]
-pub fn delete_tag(state: State<'_, DatabaseState>, id: i64) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    delete_tag_tx(&connection, id)
+pub async fn delete_tag(state: State<'_, DatabaseState>, id: i64) -> Result<(), DbError> {
+    delete_tag_tx(&state.rb, id).await
 }
 
 #[tauri::command]
-pub fn merge_tags(
+pub async fn merge_tags(
     state: State<'_, DatabaseState>,
     input: MergeTagsInput,
 ) -> Result<PersistedTag, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    merge_tags_tx(&connection, input)
+    merge_tags_tx(&state.rb, input).await
 }
 
 #[tauri::command]
-pub fn list_tags(state: State<'_, DatabaseState>) -> Result<Vec<PersistedTag>, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    list_tags_tx(&connection)
+pub async fn list_tags(state: State<'_, DatabaseState>) -> Result<Vec<PersistedTag>, DbError> {
+    let connection = state.rb.acquire().await?;
+    list_tags_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn load_tag_dashboard(state: State<'_, DatabaseState>) -> Result<TagDashboard, DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    load_tag_dashboard_tx(&connection)
+pub async fn load_tag_dashboard(state: State<'_, DatabaseState>) -> Result<TagDashboard, DbError> {
+    let connection = state.rb.acquire().await?;
+    load_tag_dashboard_tx(&connection).await
 }
 
 #[tauri::command]
-pub fn attach_document_tag(
+pub async fn attach_document_tag(
     state: State<'_, DatabaseState>,
     document_key: String,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    attach_document_tag_tx(&connection, &document_key, tag_id)
+    attach_document_tag_tx(&state.rb, &document_key, tag_id).await
 }
 
 #[tauri::command]
-pub fn detach_document_tag(
+pub async fn detach_document_tag(
     state: State<'_, DatabaseState>,
     document_key: String,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    detach_document_tag_tx(&connection, &document_key, tag_id)
+    detach_document_tag_tx(&state.rb, &document_key, tag_id).await
 }
 
 #[tauri::command]
-pub fn attach_annotation_tag(
+pub async fn attach_annotation_tag(
     state: State<'_, DatabaseState>,
     annotation_id: i64,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    attach_annotation_tag_tx(&connection, annotation_id, tag_id)
+    attach_annotation_tag_tx(&state.rb, annotation_id, tag_id).await
 }
 
 #[tauri::command]
-pub fn detach_annotation_tag(
+pub async fn detach_annotation_tag(
     state: State<'_, DatabaseState>,
     annotation_id: i64,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    let connection = state.connection.lock().expect("database mutex poisoned");
-    detach_annotation_tag_tx(&connection, annotation_id, tag_id)
+    detach_annotation_tag_tx(&state.rb, annotation_id, tag_id).await
 }
 
-pub fn upsert_document(
-    connection: &Connection,
+pub async fn upsert_document(
+    connection: &dyn Executor,
     document: &PersistedDocument,
 ) -> Result<(), DbError> {
     let now = now_rfc3339();
 
-    connection.execute(
-        r#"
+    connection
+        .exec(
+            r#"
         INSERT INTO documents (
             document_key, path, display_name, file_size, modified_at, page_count,
             last_opened_at, last_page, progress, missing
@@ -796,322 +819,334 @@ pub fn upsert_document(
             missing = excluded.missing,
             recent_hidden_at = NULL
         "#,
-        params![
-            document.document_key,
-            document.path,
-            document.display_name,
-            document.file_size,
-            document.modified_at,
-            document.page_count,
-            now,
-            document.last_page,
-            document.progress,
-            i64::from(document.missing),
-        ],
-    )?;
+            sql_params![
+                document.document_key,
+                document.path,
+                document.display_name,
+                document.file_size,
+                document.modified_at,
+                document.page_count,
+                now,
+                document.last_page,
+                document.progress,
+                i64::from(document.missing),
+            ],
+        )
+        .await?;
 
     Ok(())
 }
 
-pub fn list_documents(connection: &Connection) -> Result<Vec<PersistedDocument>, DbError> {
-    let mut statement = connection.prepare(
-        r#"
-        SELECT document_key, path, display_name, file_size, modified_at, page_count,
-               last_page, progress, missing, last_opened_at
-        FROM documents
-        WHERE recent_hidden_at IS NULL
-        ORDER BY last_opened_at DESC
-        "#,
-    )?;
+pub async fn list_documents(connection: &dyn Executor) -> Result<Vec<PersistedDocument>, DbError> {
+    let rows = sql::rows(
+        connection,
+        &format!(
+            "SELECT {DOCUMENT_COLUMNS} FROM documents
+         WHERE recent_hidden_at IS NULL ORDER BY documents.last_opened_at DESC"
+        ),
+        vec![],
+    )
+    .await?;
 
-    let rows = statement.query_map([], |row| {
-        let document_key: String = row.get(0)?;
-        let tag_ids = list_document_tag_ids_tx(connection, &document_key)?;
-
-        Ok(PersistedDocument {
-            document_key,
-            path: row.get(1)?,
-            display_name: row.get(2)?,
-            file_size: row.get(3)?,
-            modified_at: row.get(4)?,
-            page_count: row.get(5)?,
-            last_page: row.get(6)?,
-            progress: row.get(7)?,
-            missing: row.get::<_, i64>(8)? == 1,
-            last_opened_at: row.get(9)?,
-            tag_ids,
-        })
-    })?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    let mut documents = Vec::with_capacity(rows.len());
+    for row in rows {
+        documents.push(decode_document(connection, &row).await?);
+    }
+    Ok(documents)
 }
 
-pub fn remove_recent_document_tx(
-    connection: &Connection,
+pub async fn remove_recent_document_tx(
+    connection: &dyn Executor,
     document_key: &str,
 ) -> Result<(), DbError> {
-    connection.execute(
-        "UPDATE documents SET recent_hidden_at = ?1 WHERE document_key = ?2",
-        params![now_rfc3339(), document_key],
-    )?;
+    connection
+        .exec(
+            "UPDATE documents SET recent_hidden_at = ?1 WHERE document_key = ?2",
+            sql_params![now_rfc3339(), document_key],
+        )
+        .await?;
 
     Ok(())
 }
 
-pub fn clear_recent_documents_tx(connection: &Connection) -> Result<(), DbError> {
-    connection.execute(
-        "UPDATE documents SET recent_hidden_at = ?1 WHERE recent_hidden_at IS NULL",
-        [now_rfc3339()],
-    )?;
+pub async fn clear_recent_documents_tx(connection: &dyn Executor) -> Result<(), DbError> {
+    connection
+        .exec(
+            "UPDATE documents SET recent_hidden_at = ?1 WHERE recent_hidden_at IS NULL",
+            sql_params![now_rfc3339()],
+        )
+        .await?;
 
     Ok(())
 }
 
-pub fn set_document_favorite_tx(
-    connection: &Connection,
+pub async fn set_document_favorite_tx(
+    connection: &dyn Executor,
     document_key: &str,
     favorite: bool,
 ) -> Result<(), DbError> {
-    let affected = connection.execute(
-        "UPDATE documents SET favorite = ?1 WHERE document_key = ?2",
-        params![i64::from(favorite), document_key],
-    )?;
-    if affected == 0 {
-        return Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
+    let affected = connection
+        .exec(
+            "UPDATE documents SET favorite = ?1 WHERE document_key = ?2",
+            sql_params![i64::from(favorite), document_key],
+        )
+        .await?;
+    if affected.rows_affected == 0 {
+        return Err(DbError::NotFound);
     }
 
     Ok(())
 }
 
-pub fn list_favorite_documents_tx(
-    connection: &Connection,
+pub async fn list_favorite_documents_tx(
+    connection: &dyn Executor,
 ) -> Result<Vec<FavoriteDocument>, DbError> {
-    let mut statement = connection.prepare(
+    let rows = sql::rows(
+        connection,
         r#"
-        SELECT document_key, display_name, path, last_page, progress,
-               page_count, missing, last_opened_at
+        SELECT CAST(document_key AS BLOB) AS document_key,
+               CAST(display_name AS BLOB) AS display_name,
+               CAST(path AS BLOB) AS path, last_page, progress, page_count, missing,
+               CAST(last_opened_at AS BLOB) AS last_opened_at
         FROM documents
         WHERE favorite = 1
-        ORDER BY last_opened_at DESC
+        ORDER BY documents.last_opened_at DESC
         "#,
-    )?;
-    let rows = statement.query_map([], |row| {
-        let document_key: String = row.get(0)?;
-        let tag_ids = list_document_tag_ids_tx(connection, &document_key)?;
-        Ok(FavoriteDocument {
+        vec![],
+    )
+    .await?;
+    let mut favorites = Vec::with_capacity(rows.len());
+    for row in rows {
+        let document_key: String = row.named("document_key")?;
+        let tag_ids = list_document_tag_ids_tx(connection, &document_key).await?;
+        favorites.push(FavoriteDocument {
             document_key,
-            display_name: row.get(1)?,
-            path: row.get(2)?,
-            last_page: row.get(3)?,
-            progress: row.get(4)?,
-            page_count: row.get(5)?,
-            missing: row.get::<_, i64>(6)? == 1,
-            last_opened_at: row.get(7)?,
+            display_name: row.named("display_name")?,
+            path: row.named("path")?,
+            last_page: row.named("last_page")?,
+            progress: row.named("progress")?,
+            page_count: row.named("page_count")?,
+            missing: row.named::<i64>("missing")? == 1,
+            last_opened_at: row.named("last_opened_at")?,
             tag_ids,
-        })
-    })?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        });
+    }
+    Ok(favorites)
 }
 
-pub fn save_reader_session_tx(
-    connection: &Connection,
+pub async fn save_reader_session_tx(
+    rb: &RBatis,
     session: &PersistedReaderSession,
 ) -> Result<(), DbError> {
-    connection.execute_batch("BEGIN IMMEDIATE TRANSACTION")?;
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
 
-    let result = (|| -> Result<(), DbError> {
+    let result = async {
         let now = now_rfc3339();
         let active_document_id = match &session.active_document_key {
-            Some(document_key) => document_id_for_key(connection, document_key)?,
+            Some(document_key) => document_id_for_key(connection, document_key).await?,
             None => None,
         };
 
-        connection.execute("DELETE FROM session_tabs", [])?;
-        connection.execute("DELETE FROM sessions", [])?;
-        connection.execute(
-            r#"
+        connection.exec("DELETE FROM session_tabs", vec![]).await?;
+        connection.exec("DELETE FROM sessions", vec![]).await?;
+        let inserted = connection
+            .exec(
+                r#"
             INSERT INTO sessions (active_document_id, sidebar_open, created_at, updated_at)
             VALUES (?1, ?2, ?3, ?4)
             "#,
-            params![
-                active_document_id,
-                i64::from(session.sidebar_open),
-                now,
-                now
-            ],
-        )?;
-        let session_id = connection.last_insert_rowid();
+                sql_params![
+                    active_document_id,
+                    i64::from(session.sidebar_open),
+                    now,
+                    now
+                ],
+            )
+            .await?;
+        let session_id = inserted_id(inserted)?;
 
         for tab in &session.tabs {
-            if let Some(document_id) = document_id_for_key(connection, &tab.document_key)? {
-                connection.execute(
-                    r#"
+            if let Some(document_id) = document_id_for_key(connection, &tab.document_key).await? {
+                connection
+                    .exec(
+                        r#"
                     INSERT INTO session_tabs (
                         session_id, document_id, tab_order, page, zoom, history_json, updated_at
                     )
                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                     "#,
-                    params![
-                        session_id,
-                        document_id,
-                        tab.tab_order,
-                        tab.page,
-                        tab.zoom,
-                        serde_json::to_string(&tab.history)?,
-                        now,
-                    ],
-                )?;
+                        sql_params![
+                            session_id,
+                            document_id,
+                            tab.tab_order,
+                            tab.page,
+                            tab.zoom,
+                            serde_json::to_string(&tab.history)?,
+                            now,
+                        ],
+                    )
+                    .await?;
             }
         }
 
         Ok(())
-    })();
-
-    match result {
-        Ok(()) => {
-            connection.execute_batch("COMMIT")?;
-            Ok(())
-        }
-        Err(error) => {
-            let _ = connection.execute_batch("ROLLBACK");
-            Err(error)
-        }
     }
+    .await;
+    sql::finish(&tx, result).await
 }
 
-pub fn load_reader_session_tx(
-    connection: &Connection,
+pub async fn load_reader_session_tx(
+    connection: &dyn Executor,
 ) -> Result<Option<PersistedReaderSession>, DbError> {
-    let mut statement = connection.prepare(
+    let Some(row) = sql::optional(
+        connection,
         r#"
-        SELECT s.id, d.document_key, s.sidebar_open
+        SELECT s.id, CAST(d.document_key AS BLOB) AS document_key, s.sidebar_open
         FROM sessions s
         LEFT JOIN documents d ON d.id = s.active_document_id
         ORDER BY s.updated_at DESC
         LIMIT 1
         "#,
-    )?;
-
-    let mut rows = statement.query([])?;
-    let Some(row) = rows.next()? else {
+        vec![],
+    )
+    .await?
+    else {
         return Ok(None);
     };
 
-    let session_id: i64 = row.get(0)?;
-    let active_document_key: Option<String> = row.get(1)?;
-    let sidebar_open = row.get::<_, i64>(2)? == 1;
-    let mut tabs_statement = connection.prepare(
+    let session_id: i64 = row.named("id")?;
+    let rows = sql::rows(
+        connection,
         r#"
-        SELECT d.document_key, st.tab_order, st.page, st.zoom, st.history_json
+        SELECT CAST(d.document_key AS BLOB) AS document_key, st.tab_order, st.page, st.zoom,
+               CAST(st.history_json AS BLOB) AS history_json
         FROM session_tabs st
         JOIN documents d ON d.id = st.document_id
         WHERE st.session_id = ?1
         ORDER BY st.tab_order ASC
         "#,
-    )?;
-    let tabs = tabs_statement
-        .query_map([session_id], |row| {
-            let history_json: String = row.get(4)?;
-            let history = serde_json::from_str(&history_json).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    4,
-                    rusqlite::types::Type::Text,
-                    Box::new(error),
-                )
-            })?;
+        sql_params![session_id],
+    )
+    .await?;
+    let tabs = rows
+        .into_iter()
+        .map(|row| {
             Ok(PersistedSessionTab {
-                document_key: row.get(0)?,
-                tab_order: row.get(1)?,
-                page: row.get(2)?,
-                zoom: row.get(3)?,
-                history,
+                document_key: row.named("document_key")?,
+                tab_order: row.named("tab_order")?,
+                page: row.named("page")?,
+                zoom: row.named("zoom")?,
+                history: decode_json_text(&row.named::<String>("history_json")?, 4)?,
             })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        })
+        .collect::<Result<Vec<_>, DbError>>()?;
 
     Ok(Some(PersistedReaderSession {
-        active_document_key,
-        sidebar_open,
+        active_document_key: row.named("document_key")?,
+        sidebar_open: row.named::<i64>("sidebar_open")? == 1,
         tabs,
     }))
 }
 
-pub fn save_preferences_tx(
-    connection: &Connection,
+fn decode_json_text<T: serde::de::DeserializeOwned>(
+    text: &str,
+    column: usize,
+) -> Result<T, DbError> {
+    serde_json::from_str(text).map_err(|error| {
+        DbError::Rbatis(rbatis::Error::from(format!(
+            "Conversion error from type Text at index: {column}, {error}"
+        )))
+    })
+}
+
+pub async fn save_preferences_tx(
+    connection: &dyn Executor,
     preferences: &serde_json::Value,
 ) -> Result<(), DbError> {
     let now = now_rfc3339();
-    connection.execute(
-        r#"
+    connection
+        .exec(
+            r#"
         INSERT INTO preferences (key, value_json, updated_at)
         VALUES (?1, ?2, ?3)
         ON CONFLICT(key) DO UPDATE SET
             value_json = excluded.value_json,
             updated_at = excluded.updated_at
         "#,
-        params![
-            READER_PREFERENCES_KEY,
-            serde_json::to_string(preferences)?,
-            now,
-        ],
-    )?;
+            sql_params![
+                READER_PREFERENCES_KEY,
+                serde_json::to_string(preferences)?,
+                now,
+            ],
+        )
+        .await?;
 
     Ok(())
 }
 
-pub fn load_preferences_tx(connection: &Connection) -> Result<Option<serde_json::Value>, DbError> {
-    let mut statement =
-        connection.prepare("SELECT value_json FROM preferences WHERE key = ?1 LIMIT 1")?;
-    let mut rows = statement.query([READER_PREFERENCES_KEY])?;
-    let Some(row) = rows.next()? else {
+pub async fn load_preferences_tx(
+    connection: &dyn Executor,
+) -> Result<Option<serde_json::Value>, DbError> {
+    let row = sql::optional(
+        connection,
+        "SELECT CAST(value_json AS BLOB) AS value_json FROM preferences WHERE key = ?1 LIMIT 1",
+        sql_params![READER_PREFERENCES_KEY],
+    )
+    .await?;
+    let Some(row) = row else {
         return Ok(None);
     };
-
-    let value_json: String = row.get(0)?;
+    let value_json: String = row.named("value_json")?;
     Ok(Some(serde_json::from_str(&value_json)?))
 }
 
-pub fn load_cache_stats_tx(connection: &Connection) -> Result<CacheStats, DbError> {
-    connection
-        .query_row(
-            "SELECT COALESCE(SUM(file_size), 0), COUNT(*) FROM cache_entries",
-            [],
-            |row| {
-                Ok(CacheStats {
-                    used_bytes: row.get(0)?,
-                    total_bytes: DEFAULT_CACHE_TOTAL_BYTES,
-                    file_count: row.get(1)?,
-                })
-            },
-        )
-        .map_err(DbError::from)
+pub async fn load_cache_stats_tx(connection: &dyn Executor) -> Result<CacheStats, DbError> {
+    let row = sql::one(connection,
+        "SELECT COALESCE(SUM(file_size), 0) AS used_bytes, COUNT(*) AS file_count FROM cache_entries",
+        vec![],
+    ).await?;
+    Ok(CacheStats {
+        used_bytes: row.named("used_bytes")?,
+        total_bytes: DEFAULT_CACHE_TOTAL_BYTES,
+        file_count: row.named("file_count")?,
+    })
 }
 
-fn document_id_for_key(
-    connection: &Connection,
+async fn document_id_for_key(
+    connection: &dyn Executor,
     document_key: &str,
 ) -> Result<Option<i64>, DbError> {
-    let mut statement = connection.prepare("SELECT id FROM documents WHERE document_key = ?1")?;
-    let mut rows = statement.query([document_key])?;
-    Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
+    let row = sql::optional(
+        connection,
+        "SELECT id FROM documents WHERE document_key = ?1",
+        sql_params![document_key],
+    )
+    .await?;
+    Ok(row.map(|row| row.named("id")).transpose()?)
 }
 
-fn require_document_key(connection: &Connection, document_key: &str) -> Result<(), DbError> {
-    connection.query_row(
-        "SELECT 1 FROM documents WHERE document_key = ?1",
-        [document_key],
-        |_| Ok(()),
-    )?;
+async fn require_document_key(
+    connection: &dyn Executor,
+    document_key: &str,
+) -> Result<(), DbError> {
+    document_id_for_key(connection, document_key)
+        .await?
+        .ok_or(DbError::NotFound)?;
     Ok(())
 }
 
-fn require_annotation_id(connection: &Connection, annotation_id: i64) -> Result<(), DbError> {
-    connection.query_row(
+async fn require_annotation_id(
+    connection: &dyn Executor,
+    annotation_id: i64,
+) -> Result<(), DbError> {
+    sql::optional(
+        connection,
         "SELECT 1 FROM annotations WHERE id = ?1",
-        [annotation_id],
-        |_| Ok(()),
-    )?;
+        sql_params![annotation_id],
+    )
+    .await?
+    .ok_or(DbError::NotFound)?;
     Ok(())
 }
 
@@ -1120,119 +1155,145 @@ fn normalize_bookmark_note(note: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-pub fn upsert_bookmark(
-    connection: &Connection,
+pub async fn upsert_bookmark(
+    connection: &dyn Executor,
     mut bookmark: PersistedBookmark,
 ) -> Result<PersistedBookmark, DbError> {
     bookmark.note = normalize_bookmark_note(bookmark.note.take());
 
     if let Some(id) = bookmark.id {
-        connection.execute(
-            r#"
+        connection
+            .exec(
+                r#"
             UPDATE bookmarks
             SET document_key = ?1, page = ?2, title = ?3, note = ?4,
                 created_at = ?5, updated_at = ?6
             WHERE id = ?7
             "#,
-            params![
+                sql_params![
+                    bookmark.document_key,
+                    bookmark.page,
+                    bookmark.title,
+                    bookmark.note,
+                    bookmark.created_at,
+                    bookmark.updated_at,
+                    id,
+                ],
+            )
+            .await?;
+        return Ok(bookmark);
+    }
+
+    let inserted = connection
+        .exec(
+            r#"
+        INSERT INTO bookmarks (document_key, page, title, note, created_at, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "#,
+            sql_params![
                 bookmark.document_key,
                 bookmark.page,
                 bookmark.title,
                 bookmark.note,
                 bookmark.created_at,
                 bookmark.updated_at,
-                id,
             ],
-        )?;
-        return Ok(bookmark);
-    }
-
-    connection.execute(
-        r#"
-        INSERT INTO bookmarks (document_key, page, title, note, created_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-        "#,
-        params![
-            bookmark.document_key,
-            bookmark.page,
-            bookmark.title,
-            bookmark.note,
-            bookmark.created_at,
-            bookmark.updated_at,
-        ],
-    )?;
+        )
+        .await?;
 
     Ok(PersistedBookmark {
-        id: Some(connection.last_insert_rowid()),
+        id: Some(inserted_id(inserted)?),
         ..bookmark
     })
 }
 
-pub fn list_bookmarks_for_document(
-    connection: &Connection,
-    document_key: &str,
-) -> Result<Vec<PersistedBookmark>, DbError> {
-    let mut statement = connection.prepare(
-        r#"
-        SELECT id, document_key, page, title, note, created_at, updated_at
-        FROM bookmarks
-        WHERE document_key = ?1
-        ORDER BY page ASC, title ASC
-        "#,
-    )?;
-    let rows = statement.query_map([document_key], |row| {
-        Ok(PersistedBookmark {
-            id: Some(row.get(0)?),
-            document_key: row.get(1)?,
-            page: row.get(2)?,
-            title: row.get(3)?,
-            note: row.get(4)?,
-            created_at: row.get(5)?,
-            updated_at: row.get(6)?,
-        })
-    })?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+fn inserted_id(result: rbatis::rbdc::db::ExecResult) -> Result<i64, DbError> {
+    Ok(sql::SqlValue::from_sql(&result.last_insert_id)?)
 }
 
-pub fn list_all_bookmark_records_tx(
-    connection: &Connection,
-) -> Result<Vec<PersistedBookmarkRecord>, DbError> {
-    let mut statement = connection.prepare(
+pub async fn list_bookmarks_for_document(
+    connection: &dyn Executor,
+    document_key: &str,
+) -> Result<Vec<PersistedBookmark>, DbError> {
+    let rows = sql::rows(
+        connection,
         r#"
-        SELECT b.id, b.document_key, d.display_name, d.path, COALESCE(d.missing, 1),
-               b.page, b.title, b.note, b.created_at, b.updated_at
+        SELECT id, CAST(document_key AS BLOB) AS document_key, page,
+               CAST(title AS BLOB) AS title, CAST(note AS BLOB) AS note,
+               CAST(created_at AS BLOB) AS created_at, CAST(updated_at AS BLOB) AS updated_at
+        FROM bookmarks
+        WHERE bookmarks.document_key = ?1
+        ORDER BY page ASC, bookmarks.title ASC
+        "#,
+        sql_params![document_key],
+    )
+    .await?;
+    rows.iter().map(decode_bookmark).collect()
+}
+
+fn decode_bookmark(row: &sql::Row) -> Result<PersistedBookmark, DbError> {
+    Ok(PersistedBookmark {
+        id: Some(row.named("id")?),
+        document_key: row.named("document_key")?,
+        page: row.named("page")?,
+        title: row.named("title")?,
+        note: row.named("note")?,
+        created_at: row.named("created_at")?,
+        updated_at: row.named("updated_at")?,
+    })
+}
+
+pub async fn list_all_bookmark_records_tx(
+    connection: &dyn Executor,
+) -> Result<Vec<PersistedBookmarkRecord>, DbError> {
+    let rows = sql::rows(
+        connection,
+        r#"
+        SELECT b.id, CAST(b.document_key AS BLOB) AS document_key,
+               CAST(d.display_name AS BLOB) AS display_name, CAST(d.path AS BLOB) AS path,
+               COALESCE(d.missing, 1) AS missing, b.page, CAST(b.title AS BLOB) AS title,
+               CAST(b.note AS BLOB) AS note, CAST(b.created_at AS BLOB) AS created_at,
+               CAST(b.updated_at AS BLOB) AS updated_at
         FROM bookmarks b
         LEFT JOIN documents d ON d.document_key = b.document_key
         ORDER BY COALESCE(d.display_name, b.document_key) COLLATE NOCASE ASC,
                  b.page ASC, b.title ASC
         "#,
-    )?;
-    let rows = statement.query_map([], |row| {
-        Ok(PersistedBookmarkRecord {
-            id: Some(row.get(0)?),
-            document_key: row.get(1)?,
-            document_display_name: row.get(2)?,
-            document_path: row.get(3)?,
-            document_missing: row.get::<_, i64>(4)? != 0,
-            page: row.get(5)?,
-            title: row.get(6)?,
-            note: row.get(7)?,
-            created_at: row.get(8)?,
-            updated_at: row.get(9)?,
+        vec![],
+    )
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let bookmark = decode_bookmark(&row)?;
+            Ok(PersistedBookmarkRecord {
+                id: bookmark.id,
+                document_key: bookmark.document_key,
+                document_display_name: row.named("display_name")?,
+                document_path: row.named("path")?,
+                document_missing: row.named::<i64>("missing")? != 0,
+                page: bookmark.page,
+                title: bookmark.title,
+                note: bookmark.note,
+                created_at: bookmark.created_at,
+                updated_at: bookmark.updated_at,
+            })
         })
-    })?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        .collect()
 }
 
-pub fn load_bookmark_dashboard_tx(connection: &Connection) -> Result<BookmarkDashboard, DbError> {
-    let mut statement = connection.prepare(
+pub async fn load_bookmark_dashboard_tx(
+    connection: &dyn Executor,
+) -> Result<BookmarkDashboard, DbError> {
+    let rows = sql::rows(
+        connection,
         r#"
-        SELECT b.id, b.document_key, b.page, b.title, b.note, b.created_at, b.updated_at,
-               COALESCE(d.display_name, b.document_key),
-               d.path,
-               CASE WHEN d.document_key IS NULL OR d.missing != 0 THEN 1 ELSE 0 END,
-               d.file_size,
-               d.page_count
+        SELECT b.id, CAST(b.document_key AS BLOB) AS document_key, b.page,
+               CAST(b.title AS BLOB) AS title, CAST(b.note AS BLOB) AS note,
+               CAST(b.created_at AS BLOB) AS created_at, CAST(b.updated_at AS BLOB) AS updated_at,
+               CAST(COALESCE(d.display_name, b.document_key) AS BLOB) AS display_name,
+               CAST(d.path AS BLOB) AS path,
+               CASE WHEN d.document_key IS NULL OR d.missing != 0 THEN 1 ELSE 0 END AS missing,
+               d.file_size, d.page_count
         FROM bookmarks b
         LEFT JOIN documents d ON d.document_key = b.document_key
         ORDER BY COALESCE(d.display_name, b.document_key) COLLATE NOCASE ASC,
@@ -1241,370 +1302,385 @@ pub fn load_bookmark_dashboard_tx(connection: &Connection) -> Result<BookmarkDas
                  b.title COLLATE NOCASE ASC,
                  b.id ASC
         "#,
-    )?;
-    let rows = statement.query_map([], |row| {
-        let document_key: String = row.get(1)?;
-        Ok((
-            BookmarkDashboardDocument {
-                document_key: document_key.clone(),
-                display_name: row.get(7)?,
-                path: row.get(8)?,
-                missing: row.get::<_, i64>(9)? != 0,
-                file_size: row.get(10)?,
-                page_count: row.get(11)?,
-            },
-            PersistedBookmark {
-                id: Some(row.get(0)?),
-                document_key,
-                page: row.get(2)?,
-                title: row.get(3)?,
-                note: row.get(4)?,
-                created_at: row.get(5)?,
-                updated_at: row.get(6)?,
-            },
-        ))
-    })?;
+        vec![],
+    )
+    .await?;
 
     let mut groups: Vec<BookmarkDashboardGroup> = Vec::new();
     for row in rows {
-        let (document, bookmark) = row?;
+        let bookmark = decode_bookmark(&row)?;
         if let Some(group) = groups
             .last_mut()
-            .filter(|group| group.document.document_key == document.document_key)
+            .filter(|group| group.document.document_key == bookmark.document_key)
         {
             group.bookmarks.push(bookmark);
             group.bookmark_count += 1;
         } else {
             groups.push(BookmarkDashboardGroup {
-                document,
+                document: BookmarkDashboardDocument {
+                    document_key: bookmark.document_key.clone(),
+                    display_name: row.named("display_name")?,
+                    path: row.named("path")?,
+                    missing: row.named::<i64>("missing")? != 0,
+                    file_size: row.named("file_size")?,
+                    page_count: row.named("page_count")?,
+                },
                 bookmark_count: 1,
                 bookmarks: vec![bookmark],
             });
         }
     }
-
     Ok(BookmarkDashboard {
         total_bookmarks: groups.iter().map(|group| group.bookmark_count).sum(),
         groups,
     })
 }
 
-pub fn upsert_annotation(
-    connection: &Connection,
+pub async fn upsert_annotation(
+    rb: &RBatis,
     annotation: PersistedAnnotation,
 ) -> Result<PersistedAnnotation, DbError> {
     let areas_json = serde_json::to_string(&annotation.areas)?;
     let replacement_tag_ids = annotation.tag_ids.clone();
 
-    connection.execute_batch("BEGIN IMMEDIATE TRANSACTION")?;
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
 
-    let result = (|| {
+    let result = async {
         let id = if let Some(id) = annotation.id {
-            let affected = connection.execute(
-                r#"
+            let affected = connection
+                .exec(
+                    r#"
                 UPDATE annotations
                 SET document_key = ?1, page = ?2, type = ?3, color = ?4, text = ?5,
                     quote = ?6, areas_json = ?7, created_at = ?8, updated_at = ?9
                 WHERE id = ?10
                 "#,
-                params![
-                    &annotation.document_key,
-                    annotation.page,
-                    &annotation.r#type,
-                    &annotation.color,
-                    &annotation.text,
-                    &annotation.quote,
-                    &areas_json,
-                    &annotation.created_at,
-                    &annotation.updated_at,
-                    id,
-                ],
-            )?;
+                    sql_params![
+                        &annotation.document_key,
+                        annotation.page,
+                        &annotation.r#type,
+                        &annotation.color,
+                        &annotation.text,
+                        &annotation.quote,
+                        &areas_json,
+                        &annotation.created_at,
+                        &annotation.updated_at,
+                        id,
+                    ],
+                )
+                .await?;
 
-            if affected == 0 {
-                return Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
+            if affected.rows_affected == 0 {
+                return Err(DbError::NotFound);
             }
 
             id
         } else {
-            connection.execute(
-                r#"
+            let inserted = connection
+                .exec(
+                    r#"
                 INSERT INTO annotations (
                     document_key, page, type, color, text, quote, areas_json, created_at, updated_at
                 )
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                 "#,
-                params![
-                    &annotation.document_key,
-                    annotation.page,
-                    &annotation.r#type,
-                    &annotation.color,
-                    &annotation.text,
-                    &annotation.quote,
-                    &areas_json,
-                    &annotation.created_at,
-                    &annotation.updated_at,
-                ],
-            )?;
-            connection.last_insert_rowid()
+                    sql_params![
+                        &annotation.document_key,
+                        annotation.page,
+                        &annotation.r#type,
+                        &annotation.color,
+                        &annotation.text,
+                        &annotation.quote,
+                        &areas_json,
+                        &annotation.created_at,
+                        &annotation.updated_at,
+                    ],
+                )
+                .await?;
+            inserted_id(inserted)?
         };
 
         if let Some(tag_ids) = replacement_tag_ids.as_ref() {
-            replace_annotation_tag_ids_tx(connection, id, tag_ids)?;
+            replace_annotation_tag_ids_tx(connection, id, tag_ids).await?;
         }
 
         Ok(PersistedAnnotation {
             id: Some(id),
-            tag_ids: Some(list_annotation_tag_ids_tx(connection, id)?),
+            tag_ids: Some(list_annotation_tag_ids_tx(connection, id).await?),
             ..annotation
         })
-    })();
-
-    match result {
-        Ok(annotation) => {
-            connection.execute_batch("COMMIT")?;
-            Ok(annotation)
-        }
-        Err(error) => {
-            let _ = connection.execute_batch("ROLLBACK");
-            Err(error)
-        }
     }
+    .await;
+    sql::finish(&tx, result).await
 }
 
-pub fn list_annotations_for_document(
-    connection: &Connection,
+pub async fn list_annotations_for_document(
+    connection: &dyn Executor,
     document_key: &str,
 ) -> Result<Vec<PersistedAnnotation>, DbError> {
-    let mut statement = connection.prepare(
+    let rows = sql::rows(
+        connection,
         r#"
-        SELECT id, document_key, page, type, color, text, quote, areas_json, created_at, updated_at
+        SELECT id, CAST(document_key AS BLOB) AS document_key, page,
+               CAST(type AS BLOB) AS type, CAST(color AS BLOB) AS color,
+               CAST(text AS BLOB) AS text, CAST(quote AS BLOB) AS quote,
+               CAST(areas_json AS BLOB) AS areas_json, CAST(created_at AS BLOB) AS created_at,
+               CAST(updated_at AS BLOB) AS updated_at
         FROM annotations
-        WHERE document_key = ?1
-        ORDER BY page ASC, created_at ASC
+        WHERE annotations.document_key = ?1
+        ORDER BY page ASC, annotations.created_at ASC
         "#,
-    )?;
-    let rows = statement.query_map([document_key], |row| {
-        let areas_json: String = row.get(7)?;
-        let areas = serde_json::from_str(&areas_json).map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                7,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            )
-        })?;
-        let id = row.get(0)?;
-        Ok(PersistedAnnotation {
-            id: Some(id),
-            document_key: row.get(1)?,
-            page: row.get(2)?,
-            r#type: row.get(3)?,
-            color: row.get(4)?,
-            text: row.get(5)?,
-            quote: row.get(6)?,
-            areas,
-            tag_ids: Some(Vec::new()),
-            created_at: row.get(8)?,
-            updated_at: row.get(9)?,
-        })
-    })?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(DbError::from)?
-        .into_iter()
-        .map(|mut annotation| {
-            if let Some(id) = annotation.id {
-                annotation.tag_ids = Some(list_annotation_tag_ids_tx(connection, id)?);
-            }
-            Ok(annotation)
-        })
-        .collect()
+        sql_params![document_key],
+    )
+    .await?;
+    let mut annotations = Vec::with_capacity(rows.len());
+    for row in rows {
+        annotations.push(decode_annotation(connection, &row, 7).await?);
+    }
+    Ok(annotations)
 }
 
-pub fn list_all_annotation_records_tx(
-    connection: &Connection,
+async fn decode_annotation(
+    connection: &dyn Executor,
+    row: &sql::Row,
+    json_column: usize,
+) -> Result<PersistedAnnotation, DbError> {
+    let id = row.named("id")?;
+    Ok(PersistedAnnotation {
+        id: Some(id),
+        document_key: row.named("document_key")?,
+        page: row.named("page")?,
+        r#type: row.named("type")?,
+        color: row.named("color")?,
+        text: row.named("text")?,
+        quote: row.named("quote")?,
+        areas: decode_json_text(&row.named::<String>("areas_json")?, json_column)?,
+        tag_ids: Some(list_annotation_tag_ids_tx(connection, id).await?),
+        created_at: row.named("created_at")?,
+        updated_at: row.named("updated_at")?,
+    })
+}
+
+pub async fn list_all_annotation_records_tx(
+    connection: &dyn Executor,
 ) -> Result<Vec<PersistedAnnotationRecord>, DbError> {
-    let mut statement = connection.prepare(
+    let rows = sql::rows(
+        connection,
         r#"
-        SELECT a.id, a.document_key, d.display_name, d.path, COALESCE(d.missing, 1),
-               a.page, a.type, a.color, a.text, a.quote, a.areas_json, a.created_at, a.updated_at
+        SELECT a.id, CAST(a.document_key AS BLOB) AS document_key,
+               CAST(d.display_name AS BLOB) AS display_name, CAST(d.path AS BLOB) AS path,
+               COALESCE(d.missing, 1) AS missing, a.page, CAST(a.type AS BLOB) AS type,
+               CAST(a.color AS BLOB) AS color, CAST(a.text AS BLOB) AS text,
+               CAST(a.quote AS BLOB) AS quote, CAST(a.areas_json AS BLOB) AS areas_json,
+               CAST(a.created_at AS BLOB) AS created_at, CAST(a.updated_at AS BLOB) AS updated_at
         FROM annotations a
         LEFT JOIN documents d ON d.document_key = a.document_key
         ORDER BY COALESCE(d.display_name, a.document_key) COLLATE NOCASE ASC,
                  a.page ASC, a.created_at ASC
         "#,
-    )?;
-    let rows = statement.query_map([], |row| {
-        let areas_json: String = row.get(10)?;
-        let areas = serde_json::from_str(&areas_json).map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                10,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            )
-        })?;
-        let id = row.get(0)?;
-        Ok(PersistedAnnotationRecord {
-            id: Some(id),
-            document_key: row.get(1)?,
-            document_display_name: row.get(2)?,
-            document_path: row.get(3)?,
-            document_missing: row.get::<_, i64>(4)? == 1,
-            page: row.get(5)?,
-            r#type: row.get(6)?,
-            color: row.get(7)?,
-            text: row.get(8)?,
-            quote: row.get(9)?,
-            areas,
-            tag_ids: Some(Vec::new()),
-            created_at: row.get(11)?,
-            updated_at: row.get(12)?,
-        })
-    })?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(DbError::from)?
-        .into_iter()
-        .map(|mut annotation| {
-            if let Some(id) = annotation.id {
-                annotation.tag_ids = Some(list_annotation_tag_ids_tx(connection, id)?);
-            }
-            Ok(annotation)
-        })
-        .collect()
+        vec![],
+    )
+    .await?;
+    let mut annotations = Vec::with_capacity(rows.len());
+    for row in rows {
+        let annotation = decode_annotation(connection, &row, 10).await?;
+        annotations.push(PersistedAnnotationRecord {
+            id: annotation.id,
+            document_key: annotation.document_key,
+            document_display_name: row.named("display_name")?,
+            document_path: row.named("path")?,
+            document_missing: row.named::<i64>("missing")? == 1,
+            page: annotation.page,
+            r#type: annotation.r#type,
+            color: annotation.color,
+            text: annotation.text,
+            quote: annotation.quote,
+            areas: annotation.areas,
+            tag_ids: annotation.tag_ids,
+            created_at: annotation.created_at,
+            updated_at: annotation.updated_at,
+        });
+    }
+    Ok(annotations)
 }
 
-fn list_annotation_tag_ids_tx(
-    connection: &Connection,
+async fn list_annotation_tag_ids_tx(
+    connection: &dyn Executor,
     annotation_id: i64,
 ) -> Result<Vec<i64>, DbError> {
-    let mut statement = connection.prepare(
-        r#"
-        SELECT tag_id
-        FROM annotation_tags
-        WHERE annotation_id = ?1
-        ORDER BY tag_id ASC
-        "#,
-    )?;
-    let rows = statement.query_map([annotation_id], |row| row.get(0))?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
-}
-
-pub fn create_tag_tx(
-    connection: &Connection,
-    input: CreateTagInput,
-) -> Result<PersistedTag, DbError> {
-    let now = now_rfc3339();
-    connection.execute(
-        r#"
-        INSERT INTO tags (name, color, created_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4)
-        "#,
-        params![input.name, input.color, now, now],
-    )?;
-
-    let tag = tag_by_id(connection, connection.last_insert_rowid())?;
-    log_tag_activity_tx(
+    let rows = sql::rows(
         connection,
-        &tag,
-        "create",
-        Some("tag"),
-        Some(tag.id.to_string()),
-        Some(tag.name.clone()),
-        serde_json::json!({}),
-    )?;
-    Ok(tag)
+        "SELECT tag_id FROM annotation_tags WHERE annotation_id = ?1 ORDER BY tag_id ASC",
+        sql_params![annotation_id],
+    )
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| row.named("tag_id"))
+        .collect::<Result<Vec<_>, _>>()?)
 }
 
-pub fn rename_tag_tx(
-    connection: &Connection,
-    id: i64,
-    name: &str,
-) -> Result<PersistedTag, DbError> {
-    let old_tag = tag_by_id(connection, id)?;
-    connection.execute(
-        "UPDATE tags SET name = ?1, updated_at = ?2 WHERE id = ?3",
-        params![name, now_rfc3339(), id],
-    )?;
+pub async fn create_tag_tx(rb: &RBatis, input: CreateTagInput) -> Result<PersistedTag, DbError> {
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
+    let result = async {
+        let now = now_rfc3339();
+        let inserted = connection
+            .exec(
+                r#"
+            INSERT INTO tags (name, color, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4)
+            "#,
+                sql_params![input.name, input.color, now, now],
+            )
+            .await?;
 
-    let renamed_tag = tag_by_id(connection, id)?;
-    log_tag_activity_tx(
-        connection,
-        &renamed_tag,
-        "rename",
-        Some("tag"),
-        Some(id.to_string()),
-        Some(renamed_tag.name.clone()),
-        serde_json::json!({ "oldName": old_tag.name, "newName": renamed_tag.name }),
-    )?;
-    Ok(renamed_tag)
+        let tag = tag_by_id(connection, inserted_id(inserted)?).await?;
+        log_tag_activity_tx(
+            connection,
+            &tag,
+            "create",
+            Some("tag"),
+            Some(tag.id.to_string()),
+            Some(tag.name.clone()),
+            serde_json::json!({}),
+        )
+        .await?;
+        Ok(tag)
+    }
+    .await;
+    sql::finish(&tx, result).await
 }
 
-pub fn delete_tag_tx(connection: &Connection, id: i64) -> Result<(), DbError> {
-    let tag = tag_by_id(connection, id)?;
-    connection.execute("DELETE FROM annotation_tags WHERE tag_id = ?1", [id])?;
-    connection.execute("DELETE FROM document_tags WHERE tag_id = ?1", [id])?;
-    connection.execute("DELETE FROM tags WHERE id = ?1", [id])?;
-    insert_tag_activity_tx(
-        connection,
-        TagActivityInput {
-            tag_id: None,
-            tag_name: tag.name,
-            action: "delete",
-            target_type: Some("tag"),
-            target_id: Some(id.to_string()),
-            target_label: None,
-            metadata: serde_json::json!({ "deletedTagId": id }),
-        },
-    )?;
-    Ok(())
+pub async fn rename_tag_tx(rb: &RBatis, id: i64, name: &str) -> Result<PersistedTag, DbError> {
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
+    let result = async {
+        let old_tag = tag_by_id(connection, id).await?;
+        connection
+            .exec(
+                "UPDATE tags SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                sql_params![name, now_rfc3339(), id],
+            )
+            .await?;
+
+        let renamed_tag = tag_by_id(connection, id).await?;
+        log_tag_activity_tx(
+            connection,
+            &renamed_tag,
+            "rename",
+            Some("tag"),
+            Some(id.to_string()),
+            Some(renamed_tag.name.clone()),
+            serde_json::json!({ "oldName": old_tag.name, "newName": renamed_tag.name }),
+        )
+        .await?;
+        Ok(renamed_tag)
+    }
+    .await;
+    sql::finish(&tx, result).await
 }
 
-pub fn merge_tags_tx(
-    connection: &Connection,
-    input: MergeTagsInput,
-) -> Result<PersistedTag, DbError> {
+pub async fn delete_tag_tx(rb: &RBatis, id: i64) -> Result<(), DbError> {
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
+    let result = async {
+        let tag = tag_by_id(connection, id).await?;
+        connection
+            .exec(
+                "DELETE FROM annotation_tags WHERE tag_id = ?1",
+                sql_params![id],
+            )
+            .await?;
+        connection
+            .exec(
+                "DELETE FROM document_tags WHERE tag_id = ?1",
+                sql_params![id],
+            )
+            .await?;
+        connection
+            .exec("DELETE FROM tags WHERE id = ?1", sql_params![id])
+            .await?;
+        insert_tag_activity_tx(
+            connection,
+            TagActivityInput {
+                tag_id: None,
+                tag_name: tag.name,
+                action: "delete",
+                target_type: Some("tag"),
+                target_id: Some(id.to_string()),
+                target_label: None,
+                metadata: serde_json::json!({ "deletedTagId": id }),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    sql::finish(&tx, result).await
+}
+
+pub async fn merge_tags_tx(rb: &RBatis, input: MergeTagsInput) -> Result<PersistedTag, DbError> {
     if input.source_tag_id == input.target_tag_id {
-        return tag_by_id(connection, input.target_tag_id);
+        return tag_by_id(rb, input.target_tag_id).await;
     }
 
-    connection.execute_batch("BEGIN IMMEDIATE TRANSACTION")?;
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
 
-    let result: Result<PersistedTag, DbError> = (|| {
+    let result = async {
         let now = now_rfc3339();
-        tag_by_id(connection, input.source_tag_id)?;
-        tag_by_id(connection, input.target_tag_id)?;
-        connection.execute(
-            r#"
+        tag_by_id(connection, input.source_tag_id).await?;
+        tag_by_id(connection, input.target_tag_id).await?;
+        connection
+            .exec(
+                r#"
             INSERT OR IGNORE INTO document_tags (document_key, tag_id, created_at)
             SELECT document_key, ?1, ?2
             FROM document_tags
             WHERE tag_id = ?3
             "#,
-            params![input.target_tag_id, now, input.source_tag_id],
-        )?;
-        connection.execute(
-            r#"
+                sql_params![input.target_tag_id, now, input.source_tag_id],
+            )
+            .await?;
+        connection
+            .exec(
+                r#"
             INSERT OR IGNORE INTO annotation_tags (annotation_id, tag_id, created_at)
             SELECT annotation_id, ?1, ?2
             FROM annotation_tags
             WHERE tag_id = ?3
             "#,
-            params![input.target_tag_id, now, input.source_tag_id],
-        )?;
-        connection.execute(
-            "DELETE FROM document_tags WHERE tag_id = ?1",
-            [input.source_tag_id],
-        )?;
-        connection.execute(
-            "DELETE FROM annotation_tags WHERE tag_id = ?1",
-            [input.source_tag_id],
-        )?;
-        connection.execute("DELETE FROM tags WHERE id = ?1", [input.source_tag_id])?;
-        connection.execute(
-            "UPDATE tags SET updated_at = ?1 WHERE id = ?2",
-            params![now, input.target_tag_id],
-        )?;
+                sql_params![input.target_tag_id, now, input.source_tag_id],
+            )
+            .await?;
+        connection
+            .exec(
+                "DELETE FROM document_tags WHERE tag_id = ?1",
+                sql_params![input.source_tag_id],
+            )
+            .await?;
+        connection
+            .exec(
+                "DELETE FROM annotation_tags WHERE tag_id = ?1",
+                sql_params![input.source_tag_id],
+            )
+            .await?;
+        connection
+            .exec(
+                "DELETE FROM tags WHERE id = ?1",
+                sql_params![input.source_tag_id],
+            )
+            .await?;
+        connection
+            .exec(
+                "UPDATE tags SET updated_at = ?1 WHERE id = ?2",
+                sql_params![now, input.target_tag_id],
+            )
+            .await?;
 
-        let merged_tag = tag_by_id(connection, input.target_tag_id)?;
+        let merged_tag = tag_by_id(connection, input.target_tag_id).await?;
         log_tag_activity_tx(
             connection,
             &merged_tag,
@@ -1616,65 +1692,59 @@ pub fn merge_tags_tx(
                 "sourceTagId": input.source_tag_id,
                 "targetTagId": input.target_tag_id
             }),
-        )?;
+        )
+        .await?;
         Ok(merged_tag)
-    })();
-
-    match result {
-        Ok(tag) => {
-            connection.execute_batch("COMMIT")?;
-            Ok(tag)
-        }
-        Err(error) => {
-            let _ = connection.execute_batch("ROLLBACK");
-            Err(error)
-        }
     }
+    .await;
+    sql::finish(&tx, result).await
 }
 
-pub fn list_tags_tx(connection: &Connection) -> Result<Vec<PersistedTag>, DbError> {
-    let mut statement = connection.prepare(
+pub async fn list_tags_tx(connection: &dyn Executor) -> Result<Vec<PersistedTag>, DbError> {
+    let rows = sql::rows(
+        connection,
         r#"
-        SELECT t.id, t.name, t.color,
+        SELECT t.id, CAST(t.name AS BLOB) AS name, CAST(t.color AS BLOB) AS color,
                count(DISTINCT dt.document_key) AS document_count,
                count(DISTINCT at.annotation_id) AS annotation_count,
-               t.created_at, t.updated_at
+               CAST(t.created_at AS BLOB) AS created_at, CAST(t.updated_at AS BLOB) AS updated_at
         FROM tags t
         LEFT JOIN document_tags dt ON dt.tag_id = t.id
         LEFT JOIN annotation_tags at ON at.tag_id = t.id
         GROUP BY t.id, t.name, t.color, t.created_at, t.updated_at
         ORDER BY t.name ASC
         "#,
-    )?;
-    let rows = statement.query_map([], |row| {
-        Ok(PersistedTag {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            color: row.get(2)?,
-            document_count: row.get(3)?,
-            annotation_count: row.get(4)?,
-            created_at: row.get(5)?,
-            updated_at: row.get(6)?,
-        })
-    })?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        vec![],
+    )
+    .await?;
+    rows.iter().map(decode_tag).collect()
 }
 
-pub fn load_tag_dashboard_tx(connection: &Connection) -> Result<TagDashboard, DbError> {
-    let tags = list_tag_dashboard_rows_tx(connection)?;
+fn decode_tag(row: &sql::Row) -> Result<PersistedTag, DbError> {
+    Ok(PersistedTag {
+        id: row.named("id")?,
+        name: row.named("name")?,
+        color: row.named("color")?,
+        document_count: row.named("document_count")?,
+        annotation_count: row.named("annotation_count")?,
+        created_at: row.named("created_at")?,
+        updated_at: row.named("updated_at")?,
+    })
+}
+
+pub async fn load_tag_dashboard_tx(connection: &dyn Executor) -> Result<TagDashboard, DbError> {
+    let tags = list_tag_dashboard_rows_tx(connection).await?;
     let overview = TagDashboardOverview {
         total_tags: tags.len() as i64,
         active_tags: tags.iter().filter(|tag| tag.usage_count > 0).count() as i64,
         total_usage: tags.iter().map(|tag| tag.usage_count).sum(),
         orphan_tags: tags.iter().filter(|tag| tag.usage_count == 0).count() as i64,
     };
-    let details = tags
-        .iter()
-        .map(|tag| load_tag_dashboard_detail_tx(connection, tag.clone()))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut details = Vec::with_capacity(tags.len());
+    for tag in &tags {
+        details.push(load_tag_dashboard_detail_tx(connection, tag.clone()).await?);
+    }
     let recommendations = build_tag_recommendations(&tags);
-
     Ok(TagDashboard {
         overview,
         tags,
@@ -1683,50 +1753,53 @@ pub fn load_tag_dashboard_tx(connection: &Connection) -> Result<TagDashboard, Db
     })
 }
 
-fn list_tag_dashboard_rows_tx(connection: &Connection) -> Result<Vec<TagDashboardTagRow>, DbError> {
-    let mut statement = connection.prepare(
+async fn list_tag_dashboard_rows_tx(
+    connection: &dyn Executor,
+) -> Result<Vec<TagDashboardTagRow>, DbError> {
+    let rows = sql::rows(
+        connection,
         r#"
-        SELECT t.id, t.name, t.color,
+        SELECT t.id, CAST(t.name AS BLOB) AS name, CAST(t.color AS BLOB) AS color,
                count(DISTINCT dt.document_key) AS document_count,
                count(DISTINCT at.annotation_id) AS annotation_count,
-               max(COALESCE(tal.created_at, t.updated_at)) AS recent_used_at,
-               t.created_at, t.updated_at
+               CAST(max(COALESCE(tal.created_at, t.updated_at)) AS BLOB) AS recent_used_at,
+               CAST(t.created_at AS BLOB) AS created_at, CAST(t.updated_at AS BLOB) AS updated_at
         FROM tags t
         LEFT JOIN document_tags dt ON dt.tag_id = t.id
         LEFT JOIN annotation_tags at ON at.tag_id = t.id
         LEFT JOIN tag_activity_log tal ON tal.tag_id = t.id
         GROUP BY t.id, t.name, t.color, t.created_at, t.updated_at
-        ORDER BY recent_used_at DESC, t.name COLLATE NOCASE ASC
+        ORDER BY max(COALESCE(tal.created_at, t.updated_at)) DESC, t.name COLLATE NOCASE ASC
         "#,
-    )?;
-    let rows = statement.query_map([], |row| {
-        let document_count: i64 = row.get(3)?;
-        let annotation_count: i64 = row.get(4)?;
-        let name: String = row.get(1)?;
-        Ok(TagDashboardTagRow {
-            id: row.get(0)?,
-            name: name.clone(),
-            color: row.get(2)?,
-            usage_count: document_count + annotation_count,
-            document_count,
-            annotation_count,
-            recent_used_at: row.get(5)?,
-            created_at: row.get(6)?,
-            updated_at: row.get(7)?,
-            description: format!("{} 相关文献与批注", name),
+        vec![],
+    )
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let tag = decode_tag(&row)?;
+            Ok(TagDashboardTagRow {
+                id: tag.id,
+                description: format!("{} 相关文献与批注", tag.name),
+                name: tag.name,
+                color: tag.color,
+                usage_count: tag.document_count + tag.annotation_count,
+                document_count: tag.document_count,
+                annotation_count: tag.annotation_count,
+                recent_used_at: row.named("recent_used_at")?,
+                created_at: tag.created_at,
+                updated_at: tag.updated_at,
+            })
         })
-    })?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        .collect()
 }
 
-fn load_tag_dashboard_detail_tx(
-    connection: &Connection,
+async fn load_tag_dashboard_detail_tx(
+    connection: &dyn Executor,
     tag: TagDashboardTagRow,
 ) -> Result<TagDashboardDetail, DbError> {
-    let documents = list_tag_documents_tx(connection, tag.id)?;
+    let documents = list_tag_documents_tx(connection, tag.id).await?;
     let folder_distribution = build_folder_distribution(&documents);
-    let activities = list_tag_activities_tx(connection, tag.id, &tag.name)?;
+    let activities = list_tag_activities_tx(connection, tag.id, &tag.name).await?;
 
     Ok(TagDashboardDetail {
         tag,
@@ -1736,14 +1809,15 @@ fn load_tag_dashboard_detail_tx(
     })
 }
 
-fn list_tag_documents_tx(
-    connection: &Connection,
+async fn list_tag_documents_tx(
+    connection: &dyn Executor,
     tag_id: i64,
 ) -> Result<Vec<TagDashboardDocument>, DbError> {
-    let mut statement = connection.prepare(
-        r#"
-        SELECT d.document_key, d.display_name, d.path, d.missing, d.page_count,
-               d.last_opened_at, count(*) AS relation_count
+    let rows = sql::rows(connection, r#"
+        SELECT CAST(d.document_key AS BLOB) AS document_key,
+               CAST(d.display_name AS BLOB) AS display_name, CAST(d.path AS BLOB) AS path,
+               d.missing, d.page_count,
+               CAST(d.last_opened_at AS BLOB) AS last_opened_at, count(*) AS relation_count
         FROM documents d
         JOIN (
             SELECT document_key FROM document_tags WHERE tag_id = ?1
@@ -1755,21 +1829,20 @@ fn list_tag_documents_tx(
         GROUP BY d.document_key, d.display_name, d.path, d.missing, d.page_count, d.last_opened_at
         ORDER BY COALESCE(d.last_opened_at, '') DESC, relation_count DESC, d.display_name COLLATE NOCASE ASC
         LIMIT 6
-        "#,
-    )?;
-    let rows = statement.query_map([tag_id], |row| {
-        Ok(TagDashboardDocument {
-            document_key: row.get(0)?,
-            display_name: row.get(1)?,
-            path: row.get(2)?,
-            missing: row.get::<_, i64>(3)? != 0,
-            page_count: row.get(4)?,
-            last_opened_at: row.get(5)?,
-            relation_count: row.get(6)?,
+        "#, sql_params![tag_id]).await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(TagDashboardDocument {
+                document_key: row.named("document_key")?,
+                display_name: row.named("display_name")?,
+                path: row.named("path")?,
+                missing: row.named::<i64>("missing")? != 0,
+                page_count: row.named("page_count")?,
+                last_opened_at: row.named("last_opened_at")?,
+                relation_count: row.named("relation_count")?,
+            })
         })
-    })?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        .collect()
 }
 
 fn build_folder_distribution(documents: &[TagDashboardDocument]) -> Vec<TagFolderDistribution> {
@@ -1803,34 +1876,39 @@ fn build_folder_distribution(documents: &[TagDashboardDocument]) -> Vec<TagFolde
         .collect()
 }
 
-fn list_tag_activities_tx(
-    connection: &Connection,
+async fn list_tag_activities_tx(
+    connection: &dyn Executor,
     tag_id: i64,
     tag_name: &str,
 ) -> Result<Vec<TagActivityRecord>, DbError> {
-    let mut statement = connection.prepare(
+    let rows = sql::rows(
+        connection,
         r#"
-        SELECT id, tag_id, tag_name, action, target_type, target_id, target_label, created_at
+        SELECT id, tag_id, CAST(tag_name AS BLOB) AS tag_name, CAST(action AS BLOB) AS action,
+               CAST(target_type AS BLOB) AS target_type, CAST(target_id AS BLOB) AS target_id,
+               CAST(target_label AS BLOB) AS target_label, CAST(created_at AS BLOB) AS created_at
         FROM tag_activity_log
-        WHERE tag_id = ?1 OR tag_name = ?2
-        ORDER BY created_at DESC, id DESC
+        WHERE tag_id = ?1 OR tag_activity_log.tag_name = ?2
+        ORDER BY tag_activity_log.created_at DESC, id DESC
         LIMIT 8
         "#,
-    )?;
-    let rows = statement.query_map(params![tag_id, tag_name], |row| {
-        Ok(TagActivityRecord {
-            id: row.get(0)?,
-            tag_id: row.get(1)?,
-            tag_name: row.get(2)?,
-            action: row.get(3)?,
-            target_type: row.get(4)?,
-            target_id: row.get(5)?,
-            target_label: row.get(6)?,
-            created_at: row.get(7)?,
+        sql_params![tag_id, tag_name],
+    )
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(TagActivityRecord {
+                id: row.named("id")?,
+                tag_id: row.named("tag_id")?,
+                tag_name: row.named("tag_name")?,
+                action: row.named("action")?,
+                target_type: row.named("target_type")?,
+                target_id: row.named("target_id")?,
+                target_label: row.named("target_label")?,
+                created_at: row.named("created_at")?,
+            })
         })
-    })?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        .collect()
 }
 
 fn build_tag_recommendations(tags: &[TagDashboardTagRow]) -> Vec<TagDashboardRecommendation> {
@@ -1868,166 +1946,216 @@ fn build_tag_recommendations(tags: &[TagDashboardTagRow]) -> Vec<TagDashboardRec
     recommendations
 }
 
-pub fn attach_document_tag_tx(
-    connection: &Connection,
+pub async fn attach_document_tag_tx(
+    rb: &RBatis,
     document_key: &str,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    let tag = tag_by_id(connection, tag_id)?;
-    require_document_key(connection, document_key)?;
-    connection.execute(
-        r#"
-        INSERT OR IGNORE INTO document_tags (document_key, tag_id, created_at)
-        VALUES (?1, ?2, ?3)
-        "#,
-        params![document_key, tag_id, now_rfc3339()],
-    )?;
-    log_tag_activity_tx(
-        connection,
-        &tag,
-        "attach_document",
-        Some("document"),
-        Some(document_key.to_string()),
-        document_display_name_tx(connection, document_key)?,
-        serde_json::json!({}),
-    )?;
-    Ok(())
-}
-
-pub fn detach_document_tag_tx(
-    connection: &Connection,
-    document_key: &str,
-    tag_id: i64,
-) -> Result<(), DbError> {
-    let tag = tag_by_id(connection, tag_id)?;
-    connection.execute(
-        "DELETE FROM document_tags WHERE document_key = ?1 AND tag_id = ?2",
-        params![document_key, tag_id],
-    )?;
-    log_tag_activity_tx(
-        connection,
-        &tag,
-        "detach_document",
-        Some("document"),
-        Some(document_key.to_string()),
-        document_display_name_tx(connection, document_key)?,
-        serde_json::json!({}),
-    )?;
-    Ok(())
-}
-
-pub fn attach_annotation_tag_tx(
-    connection: &Connection,
-    annotation_id: i64,
-    tag_id: i64,
-) -> Result<(), DbError> {
-    let tag = tag_by_id(connection, tag_id)?;
-    require_annotation_id(connection, annotation_id)?;
-    connection.execute(
-        r#"
-        INSERT OR IGNORE INTO annotation_tags (annotation_id, tag_id, created_at)
-        VALUES (?1, ?2, ?3)
-        "#,
-        params![annotation_id, tag_id, now_rfc3339()],
-    )?;
-    log_tag_activity_tx(
-        connection,
-        &tag,
-        "attach_annotation",
-        Some("annotation"),
-        Some(annotation_id.to_string()),
-        None,
-        serde_json::json!({}),
-    )?;
-    Ok(())
-}
-
-fn list_document_tag_ids_tx(
-    connection: &Connection,
-    document_key: &str,
-) -> Result<Vec<i64>, rusqlite::Error> {
-    let mut statement = connection
-        .prepare("SELECT tag_id FROM document_tags WHERE document_key = ?1 ORDER BY tag_id ASC")?;
-    let rows = statement.query_map([document_key], |row| row.get(0))?;
-
-    rows.collect::<Result<Vec<_>, _>>()
-}
-
-fn replace_annotation_tag_ids_tx(
-    connection: &Connection,
-    annotation_id: i64,
-    tag_ids: &[i64],
-) -> Result<(), DbError> {
-    require_annotation_id(connection, annotation_id)?;
-    for tag_id in tag_ids {
-        tag_by_id(connection, *tag_id)?;
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
+    let result = async {
+        let tag = tag_by_id(connection, tag_id).await?;
+        require_document_key(connection, document_key).await?;
+        connection
+            .exec(
+                r#"
+            INSERT OR IGNORE INTO document_tags (document_key, tag_id, created_at)
+            VALUES (?1, ?2, ?3)
+            "#,
+                sql_params![document_key, tag_id, now_rfc3339()],
+            )
+            .await?;
+        log_tag_activity_tx(
+            connection,
+            &tag,
+            "attach_document",
+            Some("document"),
+            Some(document_key.to_string()),
+            document_display_name_tx(connection, document_key).await?,
+            serde_json::json!({}),
+        )
+        .await?;
+        Ok(())
     }
+    .await;
+    sql::finish(&tx, result).await
+}
 
-    connection.execute(
-        "DELETE FROM annotation_tags WHERE annotation_id = ?1",
-        [annotation_id],
-    )?;
+pub async fn detach_document_tag_tx(
+    rb: &RBatis,
+    document_key: &str,
+    tag_id: i64,
+) -> Result<(), DbError> {
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
+    let result = async {
+        let tag = tag_by_id(connection, tag_id).await?;
+        connection
+            .exec(
+                "DELETE FROM document_tags WHERE document_key = ?1 AND tag_id = ?2",
+                sql_params![document_key, tag_id],
+            )
+            .await?;
+        log_tag_activity_tx(
+            connection,
+            &tag,
+            "detach_document",
+            Some("document"),
+            Some(document_key.to_string()),
+            document_display_name_tx(connection, document_key).await?,
+            serde_json::json!({}),
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    sql::finish(&tx, result).await
+}
 
-    for tag_id in tag_ids {
-        connection.execute(
-            r#"
+pub async fn attach_annotation_tag_tx(
+    rb: &RBatis,
+    annotation_id: i64,
+    tag_id: i64,
+) -> Result<(), DbError> {
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
+    let result = async {
+        let tag = tag_by_id(connection, tag_id).await?;
+        require_annotation_id(connection, annotation_id).await?;
+        connection
+            .exec(
+                r#"
             INSERT OR IGNORE INTO annotation_tags (annotation_id, tag_id, created_at)
             VALUES (?1, ?2, ?3)
             "#,
-            params![annotation_id, tag_id, now_rfc3339()],
-        )?;
+                sql_params![annotation_id, tag_id, now_rfc3339()],
+            )
+            .await?;
+        log_tag_activity_tx(
+            connection,
+            &tag,
+            "attach_annotation",
+            Some("annotation"),
+            Some(annotation_id.to_string()),
+            None,
+            serde_json::json!({}),
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    sql::finish(&tx, result).await
+}
+
+async fn list_document_tag_ids_tx(
+    connection: &dyn Executor,
+    document_key: &str,
+) -> Result<Vec<i64>, DbError> {
+    let rows = sql::rows(
+        connection,
+        "SELECT tag_id FROM document_tags WHERE document_key = ?1 ORDER BY tag_id ASC",
+        sql_params![document_key],
+    )
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| row.named("tag_id"))
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+async fn replace_annotation_tag_ids_tx(
+    connection: &dyn Executor,
+    annotation_id: i64,
+    tag_ids: &[i64],
+) -> Result<(), DbError> {
+    require_annotation_id(connection, annotation_id).await?;
+    for tag_id in tag_ids {
+        tag_by_id(connection, *tag_id).await?;
+    }
+
+    connection
+        .exec(
+            "DELETE FROM annotation_tags WHERE annotation_id = ?1",
+            sql_params![annotation_id],
+        )
+        .await?;
+
+    for tag_id in tag_ids {
+        connection
+            .exec(
+                r#"
+            INSERT OR IGNORE INTO annotation_tags (annotation_id, tag_id, created_at)
+            VALUES (?1, ?2, ?3)
+            "#,
+                sql_params![annotation_id, tag_id, now_rfc3339()],
+            )
+            .await?;
     }
 
     Ok(())
 }
 
-pub fn detach_annotation_tag_tx(
-    connection: &Connection,
+pub async fn detach_annotation_tag_tx(
+    rb: &RBatis,
     annotation_id: i64,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    let tag = tag_by_id(connection, tag_id)?;
-    connection.execute(
-        "DELETE FROM annotation_tags WHERE annotation_id = ?1 AND tag_id = ?2",
-        params![annotation_id, tag_id],
-    )?;
-    log_tag_activity_tx(
-        connection,
-        &tag,
-        "detach_annotation",
-        Some("annotation"),
-        Some(annotation_id.to_string()),
-        None,
-        serde_json::json!({}),
-    )?;
-    Ok(())
+    let tx = sql::begin(rb).await?;
+    let connection = &tx;
+    let result = async {
+        let tag = tag_by_id(connection, tag_id).await?;
+        connection
+            .exec(
+                "DELETE FROM annotation_tags WHERE annotation_id = ?1 AND tag_id = ?2",
+                sql_params![annotation_id, tag_id],
+            )
+            .await?;
+        log_tag_activity_tx(
+            connection,
+            &tag,
+            "detach_annotation",
+            Some("annotation"),
+            Some(annotation_id.to_string()),
+            None,
+            serde_json::json!({}),
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    sql::finish(&tx, result).await
 }
 
-fn insert_tag_activity_tx(connection: &Connection, input: TagActivityInput) -> Result<(), DbError> {
-    connection.execute(
-        r#"
+async fn insert_tag_activity_tx(
+    connection: &dyn Executor,
+    input: TagActivityInput,
+) -> Result<(), DbError> {
+    connection
+        .exec(
+            r#"
         INSERT INTO tag_activity_log (
             tag_id, tag_name, action, target_type, target_id,
             target_label, metadata_json, created_at
         )
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
         "#,
-        params![
-            input.tag_id,
-            input.tag_name,
-            input.action,
-            input.target_type,
-            input.target_id,
-            input.target_label,
-            input.metadata.to_string(),
-            now_rfc3339(),
-        ],
-    )?;
+            sql_params![
+                input.tag_id,
+                input.tag_name,
+                input.action,
+                input.target_type,
+                input.target_id,
+                input.target_label,
+                input.metadata.to_string(),
+                now_rfc3339(),
+            ],
+        )
+        .await?;
     Ok(())
 }
 
-fn log_tag_activity_tx(
-    connection: &Connection,
+async fn log_tag_activity_tx(
+    connection: &dyn Executor,
     tag: &PersistedTag,
     action: &'static str,
     target_type: Option<&'static str>,
@@ -2047,48 +2175,38 @@ fn log_tag_activity_tx(
             metadata,
         },
     )
+    .await
 }
 
-fn document_display_name_tx(
-    connection: &Connection,
+async fn document_display_name_tx(
+    connection: &dyn Executor,
     document_key: &str,
 ) -> Result<Option<String>, DbError> {
-    match connection.query_row(
-        "SELECT display_name FROM documents WHERE document_key = ?1",
-        [document_key],
-        |row| row.get(0),
-    ) {
-        Ok(display_name) => Ok(Some(display_name)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(error) => Err(DbError::from(error)),
-    }
+    let row = sql::optional(
+        connection,
+        "SELECT CAST(display_name AS BLOB) AS display_name FROM documents WHERE document_key = ?1",
+        sql_params![document_key],
+    )
+    .await?;
+    Ok(row.map(|row| row.named("display_name")).transpose()?)
 }
 
-fn tag_by_id(connection: &Connection, id: i64) -> Result<PersistedTag, DbError> {
-    connection
-        .query_row(
-            r#"
-            SELECT t.id, t.name, t.color,
-                   (SELECT count(*) FROM document_tags WHERE tag_id = t.id) AS document_count,
-                   (SELECT count(*) FROM annotation_tags WHERE tag_id = t.id) AS annotation_count,
-                   t.created_at, t.updated_at
-            FROM tags t
-            WHERE t.id = ?1
-            "#,
-            [id],
-            |row| {
-                Ok(PersistedTag {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    color: row.get(2)?,
-                    document_count: row.get(3)?,
-                    annotation_count: row.get(4)?,
-                    created_at: row.get(5)?,
-                    updated_at: row.get(6)?,
-                })
-            },
-        )
-        .map_err(DbError::from)
+async fn tag_by_id(connection: &dyn Executor, id: i64) -> Result<PersistedTag, DbError> {
+    let row = sql::optional(
+        connection,
+        r#"
+        SELECT t.id, CAST(t.name AS BLOB) AS name, CAST(t.color AS BLOB) AS color,
+               (SELECT count(*) FROM document_tags WHERE tag_id = t.id) AS document_count,
+               (SELECT count(*) FROM annotation_tags WHERE tag_id = t.id) AS annotation_count,
+               CAST(t.created_at AS BLOB) AS created_at, CAST(t.updated_at AS BLOB) AS updated_at
+        FROM tags t
+        WHERE t.id = ?1
+        "#,
+        sql_params![id],
+    )
+    .await?
+    .ok_or(DbError::NotFound)?;
+    decode_tag(&row)
 }
 
 fn now_rfc3339() -> String {
@@ -2101,96 +2219,214 @@ fn now_rfc3339() -> String {
 mod tests {
     use super::*;
 
-    fn migrated_test_connection() -> Connection {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        enable_foreign_keys(&connection).expect("enable foreign keys");
-        apply_migrations(&connection).expect("schema applies");
+    async fn migrated_test_connection() -> RBatis {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
         connection
     }
 
-    #[test]
-    fn upgrades_migration_008_to_fts_without_replaying_or_dropping_vectors() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)").unwrap();
+    #[tokio::test]
+    async fn upgrades_migration_008_to_fts_without_replaying_or_dropping_vectors() {
+        let connection = open_memory().await;
+        sql::script(
+            &connection,
+            "CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)",
+        )
+        .await
+        .unwrap();
         for migration in &MIGRATIONS[..8] {
-            apply_migration(&connection, migration).unwrap();
+            apply_migration(&connection, migration).await.unwrap();
         }
-        connection.execute(
+        connection.exec(
             "INSERT INTO knowledge_vector_cache (paper_id, model_key, content_key, dimension, chunk_count, vectors)
              VALUES ('old-paper', 'old-model', 'old-chunks', 1, 1, ?1)",
-            [1.0f32.to_le_bytes()],
-        ).unwrap();
+            vec![rbs::Value::Binary(1.0f32.to_le_bytes().to_vec())],).await.unwrap();
 
-        apply_migrations(&connection).unwrap();
-        apply_migrations(&connection).unwrap();
-        let count: i64 = connection
-            .query_row("SELECT count(*) FROM schema_migrations", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        let vectors: Vec<u8> = connection
-            .query_row("SELECT vectors FROM knowledge_vector_cache", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        let secure: i64 = connection
-            .query_row(
-                "SELECT v FROM knowledge_chunks_fts_config WHERE k = 'secure-delete'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        apply_migrations(&connection).await.unwrap();
+        apply_migrations(&connection).await.unwrap();
+        let count: i64 = sql::scalar(
+            &connection,
+            "SELECT count(*) FROM schema_migrations",
+            vec![],
+        )
+        .await
+        .unwrap();
+        let vectors: Vec<u8> = sql::scalar(
+            &connection,
+            "SELECT vectors FROM knowledge_vector_cache",
+            vec![],
+        )
+        .await
+        .unwrap();
+        let secure: i64 = sql::scalar(
+            &connection,
+            "SELECT v FROM knowledge_chunks_fts_config WHERE k = 'secure-delete'",
+            vec![],
+        )
+        .await
+        .unwrap();
         assert_eq!(count, 10);
         assert_eq!(vectors, 1.0f32.to_le_bytes());
         assert_eq!(secure, 1);
-        assert!(table_exists(&connection, "knowledge_chunks").unwrap());
+        assert!(table_exists(&connection, "knowledge_chunks").await.unwrap());
+        assert!(table_exists(&connection, "kg_hyperedges").await.unwrap());
+        assert_eq!(
+            sql::scalar::<String>(
+                &connection,
+                "SELECT typeof(vectors) FROM knowledge_vector_cache",
+                vec![],
+            )
+            .await
+            .unwrap(),
+            "blob",
+        );
     }
 
-    #[test]
-    fn opens_database_twice_without_replaying_alter_table() {
+    #[tokio::test]
+    async fn upgrades_legacy_database_without_migration_registry() {
+        let connection = open_memory().await;
+        for migration in &MIGRATIONS[..2] {
+            sql::script(&connection, migration.sql).await.unwrap();
+        }
+        connection
+            .exec(
+                "INSERT INTO documents (document_key, display_name, last_opened_at, favorite)
+             VALUES ('legacy-paper', 'Legacy paper', '2026-07-02T00:00:00Z', 1)",
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        apply_migrations(&connection).await.unwrap();
+        apply_migrations(&connection).await.unwrap();
+
+        let rows = sql::rows(
+            &connection,
+            "SELECT version FROM schema_migrations ORDER BY version ASC",
+            vec![],
+        )
+        .await
+        .unwrap();
+        let versions = rows
+            .iter()
+            .map(|row| row.named::<String>("version"))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            versions,
+            MIGRATIONS
+                .iter()
+                .map(|migration| migration.version)
+                .collect::<Vec<_>>()
+        );
+        let favorites = list_favorite_documents_tx(&connection).await.unwrap();
+        assert_eq!(favorites[0].document_key, "legacy-paper");
+        assert_eq!(favorites[0].display_name, "Legacy paper");
+    }
+
+    #[tokio::test]
+    async fn failing_multi_statement_migration_leaves_no_partial_schema_or_version() {
+        let connection = migrated_test_connection().await;
+        let migration = Migration {
+            version: "failed-test-migration",
+            sql:
+                "CREATE TABLE unfinished_table (id INTEGER); INSERT INTO missing_table VALUES (1);",
+        };
+        assert!(apply_migration(&connection, &migration).await.is_err());
+        assert!(!table_exists(&connection, "unfinished_table").await.unwrap());
+        let count: i64 = sql::scalar(
+            &connection,
+            "SELECT count(*) FROM schema_migrations WHERE version = ?1",
+            sql_params![migration.version],
+        )
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn opens_database_twice_without_replaying_alter_table() {
         let path = std::env::temp_dir().join(format!(
             "smartreader-test-{}-{}.sqlite3",
             std::process::id(),
             now_rfc3339().replace([':', '.'], "-")
         ));
 
-        let connection = open_database(&path).expect("first open");
+        let connection = open_database(&path).await.expect("first open");
         drop(connection);
-        let connection = open_database(&path).expect("second open");
+        let connection = open_database(&path).await.expect("second open");
 
-        let table_count: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
-                [],
-                |row| row.get(0),
-            )
+        let table_count: i64 = sql::scalar(&connection, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'", vec![]).await
             .expect("table count");
 
         assert_eq!(table_count, 1);
+        drop(connection);
         std::fs::remove_file(path).ok();
     }
 
-    #[test]
-    fn open_database_enables_foreign_keys() {
+    #[tokio::test]
+    async fn open_database_enables_foreign_keys() {
         let path = std::env::temp_dir().join(format!(
             "smartreader-fk-test-{}-{}.sqlite3",
             std::process::id(),
             now_rfc3339().replace([':', '.'], "-")
         ));
 
-        let connection = open_database(&path).expect("open database");
-        let enabled: i64 = connection
-            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+        let connection = open_database(&path).await.expect("open database");
+        let enabled: i64 = sql::scalar(&connection, "PRAGMA foreign_keys", vec![])
+            .await
             .expect("foreign key pragma");
 
         assert_eq!(enabled, 1);
+        let mode: String = sql::scalar(&connection, "PRAGMA journal_mode", vec![])
+            .await
+            .expect("journal mode pragma");
+        let timeout: i64 = sql::scalar(&connection, "PRAGMA busy_timeout", vec![])
+            .await
+            .expect("busy timeout pragma");
+        let pool = connection.get_pool().unwrap().state().await;
+        assert_eq!(mode, "wal");
+        assert_eq!(timeout, 5000);
+        assert_eq!(pool["max_open"].as_u64(), Some(1));
+        drop(connection);
         std::fs::remove_file(path).ok();
     }
 
-    #[test]
-    fn saves_and_loads_reader_preferences() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn reads_json_shaped_document_and_annotation_text_verbatim() {
+        let connection = migrated_test_connection().await;
+        let document = test_document("desktop:/paper.pdf", "null");
+        upsert_document(&connection, &document).await.unwrap();
+        let document = get_document_tx(&connection, &document.document_key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(document.display_name, "null");
+
+        let annotation = PersistedAnnotation {
+            id: None,
+            document_key: document.document_key,
+            page: 1,
+            r#type: "note".to_owned(),
+            color: "yellow".to_owned(),
+            text: Some("{\"x\": 1, \"y\": 2}".to_owned()),
+            quote: Some("[1, 2]".to_owned()),
+            areas: serde_json::json!([{ "rect": [1, 2, 3, 4] }]),
+            tag_ids: Some(vec![]),
+            created_at: "2026-07-02T00:00:00Z".to_owned(),
+            updated_at: "2026-07-02T00:00:00Z".to_owned(),
+        };
+        let annotation = upsert_annotation(&connection, annotation).await.unwrap();
+        let listed = list_annotations_for_document(&connection, &annotation.document_key)
+            .await
+            .unwrap();
+        assert_eq!(listed, vec![annotation]);
+    }
+
+    #[tokio::test]
+    async fn saves_and_loads_reader_preferences() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let preferences = serde_json::json!({
             "theme": "sepia",
@@ -2198,34 +2434,38 @@ mod tests {
             "showToolbar": true
         });
 
-        save_preferences_tx(&connection, &preferences).expect("save preferences");
+        save_preferences_tx(&connection, &preferences)
+            .await
+            .expect("save preferences");
 
         assert_eq!(
-            load_preferences_tx(&connection).expect("load preferences"),
+            load_preferences_tx(&connection)
+                .await
+                .expect("load preferences"),
             Some(preferences)
         );
     }
 
-    #[test]
-    fn opens_database_and_creates_schema() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn opens_database_and_creates_schema() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
-        let table_count: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'documents'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("table count");
+        let table_count: i64 = sql::scalar(
+            &connection,
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'documents'",
+            vec![],
+        )
+        .await
+        .expect("table count");
 
         assert_eq!(table_count, 1);
     }
 
-    #[test]
-    fn opens_reader_core_schema() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn opens_reader_core_schema() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let tables = [
             "bookmarks",
@@ -2237,54 +2477,49 @@ mod tests {
         ];
 
         for table in tables {
-            let count: i64 = connection
-                .query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                    [table],
-                    |row| row.get(0),
-                )
-                .expect("table count");
+            let count: i64 = sql::scalar(
+                &connection,
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                sql_params![table],
+            )
+            .await
+            .expect("table count");
             assert_eq!(count, 1, "{table} table should exist");
         }
 
-        let favorite_column_count: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM pragma_table_info('documents') WHERE name = 'last_error'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("column count");
+        let favorite_column_count: i64 = sql::scalar(
+            &connection,
+            "SELECT count(*) FROM pragma_table_info('documents') WHERE name = 'last_error'",
+            vec![],
+        )
+        .await
+        .expect("column count");
         assert_eq!(favorite_column_count, 1);
     }
 
-    #[test]
-    fn opens_tag_activity_log_schema() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn opens_tag_activity_log_schema() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
-        let table_count: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'tag_activity_log'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("table count");
-        let index_count: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN ('idx_tag_activity_log_tag_id', 'idx_tag_activity_log_created_at', 'idx_tag_activity_log_action')",
-                [],
-                |row| row.get(0),
-            )
+        let table_count: i64 = sql::scalar(
+            &connection,
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'tag_activity_log'",
+            vec![],
+        )
+        .await
+        .expect("table count");
+        let index_count: i64 = sql::scalar(&connection, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN ('idx_tag_activity_log_tag_id', 'idx_tag_activity_log_created_at', 'idx_tag_activity_log_action')", vec![]).await
             .expect("index count");
 
         assert_eq!(table_count, 1);
         assert_eq!(index_count, 3);
     }
 
-    #[test]
-    fn records_tag_activity_for_tag_mutations() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn records_tag_activity_for_tag_mutations() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let tag = create_tag_tx(
             &connection,
@@ -2293,25 +2528,34 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("create tag");
-        let renamed = rename_tag_tx(&connection, tag.id, "机器学习").expect("rename tag");
-        delete_tag_tx(&connection, renamed.id).expect("delete tag");
+        let renamed = rename_tag_tx(&connection, tag.id, "机器学习")
+            .await
+            .expect("rename tag");
+        delete_tag_tx(&connection, renamed.id)
+            .await
+            .expect("delete tag");
 
-        let actions: Vec<String> = connection
-            .prepare("SELECT action FROM tag_activity_log ORDER BY id ASC")
-            .expect("prepare actions")
-            .query_map([], |row| row.get(0))
-            .expect("query actions")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("collect actions");
+        let actions: Vec<String> = sql::rows(
+            &connection,
+            "SELECT CAST(action AS BLOB) AS action FROM tag_activity_log ORDER BY id ASC",
+            vec![],
+        )
+        .await
+        .expect("query actions")
+        .iter()
+        .map(|row| row.named("action"))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect actions");
 
         assert_eq!(actions, vec!["create", "rename", "delete"]);
     }
 
-    #[test]
-    fn loads_tag_dashboard_from_real_relations() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn loads_tag_dashboard_from_real_relations() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
         upsert_document(
             &connection,
             &PersistedDocument {
@@ -2328,6 +2572,7 @@ mod tests {
                 tag_ids: Vec::new(),
             },
         )
+        .await
         .expect("save document");
         let tag = create_tag_tx(
             &connection,
@@ -2336,10 +2581,15 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("create tag");
-        attach_document_tag_tx(&connection, "desktop:/paper.pdf", tag.id).expect("attach tag");
+        attach_document_tag_tx(&connection, "desktop:/paper.pdf", tag.id)
+            .await
+            .expect("attach tag");
 
-        let dashboard = load_tag_dashboard_tx(&connection).expect("load dashboard");
+        let dashboard = load_tag_dashboard_tx(&connection)
+            .await
+            .expect("load dashboard");
 
         assert_eq!(dashboard.overview.total_tags, 1);
         assert_eq!(dashboard.overview.active_tags, 1);
@@ -2353,11 +2603,11 @@ mod tests {
         assert!(!dashboard.details[0].activities.is_empty());
     }
 
-    #[test]
-    fn cache_stats_returns_empty_totals_without_cache_entries() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn cache_stats_returns_empty_totals_without_cache_entries() {
+        let connection = migrated_test_connection().await;
 
-        let stats = load_cache_stats_tx(&connection).expect("cache stats");
+        let stats = load_cache_stats_tx(&connection).await.expect("cache stats");
 
         assert_eq!(
             stats,
@@ -2369,11 +2619,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cache_stats_sums_cache_entry_sizes_and_counts_files() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn cache_stats_sums_cache_entry_sizes_and_counts_files() {
+        let connection = migrated_test_connection().await;
         connection
-            .execute(
+            .exec(
                 r#"
                 INSERT INTO cache_entries (
                     document_key, source_path, cache_path, file_size, modified_at, created_at,
@@ -2383,7 +2633,7 @@ mod tests {
                     (?1, ?2, ?3, ?4, ?5, ?6, ?6),
                     (?7, ?8, ?9, ?10, ?11, ?6, ?6)
                 "#,
-                params![
+                sql_params![
                     "desktop:/tmp/one.pdf",
                     "/tmp/one.pdf",
                     "/cache/one.pdf",
@@ -2397,9 +2647,10 @@ mod tests {
                     "2026-07-02T00:02:00Z",
                 ],
             )
+            .await
             .expect("insert cache entries");
 
-        let stats = load_cache_stats_tx(&connection).expect("cache stats");
+        let stats = load_cache_stats_tx(&connection).await.expect("cache stats");
 
         assert_eq!(
             stats,
@@ -2411,10 +2662,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn upserts_and_lists_documents() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn upserts_and_lists_documents() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
@@ -2430,8 +2681,10 @@ mod tests {
             tag_ids: Vec::new(),
         };
 
-        upsert_document(&connection, &document).expect("upsert");
-        let documents = list_documents(&connection).expect("list");
+        upsert_document(&connection, &document)
+            .await
+            .expect("upsert");
+        let documents = list_documents(&connection).await.expect("list");
 
         assert_eq!(documents.len(), 1);
         assert_eq!(documents[0].document_key, document.document_key);
@@ -2440,23 +2693,32 @@ mod tests {
         assert!(documents[0].tag_ids.is_empty());
     }
 
-    #[test]
-    fn finds_existing_documents_even_when_hidden_from_recent_files() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn finds_existing_documents_even_when_hidden_from_recent_files() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
         let mut document = test_document("desktop:/tmp/older.pdf", "older.pdf");
         document.last_page = 7;
         document.page_count = Some(20);
-        upsert_document(&connection, &document).expect("save older record");
-        remove_recent_document_tx(&connection, &document.document_key).expect("hide recent record");
-        assert!(list_documents(&connection).expect("recent list").is_empty());
+        upsert_document(&connection, &document)
+            .await
+            .expect("save older record");
+        remove_recent_document_tx(&connection, &document.document_key)
+            .await
+            .expect("hide recent record");
+        assert!(list_documents(&connection)
+            .await
+            .expect("recent list")
+            .is_empty());
         let found = get_document_tx(&connection, &document.document_key)
+            .await
             .expect("lookup")
             .expect("existing record");
         assert_eq!(found.document_key, document.document_key);
         assert_eq!(found.last_page, 7);
         assert_eq!(found.page_count, Some(20));
         assert!(get_document_tx(&connection, "desktop:/tmp/unknown.pdf")
+            .await
             .expect("unknown lookup")
             .is_none());
     }
@@ -2477,13 +2739,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn lists_recent_documents_with_last_opened_at_and_tag_ids() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn lists_recent_documents_with_last_opened_at_and_tag_ids() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let document = test_document("desktop:/tmp/tagged.pdf", "tagged.pdf");
-        upsert_document(&connection, &document).expect("upsert document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("upsert document");
         let tag = create_tag_tx(
             &connection,
             CreateTagInput {
@@ -2491,11 +2755,13 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("create tag");
         attach_document_tag_tx(&connection, "desktop:/tmp/tagged.pdf", tag.id)
+            .await
             .expect("attach document tag");
 
-        let documents = list_documents(&connection).expect("list documents");
+        let documents = list_documents(&connection).await.expect("list documents");
 
         assert_eq!(documents.len(), 1);
         assert_eq!(documents[0].document_key, "desktop:/tmp/tagged.pdf");
@@ -2503,15 +2769,16 @@ mod tests {
         assert_eq!(documents[0].tag_ids, vec![tag.id]);
     }
 
-    #[test]
-    fn hides_single_recent_document_without_deleting_related_data() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn hides_single_recent_document_without_deleting_related_data() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         upsert_document(
             &connection,
             &test_document("desktop:/tmp/hidden.pdf", "hidden.pdf"),
         )
+        .await
         .expect("upsert document");
         let tag = create_tag_tx(
             &connection,
@@ -2520,45 +2787,61 @@ mod tests {
                 color: "#10b981".to_string(),
             },
         )
+        .await
         .expect("create tag");
         attach_document_tag_tx(&connection, "desktop:/tmp/hidden.pdf", tag.id)
+            .await
             .expect("attach document tag");
 
         remove_recent_document_tx(&connection, "desktop:/tmp/hidden.pdf")
+            .await
             .expect("hide recent document");
 
-        assert!(list_documents(&connection).expect("list").is_empty());
+        assert!(list_documents(&connection).await.expect("list").is_empty());
         assert_eq!(
-            list_document_tag_ids_tx(&connection, "desktop:/tmp/hidden.pdf").expect("tag ids"),
+            list_document_tag_ids_tx(&connection, "desktop:/tmp/hidden.pdf")
+                .await
+                .expect("tag ids"),
             vec![tag.id],
         );
     }
 
-    #[test]
-    fn clear_recent_documents_hides_all_visible_recents_and_reopen_restores_one() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn clear_recent_documents_hides_all_visible_recents_and_reopen_restores_one() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let first = test_document("desktop:/tmp/first.pdf", "first.pdf");
         let second = test_document("desktop:/tmp/second.pdf", "second.pdf");
-        upsert_document(&connection, &first).expect("upsert first");
-        upsert_document(&connection, &second).expect("upsert second");
+        upsert_document(&connection, &first)
+            .await
+            .expect("upsert first");
+        upsert_document(&connection, &second)
+            .await
+            .expect("upsert second");
 
-        clear_recent_documents_tx(&connection).expect("clear recents");
+        clear_recent_documents_tx(&connection)
+            .await
+            .expect("clear recents");
 
-        assert!(list_documents(&connection).expect("list hidden").is_empty());
+        assert!(list_documents(&connection)
+            .await
+            .expect("list hidden")
+            .is_empty());
 
-        upsert_document(&connection, &first).expect("reopen first");
-        let documents = list_documents(&connection).expect("list restored");
+        upsert_document(&connection, &first)
+            .await
+            .expect("reopen first");
+        let documents = list_documents(&connection).await.expect("list restored");
 
         assert_eq!(documents.len(), 1);
         assert_eq!(documents[0].document_key, "desktop:/tmp/first.pdf");
     }
 
-    #[test]
-    fn saves_and_loads_reader_session() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn saves_and_loads_reader_session() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
@@ -2573,7 +2856,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
 
         let session = PersistedReaderSession {
             active_document_key: Some(document.document_key.clone()),
@@ -2591,17 +2876,19 @@ mod tests {
             }],
         };
 
-        save_reader_session_tx(&connection, &session).expect("save");
+        save_reader_session_tx(&connection, &session)
+            .await
+            .expect("save");
         assert_eq!(
-            load_reader_session_tx(&connection).expect("load"),
+            load_reader_session_tx(&connection).await.expect("load"),
             Some(session)
         );
     }
 
-    #[test]
-    fn saving_empty_reader_session_clears_previous_tabs() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn saving_empty_reader_session_clears_previous_tabs() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
@@ -2616,7 +2903,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
 
         let session = PersistedReaderSession {
             active_document_key: Some(document.document_key.clone()),
@@ -2633,25 +2922,29 @@ mod tests {
                 },
             }],
         };
-        save_reader_session_tx(&connection, &session).expect("save session");
+        save_reader_session_tx(&connection, &session)
+            .await
+            .expect("save session");
 
         let empty_session = PersistedReaderSession {
             active_document_key: None,
             sidebar_open: false,
             tabs: vec![],
         };
-        save_reader_session_tx(&connection, &empty_session).expect("save empty session");
+        save_reader_session_tx(&connection, &empty_session)
+            .await
+            .expect("save empty session");
 
         assert_eq!(
-            load_reader_session_tx(&connection).expect("load"),
+            load_reader_session_tx(&connection).await.expect("load"),
             Some(empty_session)
         );
     }
 
-    #[test]
-    fn marks_and_lists_favorite_documents() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn marks_and_lists_favorite_documents() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let first_document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
@@ -2680,23 +2973,31 @@ mod tests {
             tag_ids: Vec::new(),
         };
 
-        upsert_document(&connection, &first_document).expect("first document");
-        upsert_document(&connection, &second_document).expect("second document");
+        upsert_document(&connection, &first_document)
+            .await
+            .expect("first document");
+        upsert_document(&connection, &second_document)
+            .await
+            .expect("second document");
         connection
-            .execute(
+            .exec(
                 "UPDATE documents SET last_opened_at = ?1 WHERE document_key = ?2",
-                params!["2026-07-01T00:00:00Z", &first_document.document_key],
+                sql_params!["2026-07-01T00:00:00Z", &first_document.document_key],
             )
+            .await
             .expect("set first open time");
         connection
-            .execute(
+            .exec(
                 "UPDATE documents SET last_opened_at = ?1 WHERE document_key = ?2",
-                params!["2026-07-02T00:00:00Z", &second_document.document_key],
+                sql_params!["2026-07-02T00:00:00Z", &second_document.document_key],
             )
+            .await
             .expect("set second open time");
         set_document_favorite_tx(&connection, &first_document.document_key, true)
+            .await
             .expect("favorite first");
         set_document_favorite_tx(&connection, &second_document.document_key, true)
+            .await
             .expect("favorite second");
         let tag = create_tag_tx(
             &connection,
@@ -2705,11 +3006,15 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("create tag");
         attach_document_tag_tx(&connection, &first_document.document_key, tag.id)
+            .await
             .expect("attach tag");
 
-        let favorites = list_favorite_documents_tx(&connection).expect("favorites");
+        let favorites = list_favorite_documents_tx(&connection)
+            .await
+            .expect("favorites");
 
         assert_eq!(favorites.len(), 2);
         assert_eq!(favorites[0].document_key, second_document.document_key);
@@ -2724,29 +3029,26 @@ mod tests {
         assert_eq!(favorites[1].progress, first_document.progress);
     }
 
-    #[test]
-    fn favoriting_missing_document_key_fails() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn favoriting_missing_document_key_fails() {
+        let connection = migrated_test_connection().await;
 
-        let result = set_document_favorite_tx(&connection, "desktop:/tmp/missing.pdf", true);
+        let result = set_document_favorite_tx(&connection, "desktop:/tmp/missing.pdf", true).await;
 
-        assert!(matches!(
-            result,
-            Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
-        ));
+        assert!(matches!(result, Err(DbError::NotFound)));
     }
 
-    #[test]
-    fn migrates_bookmark_note_and_accepts_legacy_payloads() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn migrates_bookmark_note_and_accepts_legacy_payloads() {
+        let connection = migrated_test_connection().await;
 
-        let note_column_count: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM pragma_table_info('bookmarks') WHERE name = 'note'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("bookmark note column");
+        let note_column_count: i64 = sql::scalar(
+            &connection,
+            "SELECT count(*) FROM pragma_table_info('bookmarks') WHERE name = 'note'",
+            vec![],
+        )
+        .await
+        .expect("bookmark note column");
         let legacy: PersistedBookmark = serde_json::from_value(serde_json::json!({
             "id": null,
             "documentKey": "desktop:/tmp/legacy.pdf",
@@ -2756,15 +3058,16 @@ mod tests {
             "updatedAt": "2026-07-20T00:00:00Z"
         }))
         .expect("legacy payload without note");
-        let saved_legacy =
-            upsert_bookmark(&connection, legacy).expect("save legacy payload without note");
+        let saved_legacy = upsert_bookmark(&connection, legacy)
+            .await
+            .expect("save legacy payload without note");
         connection
-            .execute(
+            .exec(
                 r#"
                 INSERT INTO bookmarks (document_key, page, title, created_at, updated_at)
                 VALUES (?1, ?2, ?3, ?4, ?5)
                 "#,
-                rusqlite::params![
+                sql_params![
                     "desktop:/tmp/historical.pdf",
                     4,
                     "Historical bookmark",
@@ -2772,23 +3075,24 @@ mod tests {
                     "2026-07-19T00:00:00Z",
                 ],
             )
+            .await
             .expect("historical row without note");
-        let historical_note: Option<String> = connection
-            .query_row(
-                "SELECT note FROM bookmarks WHERE document_key = ?1",
-                ["desktop:/tmp/historical.pdf"],
-                |row| row.get(0),
-            )
-            .expect("historical note");
+        let historical_note: Option<String> = sql::scalar(
+            &connection,
+            "SELECT CAST(note AS BLOB) FROM bookmarks WHERE document_key = ?1",
+            sql_params!["desktop:/tmp/historical.pdf"],
+        )
+        .await
+        .expect("historical note");
 
         assert_eq!(note_column_count, 1);
         assert_eq!(saved_legacy.note, None);
         assert_eq!(historical_note, None);
     }
 
-    #[test]
-    fn saves_loads_and_clears_bookmark_note() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn saves_loads_and_clears_bookmark_note() {
+        let connection = migrated_test_connection().await;
         let saved = upsert_bookmark(
             &connection,
             PersistedBookmark {
@@ -2801,10 +3105,12 @@ mod tests {
                 updated_at: "2026-07-20T00:00:00Z".to_string(),
             },
         )
+        .await
         .expect("save noted bookmark");
 
         assert_eq!(saved.note.as_deref(), Some("Compare with section 3"));
         let loaded = list_bookmarks_for_document(&connection, "desktop:/tmp/noted.pdf")
+            .await
             .expect("load noted bookmark");
         assert_eq!(loaded[0].note.as_deref(), Some("Compare with section 3"));
 
@@ -2816,22 +3122,23 @@ mod tests {
                 ..saved
             },
         )
+        .await
         .expect("clear bookmark note");
-        let stored_note: Option<String> = connection
-            .query_row(
-                "SELECT note FROM bookmarks WHERE id = ?1",
-                [cleared.id.expect("persisted id")],
-                |row| row.get(0),
-            )
-            .expect("stored note");
+        let stored_note: Option<String> = sql::scalar(
+            &connection,
+            "SELECT CAST(note AS BLOB) FROM bookmarks WHERE id = ?1",
+            sql_params![cleared.id.expect("persisted id")],
+        )
+        .await
+        .expect("stored note");
 
         assert_eq!(cleared.note, None);
         assert_eq!(stored_note, None);
     }
 
-    #[test]
-    fn lists_all_bookmarks_with_document_metadata() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn lists_all_bookmarks_with_document_metadata() {
+        let connection = migrated_test_connection().await;
         let document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
             path: Some("/tmp/book.pdf".to_string()),
@@ -2845,7 +3152,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
         upsert_bookmark(
             &connection,
             PersistedBookmark {
@@ -2858,9 +3167,12 @@ mod tests {
                 updated_at: "2026-07-01T00:00:00Z".to_string(),
             },
         )
+        .await
         .expect("bookmark");
 
-        let records = list_all_bookmark_records_tx(&connection).expect("records");
+        let records = list_all_bookmark_records_tx(&connection)
+            .await
+            .expect("records");
 
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].document_key, document.document_key);
@@ -2874,9 +3186,9 @@ mod tests {
         assert_eq!(records[0].note.as_deref(), Some("Read again"));
     }
 
-    #[test]
-    fn loads_bookmark_dashboard_with_document_groups_and_orphans() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn loads_bookmark_dashboard_with_document_groups_and_orphans() {
+        let connection = migrated_test_connection().await;
         let document = PersistedDocument {
             document_key: "desktop:/tmp/dashboard.pdf".to_string(),
             path: Some("/tmp/dashboard.pdf".to_string()),
@@ -2890,7 +3202,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
 
         for (page, title, note) in [
             (8, "Architecture", Some("Facade boundary".to_string())),
@@ -2908,6 +3222,7 @@ mod tests {
                     updated_at: format!("2026-07-20T00:{page:02}:00Z"),
                 },
             )
+            .await
             .expect("document bookmark");
         }
         upsert_bookmark(
@@ -2922,9 +3237,12 @@ mod tests {
                 updated_at: "2026-07-20T01:00:00Z".to_string(),
             },
         )
+        .await
         .expect("orphan bookmark");
 
-        let dashboard = load_bookmark_dashboard_tx(&connection).expect("bookmark dashboard");
+        let dashboard = load_bookmark_dashboard_tx(&connection)
+            .await
+            .expect("bookmark dashboard");
         let document_group = dashboard
             .groups
             .iter()
@@ -2955,9 +3273,9 @@ mod tests {
         assert_eq!(orphan_group.document.page_count, None);
     }
 
-    #[test]
-    fn lists_all_annotations_with_document_metadata_and_tag_ids() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn lists_all_annotations_with_document_metadata_and_tag_ids() {
+        let connection = migrated_test_connection().await;
         let document = PersistedDocument {
             document_key: "desktop:/tmp/annotated.pdf".to_string(),
             path: Some("/tmp/annotated.pdf".to_string()),
@@ -2971,7 +3289,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
         let tag = create_tag_tx(
             &connection,
             CreateTagInput {
@@ -2979,6 +3299,7 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("tag");
         let annotation = upsert_annotation(
             &connection,
@@ -2996,9 +3317,12 @@ mod tests {
                 updated_at: "2026-07-01T00:00:00Z".to_string(),
             },
         )
+        .await
         .expect("annotation");
 
-        let records = list_all_annotation_records_tx(&connection).expect("records");
+        let records = list_all_annotation_records_tx(&connection)
+            .await
+            .expect("records");
 
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id, annotation.id);
@@ -3016,10 +3340,10 @@ mod tests {
         assert_eq!(records[0].tag_ids, Some(vec![tag.id]));
     }
 
-    #[test]
-    fn merges_tags_and_preserves_document_and_annotation_relations() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("schema applies");
+    #[tokio::test]
+    async fn merges_tags_and_preserves_document_and_annotation_relations() {
+        let connection = open_memory().await;
+        apply_migrations(&connection).await.expect("schema applies");
 
         let document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
@@ -3034,7 +3358,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
         let annotation = upsert_annotation(
             &connection,
             PersistedAnnotation {
@@ -3051,6 +3377,7 @@ mod tests {
                 updated_at: "2026-06-16T00:00:00Z".to_string(),
             },
         )
+        .await
         .expect("annotation");
 
         let source = create_tag_tx(
@@ -3060,6 +3387,7 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("source tag");
         let target = create_tag_tx(
             &connection,
@@ -3068,14 +3396,17 @@ mod tests {
                 color: "#16a34a".to_string(),
             },
         )
+        .await
         .expect("target tag");
         attach_document_tag_tx(&connection, &document.document_key, source.id)
+            .await
             .expect("document tag");
         attach_annotation_tag_tx(
             &connection,
             annotation.id.expect("annotation id"),
             source.id,
         )
+        .await
         .expect("annotation tag");
 
         let merged = merge_tags_tx(
@@ -3085,8 +3416,9 @@ mod tests {
                 target_tag_id: target.id,
             },
         )
+        .await
         .expect("merge");
-        let tags = list_tags_tx(&connection).expect("tags");
+        let tags = list_tags_tx(&connection).await.expect("tags");
 
         assert_eq!(merged.id, target.id);
         assert_eq!(merged.document_count, 1);
@@ -3094,9 +3426,9 @@ mod tests {
         assert_eq!(tags, vec![merged]);
     }
 
-    #[test]
-    fn list_annotations_returns_attached_tag_ids() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn list_annotations_returns_attached_tag_ids() {
+        let connection = migrated_test_connection().await;
         let document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
             path: Some("/tmp/book.pdf".to_string()),
@@ -3110,7 +3442,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
         let annotation = upsert_annotation(
             &connection,
             PersistedAnnotation {
@@ -3127,6 +3461,7 @@ mod tests {
                 updated_at: "2026-06-16T00:00:00Z".to_string(),
             },
         )
+        .await
         .expect("annotation");
         let tag = create_tag_tx(
             &connection,
@@ -3135,20 +3470,23 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("tag");
 
         attach_annotation_tag_tx(&connection, annotation.id.expect("annotation id"), tag.id)
+            .await
             .expect("annotation tag");
 
-        let annotations =
-            list_annotations_for_document(&connection, &document.document_key).expect("list");
+        let annotations = list_annotations_for_document(&connection, &document.document_key)
+            .await
+            .expect("list");
 
         assert_eq!(annotations[0].tag_ids, Some(vec![tag.id]));
     }
 
-    #[test]
-    fn save_annotation_replaces_tag_ids() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn save_annotation_replaces_tag_ids() {
+        let connection = migrated_test_connection().await;
         let document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
             path: Some("/tmp/book.pdf".to_string()),
@@ -3162,7 +3500,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
         let first = create_tag_tx(
             &connection,
             CreateTagInput {
@@ -3170,6 +3510,7 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("first tag");
         let second = create_tag_tx(
             &connection,
@@ -3178,6 +3519,7 @@ mod tests {
                 color: "#16a34a".to_string(),
             },
         )
+        .await
         .expect("second tag");
         let annotation = upsert_annotation(
             &connection,
@@ -3195,6 +3537,7 @@ mod tests {
                 updated_at: "2026-06-16T00:00:00Z".to_string(),
             },
         )
+        .await
         .expect("annotation");
 
         let replaced = upsert_annotation(
@@ -3205,6 +3548,7 @@ mod tests {
                 ..annotation.clone()
             },
         )
+        .await
         .expect("replace tags");
 
         assert_eq!(replaced.tag_ids, Some(vec![second.id]));
@@ -3216,19 +3560,22 @@ mod tests {
                 ..replaced
             },
         )
+        .await
         .expect("remove tags");
 
         assert_eq!(removed.tag_ids, Some(Vec::<i64>::new()));
         assert_eq!(
-            list_annotations_for_document(&connection, &document.document_key).expect("list")[0]
+            list_annotations_for_document(&connection, &document.document_key)
+                .await
+                .expect("list")[0]
                 .tag_ids,
             Some(Vec::<i64>::new())
         );
     }
 
-    #[test]
-    fn save_annotation_rolls_back_when_replacing_with_invalid_tag_id() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn save_annotation_rolls_back_when_replacing_with_invalid_tag_id() {
+        let connection = migrated_test_connection().await;
         let document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
             path: Some("/tmp/book.pdf".to_string()),
@@ -3242,7 +3589,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
         let tag = create_tag_tx(
             &connection,
             CreateTagInput {
@@ -3250,6 +3599,7 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("tag");
         let annotation = upsert_annotation(
             &connection,
@@ -3267,6 +3617,7 @@ mod tests {
                 updated_at: "2026-06-16T00:00:00Z".to_string(),
             },
         )
+        .await
         .expect("annotation");
 
         let result = upsert_annotation(
@@ -3276,23 +3627,22 @@ mod tests {
                 tag_ids: Some(vec![404]),
                 ..annotation
             },
-        );
+        )
+        .await;
 
-        assert!(matches!(
-            result,
-            Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
-        ));
+        assert!(matches!(result, Err(DbError::NotFound)));
 
-        let annotations =
-            list_annotations_for_document(&connection, &document.document_key).expect("list");
+        let annotations = list_annotations_for_document(&connection, &document.document_key)
+            .await
+            .expect("list");
 
         assert_eq!(annotations[0].text, Some("Original".to_string()));
         assert_eq!(annotations[0].tag_ids, Some(vec![tag.id]));
     }
 
-    #[test]
-    fn attach_document_tag_rejects_missing_document_without_inflating_counts() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn attach_document_tag_rejects_missing_document_without_inflating_counts() {
+        let connection = migrated_test_connection().await;
         let tag = create_tag_tx(
             &connection,
             CreateTagInput {
@@ -3300,23 +3650,24 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("tag");
 
-        let result = attach_document_tag_tx(&connection, "desktop:/tmp/missing.pdf", tag.id);
+        let result = attach_document_tag_tx(&connection, "desktop:/tmp/missing.pdf", tag.id).await;
 
-        assert!(matches!(
-            result,
-            Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
-        ));
+        assert!(matches!(result, Err(DbError::NotFound)));
         assert_eq!(
-            tag_by_id(&connection, tag.id).expect("tag").document_count,
+            tag_by_id(&connection, tag.id)
+                .await
+                .expect("tag")
+                .document_count,
             0
         );
     }
 
-    #[test]
-    fn attach_annotation_tag_rejects_missing_annotation_without_inflating_counts() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn attach_annotation_tag_rejects_missing_annotation_without_inflating_counts() {
+        let connection = migrated_test_connection().await;
         let tag = create_tag_tx(
             &connection,
             CreateTagInput {
@@ -3324,25 +3675,24 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("tag");
 
-        let result = attach_annotation_tag_tx(&connection, 404, tag.id);
+        let result = attach_annotation_tag_tx(&connection, 404, tag.id).await;
 
-        assert!(matches!(
-            result,
-            Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
-        ));
+        assert!(matches!(result, Err(DbError::NotFound)));
         assert_eq!(
             tag_by_id(&connection, tag.id)
+                .await
                 .expect("tag")
                 .annotation_count,
             0
         );
     }
 
-    #[test]
-    fn deleting_tagged_annotation_cascades_annotation_tag_relation() {
-        let connection = migrated_test_connection();
+    #[tokio::test]
+    async fn deleting_tagged_annotation_cascades_annotation_tag_relation() {
+        let connection = migrated_test_connection().await;
         let document = PersistedDocument {
             document_key: "desktop:/tmp/book.pdf".to_string(),
             path: Some("/tmp/book.pdf".to_string()),
@@ -3356,7 +3706,9 @@ mod tests {
             last_opened_at: None,
             tag_ids: Vec::new(),
         };
-        upsert_document(&connection, &document).expect("document");
+        upsert_document(&connection, &document)
+            .await
+            .expect("document");
         let annotation = upsert_annotation(
             &connection,
             PersistedAnnotation {
@@ -3373,6 +3725,7 @@ mod tests {
                 updated_at: "2026-06-16T00:00:00Z".to_string(),
             },
         )
+        .await
         .expect("annotation");
         let annotation_id = annotation.id.expect("annotation id");
         let tag = create_tag_tx(
@@ -3382,22 +3735,31 @@ mod tests {
                 color: "#2563eb".to_string(),
             },
         )
+        .await
         .expect("tag");
-        attach_annotation_tag_tx(&connection, annotation_id, tag.id).expect("annotation tag");
+        attach_annotation_tag_tx(&connection, annotation_id, tag.id)
+            .await
+            .expect("annotation tag");
 
         assert_eq!(
             tag_by_id(&connection, tag.id)
+                .await
                 .expect("tag")
                 .annotation_count,
             1
         );
 
         connection
-            .execute("DELETE FROM annotations WHERE id = ?1", [annotation_id])
+            .exec(
+                "DELETE FROM annotations WHERE id = ?1",
+                sql_params![annotation_id],
+            )
+            .await
             .expect("delete annotation");
 
         assert_eq!(
             tag_by_id(&connection, tag.id)
+                .await
                 .expect("tag")
                 .annotation_count,
             0

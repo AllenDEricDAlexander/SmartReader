@@ -6,6 +6,7 @@ mod knowledge_hypergraph;
 mod knowledge_vectors;
 mod library_storage;
 mod notes_export;
+mod sql;
 mod window_appearance;
 
 use tauri::{Emitter, Manager};
@@ -33,7 +34,7 @@ pub fn run() {
 
     builder
         .setup(|app| {
-            let database = db::setup_database(app.handle())?;
+            let database = tauri::async_runtime::block_on(db::setup_database(app.handle()))?;
             app.manage(database);
             app.manage(ai_http::AiHttpState::new());
             app.manage(app_lifecycle::ShutdownState::default());

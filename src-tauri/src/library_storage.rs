@@ -1,5 +1,7 @@
-use crate::db::DatabaseState;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use crate::{db::DatabaseState, sql, sql_params};
+use rbatis::executor::RBatisTxExecutorGuard;
+use rbatis::{Executor, RBatis};
+use rbs::Value as SqlValue;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -18,7 +20,7 @@ const MAX_REVISION: u64 = 9_007_199_254_740_991;
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryStorageError {
     #[error("database error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Rbatis(#[from] rbatis::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("LIBRARY_INVALID_INPUT: {0}")]
@@ -27,8 +29,6 @@ pub enum LibraryStorageError {
     Conflict { expected: u64, current: u64 },
     #[error("LIBRARY_FILE_MISSING: the imported library file does not exist")]
     MissingFile,
-    #[error("library database is unavailable after an interrupted operation")]
-    DatabaseUnavailable,
 }
 
 impl serde::Serialize for LibraryStorageError {
@@ -84,70 +84,71 @@ struct BinaryLibraryWrite {
 }
 
 #[tauri::command]
-pub fn read_library_storage(
+pub async fn read_library_storage(
     state: State<'_, DatabaseState>,
 ) -> Result<LibraryStorageSnapshot, LibraryStorageError> {
-    let connection = state
-        .connection
-        .lock()
-        .map_err(|_| LibraryStorageError::DatabaseUnavailable)?;
-    read_snapshot(&connection)
+    read_snapshot(&state.rb).await
 }
 
 #[tauri::command]
-pub fn write_library_storage(
+pub async fn write_library_storage(
     state: State<'_, DatabaseState>,
     expected_revision: u64,
     data: Value,
     blobs: Vec<LibraryBlobMutation>,
 ) -> Result<u64, LibraryStorageError> {
-    let mut connection = state
-        .connection
-        .lock()
-        .map_err(|_| LibraryStorageError::DatabaseUnavailable)?;
-    write_snapshot(&mut connection, expected_revision, data, blobs)
+    write_snapshot(&state.rb, expected_revision, data, blobs).await
 }
 
 #[tauri::command]
-pub fn write_library_storage_binary(
+pub async fn write_library_storage_binary(
     state: State<'_, DatabaseState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<u64, LibraryStorageError> {
     let parsed = parse_binary_request(request.body())?;
-    let mut connection = state
-        .connection
-        .lock()
-        .map_err(|_| LibraryStorageError::DatabaseUnavailable)?;
     write_snapshot(
-        &mut connection,
+        &state.rb,
         parsed.expected_revision,
         parsed.data,
         parsed.blobs,
     )
+    .await
 }
 
 #[tauri::command]
-pub fn read_library_file(
+pub async fn read_library_file(
     state: State<'_, DatabaseState>,
     id: String,
 ) -> Result<tauri::ipc::Response, LibraryStorageError> {
-    let connection = state
-        .connection
-        .lock()
-        .map_err(|_| LibraryStorageError::DatabaseUnavailable)?;
-    Ok(tauri::ipc::Response::new(read_file(&connection, &id)?))
+    Ok(tauri::ipc::Response::new(read_file(&state.rb, &id).await?))
 }
 
-fn read_snapshot(connection: &Connection) -> Result<LibraryStorageSnapshot, LibraryStorageError> {
-    let (revision, data_json): (u64, Option<String>) = connection.query_row(
-        "SELECT revision, data_json FROM research_library_state WHERE id = 1",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+async fn read_snapshot(rb: &RBatis) -> Result<LibraryStorageSnapshot, LibraryStorageError> {
+    #[derive(Deserialize)]
+    struct StoredSnapshot {
+        revision: u64,
+        data_json: Option<rbdc::types::Bytes>,
+    }
+
+    // Preserve SQL NULL separately from the JSON literal "null" while the
+    // driver interprets JSON-shaped SQLite TEXT values.
+    let rows: Vec<StoredSnapshot> = rb
+        .exec_decode(
+            "SELECT revision, CAST(data_json AS BLOB) AS data_json FROM research_library_state WHERE id = 1",
+            vec![],
+        )
+        .await?;
+    let StoredSnapshot {
+        revision,
+        data_json,
+    } = rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| rbatis::Error::from("Query returned no rows"))?;
     Ok(LibraryStorageSnapshot {
         revision,
         data: data_json
-            .map(|json| serde_json::from_str(&json))
+            .map(|json| serde_json::from_slice(json.as_ref()))
             .transpose()?,
     })
 }
@@ -250,8 +251,8 @@ fn parse_binary_request(
     })
 }
 
-fn write_snapshot(
-    connection: &mut Connection,
+async fn write_snapshot(
+    rb: &RBatis,
     expected_revision: u64,
     data: Value,
     blobs: Vec<LibraryBlobMutation>,
@@ -269,77 +270,174 @@ fn write_snapshot(
         ));
     }
 
-    // Replacing an imported plaintext payload with encrypted bytes must also
-    // clear its old SQLite cells instead of leaving plaintext in free pages.
-    connection.execute_batch("PRAGMA secure_delete = ON")?;
     // State and all file changes commit together, so an encryption or import save
     // cannot leave metadata pointing at a half-written set of files.
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let current_revision: u64 = transaction.query_row(
+    let transaction = sql::begin(rb).await?;
+    let result = write_snapshot_tx(&transaction, expected_revision, data, data_json, blobs).await;
+    let (revision, checkpoint) = sql::finish(&transaction, result).await?;
+    if checkpoint {
+        // secure_delete clears cells in the newly written page versions. The
+        // earlier versions in the database/WAL remain until this checkpoint.
+        let checkpoint = sql::one(&transaction, "PRAGMA wal_checkpoint(TRUNCATE)", vec![])
+            .await
+            .and_then(|row| row.get::<i64>(0));
+        if !matches!(checkpoint, Ok(0)) {
+            // The revision is already committed. Preserve the successful CAS
+            // result, including when an external reader delays the checkpoint.
+            eprintln!("Library database WAL truncation was deferred.");
+        }
+    }
+    Ok(revision)
+}
+
+async fn write_snapshot_tx(
+    transaction: &RBatisTxExecutorGuard,
+    expected_revision: u64,
+    data: Value,
+    data_json: String,
+    blobs: Vec<LibraryBlobMutation>,
+) -> Result<(u64, bool), LibraryStorageError> {
+    // Replacing an imported plaintext payload with encrypted bytes must also
+    // clear its old SQLite cells instead of leaving plaintext in free pages.
+    transaction
+        .exec("PRAGMA secure_delete = ON", vec![])
+        .await?;
+    let current_revision: u64 = sql::scalar(
+        transaction,
         "SELECT revision FROM research_library_state WHERE id = 1",
-        [],
-        |row| row.get(0),
-    )?;
+        vec![],
+    )
+    .await?;
     if current_revision != expected_revision {
         return Err(LibraryStorageError::Conflict {
             expected: expected_revision,
             current: current_revision,
         });
     }
+    let checkpoint = needs_secure_checkpoint(transaction, &data, &blobs).await?;
     for blob in blobs {
         match blob.bytes {
             Some(bytes) => {
-                transaction.execute(
-                    "INSERT INTO research_library_files (id, bytes) VALUES (?1, ?2)
+                // RBatis interceptors clone the argument list. Bind the file
+                // on this transaction's reserved connection to avoid a second
+                // allocation for a PDF of up to 256 MiB.
+                let mut connection = transaction.tx.conn_executor.conn.lock().await;
+                connection
+                    .exec(
+                        "INSERT INTO research_library_files (id, bytes) VALUES (?1, ?2)
                      ON CONFLICT(id) DO UPDATE SET bytes = excluded.bytes",
-                    params![blob.id, bytes],
-                )?;
+                        vec![SqlValue::String(blob.id), SqlValue::Binary(bytes)],
+                    )
+                    .await?;
             }
             None => {
-                transaction.execute(
-                    "DELETE FROM research_library_files WHERE id = ?1",
-                    [blob.id],
-                )?;
+                transaction
+                    .exec(
+                        "DELETE FROM research_library_files WHERE id = ?1",
+                        vec![SqlValue::String(blob.id)],
+                    )
+                    .await?;
             }
         }
     }
     let next_revision = current_revision + 1;
-    crate::knowledge_hypergraph::invalidate_changed_sources(&transaction, &data)?;
-    transaction.execute(
-        "UPDATE research_library_state SET revision = ?1, data_json = ?2 WHERE id = 1",
-        params![next_revision, data_json],
-    )?;
+    crate::knowledge_hypergraph::invalidate_changed_sources(transaction, &data).await?;
+    transaction
+        .exec(
+            "UPDATE research_library_state SET revision = ?1, data_json = ?2 WHERE id = 1",
+            vec![SqlValue::U64(next_revision), SqlValue::String(data_json)],
+        )
+        .await?;
     // Encryption, deletion and retrieval exclusion remove both durable indexes
     // in the same transaction as the library state transition. The metadata
     // delete trigger also removes the FTS5 postings.
     for table in ["knowledge_vector_cache", "knowledge_chunks"] {
-        transaction.execute(
-            &format!(
-                "DELETE FROM {table} WHERE paper_id NOT IN (
-                SELECT json_extract(value, '$.id') FROM json_each(?1, '$.papers')
+        transaction
+            .exec(
+                &format!(
+                    "DELETE FROM {table} WHERE paper_id NOT IN (
+                SELECT json_extract(value, '$.id') FROM json_each(
+                    (SELECT data_json FROM research_library_state WHERE id = 1), '$.papers')
                 WHERE json_extract(value, '$.kind') = 'plain'
                   AND json_type(value, '$.id') = 'text'
                   AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0
             )"
-            ),
-            [&data_json],
-        )?;
+                ),
+                vec![],
+            )
+            .await?;
     }
-    crate::knowledge_hypergraph::prune_graphs(&transaction)?;
-    transaction.commit()?;
-    Ok(next_revision)
+    crate::knowledge_hypergraph::prune_graphs(transaction).await?;
+    Ok((next_revision, checkpoint))
 }
 
-fn read_file(connection: &Connection, id: &str) -> Result<Vec<u8>, LibraryStorageError> {
-    validate_id(id)?;
-    connection
-        .query_row(
-            "SELECT bytes FROM research_library_files WHERE id = ?1",
-            [id],
-            |row| row.get(0),
+async fn needs_secure_checkpoint(
+    transaction: &dyn Executor,
+    data: &Value,
+    blobs: &[LibraryBlobMutation],
+) -> Result<bool, LibraryStorageError> {
+    if !blobs.is_empty() {
+        let ids = serde_json::to_string(&blobs.iter().map(|blob| &blob.id).collect::<Vec<_>>())?;
+        if sql::scalar::<bool>(
+            transaction,
+            "SELECT EXISTS (
+                SELECT 1 FROM research_library_files
+                WHERE id IN (SELECT value FROM json_each(?1))
+            )",
+            sql_params![ids],
         )
-        .optional()?
-        .ok_or(LibraryStorageError::MissingFile)
+        .await?
+        {
+            return Ok(true);
+        }
+    }
+    let encrypted_ids = data["papers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|paper| paper["kind"] == "encrypted")
+        .filter_map(|paper| paper["id"].as_str())
+        .collect::<Vec<_>>();
+    if encrypted_ids.is_empty() {
+        return Ok(false);
+    }
+    let ids = serde_json::to_string(&encrypted_ids)?;
+    Ok(sql::scalar(
+        transaction,
+        "SELECT EXISTS (
+            SELECT 1 FROM json_each(
+                (SELECT data_json FROM research_library_state WHERE id = 1), '$.papers'
+            ) paper
+            WHERE CASE WHEN paper.type = 'object' THEN
+                json_extract(paper.value, '$.kind') = 'plain'
+                AND json_extract(paper.value, '$.id') IN (SELECT value FROM json_each(?1))
+            ELSE 0 END
+        )",
+        sql_params![ids],
+    )
+    .await?)
+}
+
+async fn read_file(rb: &RBatis, id: &str) -> Result<Vec<u8>, LibraryStorageError> {
+    validate_id(id)?;
+    let rows = rb
+        .query(
+            "SELECT bytes FROM research_library_files WHERE id = ?1",
+            sql_params![id],
+        )
+        .await?;
+    let SqlValue::Array(rows) = rows else {
+        return Err(rbatis::Error::from("Invalid library file query result").into());
+    };
+    // Move the BLOB out of the query result into the binary IPC response.
+    match rows.into_iter().next() {
+        None => Err(LibraryStorageError::MissingFile),
+        Some(SqlValue::Map(row)) => match row.into_iter().next() {
+            Some((_, SqlValue::Binary(bytes))) => Ok(bytes),
+            _ => Err(rbatis::Error::from("Library file is not stored as a BLOB").into()),
+        },
+        Some(_) => Err(rbatis::Error::from("Invalid library file row").into()),
+    }
 }
 
 fn validate_id(id: &str) -> Result<(), LibraryStorageError> {
@@ -392,17 +490,19 @@ fn validate_blob_mutations(blobs: &[LibraryBlobMutation]) -> Result<(), LibraryS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::apply_migrations;
+    use crate::db::{apply_migrations, open_database, open_memory};
     use serde_json::json;
 
-    fn test_connection() -> Connection {
-        let connection = Connection::open_in_memory().expect("in-memory database");
-        apply_migrations(&connection).expect("migrations apply");
+    async fn test_connection() -> RBatis {
+        let connection = open_memory().await;
+        apply_migrations(&connection)
+            .await
+            .expect("migrations apply");
         connection
     }
 
-    #[test]
-    fn restores_saved_chat_context_after_reopening_the_sqlite_file() {
+    #[tokio::test]
+    async fn restores_saved_chat_context_after_reopening_the_sqlite_file() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -427,16 +527,16 @@ mod tests {
             }
         });
         {
-            let mut connection = crate::db::open_database(&path).unwrap();
+            let connection = open_database(&path).await.unwrap();
             let frame = binary_frame(
                 json!({"expectedRevision": 0, "data": saved, "blobs": []}),
                 &[],
             );
-            assert_eq!(write_binary_frame(&mut connection, frame).unwrap(), 1);
+            assert_eq!(write_binary_frame(&connection, frame).await.unwrap(), 1);
         }
         {
-            let mut connection = crate::db::open_database(&path).unwrap();
-            let restored = read_snapshot(&connection).unwrap();
+            let connection = open_database(&path).await.unwrap();
+            let restored = read_snapshot(&connection).await.unwrap();
             assert_eq!(restored.revision, 1);
             assert_eq!(restored.data, Some(saved.clone()));
             let mut history = saved.clone();
@@ -456,11 +556,13 @@ mod tests {
                         "selection": {"providerId": "provider-three", "model": "model-three"}}
                 ]
             });
-            write_snapshot(&mut connection, 1, history, vec![]).unwrap();
+            write_snapshot(&connection, 1, history, vec![])
+                .await
+                .unwrap();
         }
         {
-            let connection = crate::db::open_database(&path).unwrap();
-            let restored = read_snapshot(&connection).unwrap().data.unwrap();
+            let connection = open_database(&path).await.unwrap();
+            let restored = read_snapshot(&connection).await.unwrap().data.unwrap();
             assert_eq!(restored["aiConversations"]["activeId"], "second");
             assert_eq!(restored["aiConversations"]["groups"][0]["id"], "archive");
             assert_eq!(restored["aiConversations"]["groups"][1]["id"], "research");
@@ -504,9 +606,9 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "started only by scripts/qa/verify-knowledge.ts"]
-    fn native_knowledge_qa_bridge() {
+    async fn native_knowledge_qa_bridge() {
         use crate::ai_http::AiHttpState;
         use crate::knowledge_hypergraph::{
             delete_graphs, graph_stats, overview_graph, save_graph, search_graph,
@@ -536,8 +638,7 @@ mod tests {
             !path.exists(),
             "QA bridge only creates its own new temporary database"
         );
-        let mut connection = Connection::open(&path).unwrap();
-        apply_migrations(&connection).unwrap();
+        let mut connection = open_database(&path).await.unwrap();
         let port = std::env::var("SMARTREADER_KNOWLEDGE_QA_PORT")
             .unwrap()
             .parse::<u16>()
@@ -579,44 +680,42 @@ mod tests {
             let request: Value = serde_json::from_slice(&packet[body_start..]).unwrap();
             let command = request["command"].as_str().unwrap();
             let args = &request["args"];
-            let result: Result<Value, String> = (|| {
+            let result: Result<Value, String> = async {
                 let value = match command {
                     "ai_http_request" => serde_json::to_value(
-                        tauri::async_runtime::block_on(
-                            http.request(
-                                serde_json::from_value(args["request"].clone())
-                                    .map_err(|e| e.to_string())?,
-                            ),
-                        )
+                        http.request(
+                           serde_json::from_value(args["request"].clone())
+                               .map_err(|e| e.to_string())?,
+                        ).await
                         .map_err(|e| e.to_string())?,
                     ),
                     "read_library_storage" => {
-                        serde_json::to_value(read_snapshot(&connection).map_err(|e| e.to_string())?)
+                        serde_json::to_value(read_snapshot(&connection).await.map_err(|e| e.to_string())?)
                     }
                     "write_library_storage_binary" => {
                         let bytes = serde_json::from_value::<Vec<u8>>(args["frame"].clone())
                             .map_err(|e| e.to_string())?;
                         serde_json::to_value(
-                            write_binary_frame(&mut connection, tauri::ipc::InvokeBody::Raw(bytes))
+                            write_binary_frame(&connection, tauri::ipc::InvokeBody::Raw(bytes)).await
                                 .map_err(|e| e.to_string())?,
                         )
                     }
                     "read_library_file" => serde_json::to_value(
-                        read_file(&connection, args["id"].as_str().unwrap())
+                        read_file(&connection, args["id"].as_str().unwrap()).await
                             .map_err(|e| e.to_string())?,
                     ),
                     "read_knowledge_cache" => serde_json::to_value(
                         read_cache(
                             &connection,
                             serde_json::from_value(args["key"].clone()).unwrap(),
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?,
                     ),
                     "write_knowledge_cache" => {
                         save_cache(
-                            &mut connection,
+                            &connection,
                             serde_json::from_value(args["cache"].clone()).unwrap(),
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
@@ -624,14 +723,14 @@ mod tests {
                         search_scope(
                             &connection,
                             serde_json::from_value(args["scope"].clone()).unwrap(),
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?,
                     ),
                     "knowledge_cache_status" => serde_json::to_value(
                         cache_status(
                             &connection,
                             serde_json::from_value(args["paperIds"].clone()).unwrap(),
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?,
                     ),
                     "knowledge_chunk_cache_status" => serde_json::to_value(
@@ -639,24 +738,24 @@ mod tests {
                             &connection,
                             serde_json::from_value(args["keys"].clone())
                                 .map_err(|e| e.to_string())?,
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?,
                     ),
                     "save_knowledge_chunks" => {
                         save_chunks(
-                            &mut connection,
+                            &connection,
                             serde_json::from_value(args["batch"].clone())
                                 .map_err(|e| e.to_string())?,
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
                     "delete_knowledge_chunks" => {
                         delete_chunks(
-                            &mut connection,
+                            &connection,
                             serde_json::from_value(args["paperIds"].clone())
                                 .map_err(|e| e.to_string())?,
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
@@ -665,24 +764,24 @@ mod tests {
                             &connection,
                             serde_json::from_value(args["scope"].clone())
                                 .map_err(|e| e.to_string())?,
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?,
                     ),
                     "save_paper_hypergraph" => {
                         save_graph(
-                            &mut connection,
+                            &connection,
                             serde_json::from_value(args["batch"].clone())
                                 .map_err(|e| e.to_string())?,
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
                     "delete_paper_hypergraph" => {
                         delete_graphs(
-                            &mut connection,
+                            &connection,
                             serde_json::from_value(args["paperIds"].clone())
                                 .map_err(|e| e.to_string())?,
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
@@ -691,7 +790,7 @@ mod tests {
                             &connection,
                             serde_json::from_value(args["paperIds"].clone())
                                 .map_err(|e| e.to_string())?,
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?,
                     ),
                     "search_hypergraph_scope" => serde_json::to_value(
@@ -699,7 +798,7 @@ mod tests {
                             &connection,
                             serde_json::from_value(args["scope"].clone())
                                 .map_err(|e| e.to_string())?,
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?,
                     ),
                     "list_hypergraph_overview" => serde_json::to_value(
@@ -707,34 +806,29 @@ mod tests {
                             &connection,
                             serde_json::from_value(args["scope"].clone())
                                 .map_err(|e| e.to_string())?,
-                        )
+                        ).await
                         .map_err(|e| e.to_string())?,
                     ),
                     "_qa_reopen" => {
-                        let previous = std::mem::replace(
-                            &mut connection,
-                            Connection::open_in_memory().unwrap(),
-                        );
-                        drop(previous);
-                        connection = Connection::open(&path).unwrap();
-                        apply_migrations(&connection).unwrap();
+                        drop(std::mem::take(&mut connection));
+                        connection = open_database(&path).await.unwrap();
                         Ok(Value::Null)
                     }
                     "_qa_counts" => Ok(json!({
-                        "caches": connection.query_row("SELECT count(*) FROM knowledge_vector_cache", [], |row| row.get::<_, i64>(0)).unwrap(),
-                        "chunks": connection.query_row("SELECT count(*) FROM knowledge_chunks", [], |row| row.get::<_, i64>(0)).unwrap(),
-                        "kgPapers": connection.query_row("SELECT count(*) FROM kg_paper_status", [], |row| row.get::<_, i64>(0)).unwrap(),
-                        "kgEntities": connection.query_row("SELECT count(*) FROM kg_entities", [], |row| row.get::<_, i64>(0)).unwrap(),
-                        "kgHyperedges": connection.query_row("SELECT count(*) FROM kg_hyperedges", [], |row| row.get::<_, i64>(0)).unwrap(),
-                        "kgMembers": connection.query_row("SELECT count(*) FROM kg_hyperedge_members", [], |row| row.get::<_, i64>(0)).unwrap(),
-                        "kgCommunities": connection.query_row("SELECT count(*) FROM kg_communities", [], |row| row.get::<_, i64>(0)).unwrap(),
-                        "migrations": connection.query_row("SELECT count(*) FROM schema_migrations", [], |row| row.get::<_, i64>(0)).unwrap(),
+                        "caches": sql::scalar::<i64>(&connection, "SELECT count(*) FROM knowledge_vector_cache", vec![]).await.unwrap(),
+                        "chunks": sql::scalar::<i64>(&connection, "SELECT count(*) FROM knowledge_chunks", vec![]).await.unwrap(),
+                        "kgPapers": sql::scalar::<i64>(&connection, "SELECT count(*) FROM kg_paper_status", vec![]).await.unwrap(),
+                        "kgEntities": sql::scalar::<i64>(&connection, "SELECT count(*) FROM kg_entities", vec![]).await.unwrap(),
+                        "kgHyperedges": sql::scalar::<i64>(&connection, "SELECT count(*) FROM kg_hyperedges", vec![]).await.unwrap(),
+                        "kgMembers": sql::scalar::<i64>(&connection, "SELECT count(*) FROM kg_hyperedge_members", vec![]).await.unwrap(),
+                        "kgCommunities": sql::scalar::<i64>(&connection, "SELECT count(*) FROM kg_communities", vec![]).await.unwrap(),
+                        "migrations": sql::scalar::<i64>(&connection, "SELECT count(*) FROM schema_migrations", vec![]).await.unwrap(),
                     })),
                     "_qa_close" => Ok(Value::Null),
                     _ => return Err("Unsupported QA command".into()),
                 };
                 value.map_err(|e| e.to_string())
-            })();
+            }.await;
             let body = serde_json::to_string(&match result {
                 Ok(value) => json!({"data":value}),
                 Err(error) => json!({"error":error}),
@@ -747,20 +841,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn encryption_and_deletion_remove_vector_caches_atomically() {
+    #[tokio::test]
+    async fn encryption_and_deletion_remove_vector_caches_atomically() {
         use crate::knowledge_vectors::{save_cache, CacheKey, VectorCache};
-        let mut connection = test_connection();
+        let connection = test_connection().await;
         let id = "a".repeat(64);
         write_snapshot(
-            &mut connection,
+            &connection,
             0,
             json!({"papers":[{"id":id,"kind":"plain"}]}),
             vec![blob(&id, Some(b"PDF"))],
         )
+        .await
         .unwrap();
         save_cache(
-            &mut connection,
+            &connection,
             VectorCache {
                 key: CacheKey {
                     paper_id: id.clone(),
@@ -770,39 +865,45 @@ mod tests {
                 vectors: vec![vec![1.0, 0.0]],
             },
         )
+        .await
         .unwrap();
         let encrypted = json!({"papers":[{"id":id,"kind":"encrypted"}]});
-        assert!(write_snapshot(&mut connection, 99, encrypted.clone(), vec![]).is_err());
+        assert!(write_snapshot(&connection, 99, encrypted.clone(), vec![])
+            .await
+            .is_err());
         assert_eq!(
-            connection
-                .query_row("SELECT count(*) FROM knowledge_vector_cache", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
+            sql::scalar::<i64>(
+                &connection,
+                "SELECT count(*) FROM knowledge_vector_cache",
+                vec![]
+            )
+            .await
+            .unwrap(),
             1
         );
-        write_snapshot(
-            &mut connection,
-            1,
-            encrypted,
-            vec![blob(&id, Some(b"CIPHER"))],
-        )
-        .unwrap();
+        write_snapshot(&connection, 1, encrypted, vec![blob(&id, Some(b"CIPHER"))])
+            .await
+            .unwrap();
         assert_eq!(
-            connection
-                .query_row("SELECT count(*) FROM knowledge_vector_cache", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
+            sql::scalar::<i64>(
+                &connection,
+                "SELECT count(*) FROM knowledge_vector_cache",
+                vec![]
+            )
+            .await
+            .unwrap(),
             0
         );
         write_snapshot(
-            &mut connection,
+            &connection,
             2,
             json!({"papers":[{"id":id,"kind":"plain"}]}),
             vec![],
         )
+        .await
         .unwrap();
         save_cache(
-            &mut connection,
+            &connection,
             VectorCache {
                 key: CacheKey {
                     paper_id: id.clone(),
@@ -812,29 +913,29 @@ mod tests {
                 vectors: vec![vec![1.0, 0.0]],
             },
         )
+        .await
         .unwrap();
-        write_snapshot(
-            &mut connection,
-            3,
-            json!({"papers":[]}),
-            vec![blob(&id, None)],
-        )
-        .unwrap();
+        write_snapshot(&connection, 3, json!({"papers":[]}), vec![blob(&id, None)])
+            .await
+            .unwrap();
         assert_eq!(
-            connection
-                .query_row("SELECT count(*) FROM knowledge_vector_cache", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
+            sql::scalar::<i64>(
+                &connection,
+                "SELECT count(*) FROM knowledge_vector_cache",
+                vec![]
+            )
+            .await
+            .unwrap(),
             0
         );
     }
 
-    #[test]
-    fn snapshot_transition_removes_durable_fts_terms_and_vectors_or_rolls_back_all_changes() {
+    #[tokio::test]
+    async fn snapshot_transition_removes_durable_fts_terms_and_vectors_or_rolls_back_all_changes() {
         use crate::knowledge_vectors::{
             save_cache, save_chunks, CacheKey, KnowledgeError, VectorCache,
         };
-        let mut connection = test_connection();
+        let connection = test_connection().await;
         let id = "a".repeat(64);
         let content_key = "c".repeat(64);
         let plain = json!({"papers":[{"id":id,"kind":"plain"}]});
@@ -846,8 +947,8 @@ mod tests {
             }]
         })).unwrap()
         };
-        let populate = |connection: &mut Connection| {
-            save_chunks(connection, batch()).unwrap();
+        let populate = async |connection: &RBatis| {
+            save_chunks(connection, batch()).await.unwrap();
             save_cache(
                 connection,
                 VectorCache {
@@ -859,95 +960,86 @@ mod tests {
                     vectors: vec![vec![1.0, 0.0]],
                 },
             )
+            .await
             .unwrap();
         };
-        let cache_rows = |connection: &Connection| -> (i64, i64, i64, i64) {
-            let count = |sql| {
-                connection
-                    .query_row(sql, [], |row| row.get::<_, i64>(0))
-                    .unwrap()
-            };
+        let cache_rows = async |connection: &RBatis| -> (i64, i64, i64, i64) {
+            let count = async |sql| sql::scalar::<i64>(connection, sql, vec![]).await.unwrap();
             (
-                count("SELECT count(*) FROM knowledge_chunks"),
-                count("SELECT count(*) FROM knowledge_chunks_fts WHERE knowledge_chunks_fts MATCH 'xqz'"),
-                count("SELECT count(*) FROM knowledge_chunks_fts_data WHERE instr(block, CAST('xqz' AS BLOB)) > 0"),
-                count("SELECT count(*) FROM knowledge_vector_cache"),
+                count("SELECT count(*) FROM knowledge_chunks").await,
+                count("SELECT count(*) FROM knowledge_chunks_fts WHERE knowledge_chunks_fts MATCH 'xqz'").await,
+                count("SELECT count(*) FROM knowledge_chunks_fts_data WHERE instr(block, CAST('xqz' AS BLOB)) > 0").await,
+                count("SELECT count(*) FROM knowledge_vector_cache").await,
             )
         };
-        write_snapshot(
-            &mut connection,
-            0,
-            plain.clone(),
-            vec![blob(&id, Some(b"PDF"))],
-        )
-        .unwrap();
-        populate(&mut connection);
-        assert_eq!(cache_rows(&connection), (1, 1, 1, 1));
+        write_snapshot(&connection, 0, plain.clone(), vec![blob(&id, Some(b"PDF"))])
+            .await
+            .unwrap();
+        populate(&connection).await;
+        assert_eq!(cache_rows(&connection).await, (1, 1, 1, 1));
 
         // Force the last index write to fail, after the file, state and vector
         // writes have been issued. The existing plaintext remains accessible.
-        connection
-            .execute_batch(
-                "CREATE TRIGGER reject_chunk_delete BEFORE DELETE ON knowledge_chunks
+        sql::script(
+            &connection,
+            "CREATE TRIGGER reject_chunk_delete BEFORE DELETE ON knowledge_chunks
           BEGIN SELECT RAISE(ABORT, 'fixture deletion failure'); END;",
-            )
-            .unwrap();
+        )
+        .await
+        .unwrap();
         assert!(write_snapshot(
-            &mut connection,
+            &connection,
             1,
             encrypted.clone(),
             vec![blob(&id, Some(b"CIPHER"))]
         )
+        .await
         .is_err());
-        assert_eq!(read_snapshot(&connection).unwrap().revision, 1);
+        assert_eq!(read_snapshot(&connection).await.unwrap().revision, 1);
         assert_eq!(
-            read_snapshot(&connection).unwrap().data,
+            read_snapshot(&connection).await.unwrap().data,
             Some(plain.clone())
         );
-        assert_eq!(read_file(&connection, &id).unwrap(), b"PDF");
-        assert_eq!(cache_rows(&connection), (1, 1, 1, 1));
-        connection
-            .execute_batch("DROP TRIGGER reject_chunk_delete")
+        assert_eq!(read_file(&connection, &id).await.unwrap(), b"PDF");
+        assert_eq!(cache_rows(&connection).await, (1, 1, 1, 1));
+        sql::script(&connection, "DROP TRIGGER reject_chunk_delete")
+            .await
             .unwrap();
 
-        write_snapshot(
-            &mut connection,
-            1,
-            encrypted,
-            vec![blob(&id, Some(b"CIPHER"))],
-        )
-        .unwrap();
-        assert_eq!(cache_rows(&connection), (0, 0, 0, 0));
+        write_snapshot(&connection, 1, encrypted, vec![blob(&id, Some(b"CIPHER"))])
+            .await
+            .unwrap();
+        assert_eq!(cache_rows(&connection).await, (0, 0, 0, 0));
         assert!(matches!(
-            save_chunks(&mut connection, batch()),
+            save_chunks(&connection, batch()).await,
             Err(KnowledgeError::Locked)
         ));
-        assert_eq!(cache_rows(&connection), (0, 0, 0, 0));
+        assert_eq!(cache_rows(&connection).await, (0, 0, 0, 0));
 
-        write_snapshot(&mut connection, 2, plain.clone(), vec![]).unwrap();
-        populate(&mut connection);
+        write_snapshot(&connection, 2, plain.clone(), vec![])
+            .await
+            .unwrap();
+        populate(&connection).await;
         let excluded =
             json!({"papers":[{"id":id,"kind":"plain","paper":{"knowledgeExcluded":true}}]});
-        write_snapshot(&mut connection, 3, excluded, vec![]).unwrap();
-        assert_eq!(cache_rows(&connection), (0, 0, 0, 0));
+        write_snapshot(&connection, 3, excluded, vec![])
+            .await
+            .unwrap();
+        assert_eq!(cache_rows(&connection).await, (0, 0, 0, 0));
 
-        write_snapshot(&mut connection, 4, plain, vec![]).unwrap();
-        populate(&mut connection);
-        write_snapshot(
-            &mut connection,
-            5,
-            json!({"papers":[]}),
-            vec![blob(&id, None)],
-        )
-        .unwrap();
-        assert_eq!(cache_rows(&connection), (0, 0, 0, 0));
+        write_snapshot(&connection, 4, plain, vec![]).await.unwrap();
+        populate(&connection).await;
+        write_snapshot(&connection, 5, json!({"papers":[]}), vec![blob(&id, None)])
+            .await
+            .unwrap();
+        assert_eq!(cache_rows(&connection).await, (0, 0, 0, 0));
     }
 
-    #[test]
-    fn snapshot_edits_and_encryption_clear_graph_sources_before_a_stale_save_can_publish() {
+    #[tokio::test]
+    async fn snapshot_edits_and_encryption_clear_graph_sources_before_a_stale_save_can_publish() {
         use crate::knowledge_hypergraph::{graph_stats, save_graph};
         use crate::knowledge_vectors::{save_chunks, KnowledgeError};
-        let mut connection = test_connection();
+        let connection = test_connection().await;
         let id = "a".repeat(64);
         let chunk_id = format!("{id}:0");
         let fingerprint = "b".repeat(64);
@@ -963,74 +1055,73 @@ mod tests {
             "hyperedges":[{"page":1,"chunkId":chunk_id,"summary":"only old evidence","edgeKind":"binary","weight":0.5,
                           "members":[{"entity":"concept","role":"source"},{"entity":"method","role":"target"}]}]})
         };
-        let save_source = |db: &mut Connection| {
+        let save_source = async |db: &RBatis| {
             save_chunks(db, serde_json::from_value(json!({"paperId":id,"contentKey":fingerprint,"chunks":[{
                 "chunkId":chunk_id,"page":1,"title":"Research","childText":"Research","parentText":"Research"}]
-            })).unwrap()).unwrap();
+            })).unwrap()).await.unwrap();
         };
-        let save_indexes = |db: &mut Connection| {
-            save_source(db);
-            save_graph(db, serde_json::from_value(graph_batch()).unwrap()).unwrap();
+        let save_indexes = async |db: &RBatis| {
+            save_source(db).await;
+            save_graph(db, serde_json::from_value(graph_batch()).unwrap())
+                .await
+                .unwrap();
         };
 
-        write_snapshot(&mut connection, 0, snapshot("Old source text", 1), vec![]).unwrap();
+        write_snapshot(&connection, 0, snapshot("Old source text", 1), vec![])
+            .await
+            .unwrap();
         // The first extraction can be running even before any kg_paper_status
         // row exists. Its previously stored source chunks become invalid too.
-        save_source(&mut connection);
+        save_source(&connection).await;
         write_snapshot(
-            &mut connection,
+            &connection,
             1,
             snapshot("Edited before first build", 1),
             vec![],
         )
+        .await
         .unwrap();
         assert!(matches!(
-            save_graph(
-                &mut connection,
-                serde_json::from_value(graph_batch()).unwrap()
-            ),
+            save_graph(&connection, serde_json::from_value(graph_batch()).unwrap()).await,
             Err(KnowledgeError::Invalid)
         ));
-        save_indexes(&mut connection);
+        save_indexes(&connection).await;
         write_snapshot(
-            &mut connection,
+            &connection,
             2,
             snapshot("Edited before first build", 2),
             vec![],
         )
+        .await
         .unwrap();
-        let total = |db: &Connection| {
-            db.query_row("SELECT count(*) FROM kg_hyperedges", [], |row| {
-                row.get::<_, usize>(0)
-            })
-            .unwrap()
+        let total = async |db: &RBatis| {
+            sql::scalar::<usize>(db, "SELECT count(*) FROM kg_hyperedges", vec![])
+                .await
+                .unwrap()
         };
-        assert_eq!(total(&connection), 1);
-        write_snapshot(&mut connection, 3, snapshot("New source text", 1), vec![]).unwrap();
-        assert_eq!(total(&connection), 0);
+        assert_eq!(total(&connection).await, 1);
+        write_snapshot(&connection, 3, snapshot("New source text", 1), vec![])
+            .await
+            .unwrap();
+        assert_eq!(total(&connection).await, 0);
         assert!(matches!(
-            save_graph(
-                &mut connection,
-                serde_json::from_value(graph_batch()).unwrap()
-            ),
+            save_graph(&connection, serde_json::from_value(graph_batch()).unwrap()).await,
             Err(KnowledgeError::Invalid)
         ));
-        save_indexes(&mut connection);
+        save_indexes(&connection).await;
         write_snapshot(
-            &mut connection,
+            &connection,
             4,
             json!({"papers":[{"id":id,"kind":"encrypted"}]}),
             vec![],
         )
+        .await
         .unwrap();
-        assert_eq!(total(&connection), 0);
-        let stats = serde_json::to_value(graph_stats(&connection, None).unwrap()).unwrap();
+        assert_eq!(total(&connection).await, 0);
+        let stats = serde_json::to_value(graph_stats(&connection, None).await.unwrap()).unwrap();
         assert_eq!(stats["entityCount"], 0);
         assert!(matches!(
-            save_graph(
-                &mut connection,
-                serde_json::from_value(graph_batch()).unwrap()
-            ),
+            save_graph(&connection, serde_json::from_value(graph_batch()).unwrap()).await,
             Err(KnowledgeError::Locked)
         ));
     }
@@ -1051,8 +1142,8 @@ mod tests {
         tauri::ipc::InvokeBody::Raw(frame)
     }
 
-    fn write_binary_frame(
-        connection: &mut Connection,
+    async fn write_binary_frame(
+        connection: &RBatis,
         frame: tauri::ipc::InvokeBody,
     ) -> Result<u64, LibraryStorageError> {
         let parsed = parse_binary_request(&frame)?;
@@ -1062,6 +1153,7 @@ mod tests {
             parsed.data,
             parsed.blobs,
         )
+        .await
     }
 
     fn assert_invalid_binary(frame: tauri::ipc::InvokeBody) {
@@ -1073,15 +1165,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn binary_frame_writes_chinese_metadata_deletes_and_preserves_empty_files() {
-        let mut connection = test_connection();
+    #[tokio::test]
+    async fn binary_frame_writes_chinese_metadata_deletes_and_preserves_empty_files() {
+        let connection = test_connection().await;
         write_snapshot(
-            &mut connection,
+            &connection,
             0,
             json!({"title": "old"}),
             vec![blob("remove", Some(b"old"))],
         )
+        .await
         .unwrap();
         let data =
             json!({"title": "认知神经科学论文 🧠", "encrypted": {"iv": "abc", "data": "opaque"}});
@@ -1098,26 +1191,33 @@ mod tests {
             }),
             &[37, 80, 68, 70, 45, 0, 128, 255],
         );
-        assert_eq!(write_binary_frame(&mut connection, frame).unwrap(), 2);
-        assert_eq!(read_snapshot(&connection).unwrap().data, Some(data));
+        assert_eq!(write_binary_frame(&connection, frame).await.unwrap(), 2);
+        assert_eq!(read_snapshot(&connection).await.unwrap().data, Some(data));
         assert!(matches!(
-            read_file(&connection, "remove"),
+            read_file(&connection, "remove").await,
             Err(LibraryStorageError::MissingFile)
         ));
-        assert_eq!(read_file(&connection, "empty").unwrap(), Vec::<u8>::new());
-        assert_eq!(read_file(&connection, "paper").unwrap(), b"%PDF-");
-        assert_eq!(read_file(&connection, "cipher").unwrap(), vec![0, 128, 255]);
+        assert_eq!(
+            read_file(&connection, "empty").await.unwrap(),
+            Vec::<u8>::new()
+        );
+        assert_eq!(read_file(&connection, "paper").await.unwrap(), b"%PDF-");
+        assert_eq!(
+            read_file(&connection, "cipher").await.unwrap(),
+            vec![0, 128, 255]
+        );
     }
 
-    #[test]
-    fn binary_frame_preserves_cas_conflicts_and_atomic_rollback() {
-        let mut connection = test_connection();
+    #[tokio::test]
+    async fn binary_frame_preserves_cas_conflicts_and_atomic_rollback() {
+        let connection = test_connection().await;
         write_snapshot(
-            &mut connection,
+            &connection,
             0,
             json!({"title": "keep"}),
             vec![blob("keep", Some(b"original"))],
         )
+        .await
         .unwrap();
         let stale = binary_frame(
             json!({
@@ -1127,18 +1227,19 @@ mod tests {
             &[],
         );
         assert!(matches!(
-            write_binary_frame(&mut connection, stale),
+            write_binary_frame(&connection, stale).await,
             Err(LibraryStorageError::Conflict {
                 expected: 0,
                 current: 1
             })
         ));
-        connection
-            .execute_batch(
-                "CREATE TRIGGER fail_binary_file BEFORE INSERT ON research_library_files
+        sql::script(
+            &connection,
+            "CREATE TRIGGER fail_binary_file BEFORE INSERT ON research_library_files
              WHEN NEW.id = 'fail' BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
-            )
-            .unwrap();
+        )
+        .await
+        .unwrap();
         let failed = binary_frame(
             json!({
                 "expectedRevision": 1, "data": {"title": "discard"},
@@ -1151,16 +1252,16 @@ mod tests {
             &[1, 2, 3],
         );
         assert!(matches!(
-            write_binary_frame(&mut connection, failed),
-            Err(LibraryStorageError::Sqlite(_))
+            write_binary_frame(&connection, failed).await,
+            Err(LibraryStorageError::Rbatis(_))
         ));
-        assert_eq!(read_file(&connection, "keep").unwrap(), b"original");
+        assert_eq!(read_file(&connection, "keep").await.unwrap(), b"original");
         assert!(matches!(
-            read_file(&connection, "new"),
+            read_file(&connection, "new").await,
             Err(LibraryStorageError::MissingFile)
         ));
         assert_eq!(
-            read_snapshot(&connection).unwrap(),
+            read_snapshot(&connection).await.unwrap(),
             LibraryStorageSnapshot {
                 revision: 1,
                 data: Some(json!({"title": "keep"}))
@@ -1276,11 +1377,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn saves_reads_replaces_and_deletes_payloads_without_interpreting_them() {
-        let mut connection = test_connection();
+    #[tokio::test]
+    async fn saves_reads_replaces_and_deletes_payloads_without_interpreting_them() {
+        let connection = test_connection().await;
         assert_eq!(
-            read_snapshot(&connection).expect("empty snapshot"),
+            read_snapshot(&connection).await.expect("empty snapshot"),
             LibraryStorageSnapshot {
                 revision: 0,
                 data: None
@@ -1289,56 +1390,66 @@ mod tests {
         let data = json!({"version": 1, "papers": ["sha256:abc"]});
         assert_eq!(
             write_snapshot(
-                &mut connection,
+                &connection,
                 0,
                 data.clone(),
                 vec![blob("sha256:abc", Some(b"%PDF-1.7\nbody"))]
             )
+            .await
             .expect("save"),
             1
         );
         assert_eq!(
-            read_snapshot(&connection).expect("saved snapshot").data,
+            read_snapshot(&connection)
+                .await
+                .expect("saved snapshot")
+                .data,
             Some(data)
         );
         assert_eq!(
-            read_file(&connection, "sha256:abc").expect("stored file"),
+            read_file(&connection, "sha256:abc")
+                .await
+                .expect("stored file"),
             b"%PDF-1.7\nbody"
         );
         let encrypted_bytes = [0, 255, 2, 128, 42];
         write_snapshot(
-            &mut connection,
+            &connection,
             1,
             json!({"encrypted": true}),
             vec![blob("sha256:abc", Some(&encrypted_bytes))],
         )
+        .await
         .expect("replace with encrypted payload");
         assert_eq!(
-            read_file(&connection, "sha256:abc").expect("opaque payload"),
+            read_file(&connection, "sha256:abc")
+                .await
+                .expect("opaque payload"),
             encrypted_bytes
         );
         write_snapshot(
-            &mut connection,
+            &connection,
             2,
             json!({"papers": []}),
             vec![blob("sha256:abc", None)],
         )
+        .await
         .expect("delete");
         assert!(matches!(
-            read_file(&connection, "sha256:abc"),
+            read_file(&connection, "sha256:abc").await,
             Err(LibraryStorageError::MissingFile)
         ));
     }
 
-    #[test]
-    fn enables_secure_delete_for_each_save() {
-        let mut connection = test_connection();
+    #[tokio::test]
+    async fn enables_secure_delete_for_each_save() {
+        let connection = test_connection().await;
         for revision in 0..2 {
-            connection
-                .execute_batch("PRAGMA secure_delete = OFF")
+            sql::script(&connection, "PRAGMA secure_delete = OFF")
+                .await
                 .unwrap();
             write_snapshot(
-                &mut connection,
+                &connection,
                 revision,
                 json!({"revision": revision}),
                 vec![blob(
@@ -1350,35 +1461,104 @@ mod tests {
                     },
                 )],
             )
+            .await
             .expect("save with secure deletion enabled");
-            let secure_delete: i64 = connection
-                .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            let secure_delete: i64 = sql::scalar(&connection, "PRAGMA secure_delete", vec![])
+                .await
                 .unwrap();
             assert_eq!(secure_delete, 1);
         }
         assert!(matches!(
-            read_file(&connection, "paper"),
+            read_file(&connection, "paper").await,
             Err(LibraryStorageError::MissingFile)
         ));
     }
 
-    #[test]
-    fn rejects_stale_writes_without_overwriting_state_or_files() {
-        let mut connection = test_connection();
+    #[tokio::test]
+    async fn encrypting_a_paper_checkpoints_older_plaintext_pages() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("smartreader-wal-{}-{stamp}", std::process::id()));
+        let path = directory.join("library.sqlite3");
+        let connection = open_database(&path).await.unwrap();
+        let id = "e".repeat(64);
+        let plaintext = b"SMARTREADER-WAL-BINARY-PLAINTEXT";
+        write_snapshot(
+            &connection,
+            0,
+            json!({"papers":[{"id":id,"kind":"plain","paper":{"fileName":"paper.pdf"}}]}),
+            vec![blob(&id, Some(plaintext))],
+        )
+        .await
+        .unwrap();
+        sql::one(&connection, "PRAGMA wal_checkpoint(TRUNCATE)", vec![])
+            .await
+            .unwrap();
+        let contains_plaintext = |bytes: &[u8]| {
+            bytes
+                .windows(plaintext.len())
+                .any(|window| window == plaintext)
+        };
+        assert!(contains_plaintext(&std::fs::read(&path).unwrap()));
+
+        let ciphertext = &[0, 128, 255];
+        assert_eq!(
+            write_snapshot(
+                &connection,
+                1,
+                json!({"papers":[{"id":id,"kind":"encrypted"}]}),
+                vec![blob(&id, Some(ciphertext))],
+            )
+            .await
+            .unwrap(),
+            2
+        );
+        let wal = path.with_extension("sqlite3-wal");
+        assert_eq!(std::fs::metadata(wal).unwrap().len(), 0);
+        assert!(!contains_plaintext(&std::fs::read(&path).unwrap()));
+        assert_eq!(read_file(&connection, &id).await.unwrap(), ciphertext);
+        drop(connection);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn binary_snapshot_reads_preserve_sql_null_and_json_null() {
+        let connection = test_connection().await;
+        assert_eq!(read_snapshot(&connection).await.unwrap().data, None);
+        write_snapshot(&connection, 0, Value::Null, vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            read_snapshot(&connection).await.unwrap(),
+            LibraryStorageSnapshot {
+                revision: 1,
+                data: Some(Value::Null)
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_stale_writes_without_overwriting_state_or_files() {
+        let connection = test_connection().await;
         let first = json!({"title": "manual edit"});
         write_snapshot(
-            &mut connection,
+            &connection,
             0,
             first.clone(),
             vec![blob("paper", Some(b"original"))],
         )
+        .await
         .expect("first save");
         let error = write_snapshot(
-            &mut connection,
+            &connection,
             0,
             json!({"title": "stale edit"}),
             vec![blob("paper", None), blob("stale", Some(b"stale"))],
         )
+        .await
         .expect_err("conflict");
         assert!(matches!(
             error,
@@ -1387,13 +1567,13 @@ mod tests {
                 current: 1
             }
         ));
-        assert_eq!(read_file(&connection, "paper").unwrap(), b"original");
+        assert_eq!(read_file(&connection, "paper").await.unwrap(), b"original");
         assert!(matches!(
-            read_file(&connection, "stale"),
+            read_file(&connection, "stale").await,
             Err(LibraryStorageError::MissingFile)
         ));
         assert_eq!(
-            read_snapshot(&connection).unwrap(),
+            read_snapshot(&connection).await.unwrap(),
             LibraryStorageSnapshot {
                 revision: 1,
                 data: Some(first)
@@ -1401,24 +1581,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rolls_back_earlier_file_changes_when_a_later_write_fails() {
-        let mut connection = test_connection();
+    #[tokio::test]
+    async fn rolls_back_earlier_file_changes_when_a_later_write_fails() {
+        let connection = test_connection().await;
         write_snapshot(
-            &mut connection,
+            &connection,
             0,
             json!({"title": "original"}),
             vec![blob("original", Some(b"keep"))],
         )
+        .await
         .unwrap();
-        connection
-            .execute_batch(
-                "CREATE TRIGGER reject_failed_file BEFORE INSERT ON research_library_files
+        sql::script(
+            &connection,
+            "CREATE TRIGGER reject_failed_file BEFORE INSERT ON research_library_files
                  WHEN NEW.id = 'failed' BEGIN SELECT RAISE(ABORT, 'simulated disk error'); END;",
-            )
-            .unwrap();
+        )
+        .await
+        .unwrap();
         let error = write_snapshot(
-            &mut connection,
+            &connection,
             1,
             json!({"title": "must not persist"}),
             vec![
@@ -1427,90 +1609,97 @@ mod tests {
                 blob("failed", Some(b"failure")),
             ],
         )
+        .await
         .expect_err("transaction fails");
-        assert!(matches!(error, LibraryStorageError::Sqlite(_)));
-        assert_eq!(read_file(&connection, "original").unwrap(), b"keep");
+        assert!(matches!(error, LibraryStorageError::Rbatis(_)));
+        assert_eq!(read_file(&connection, "original").await.unwrap(), b"keep");
         assert!(matches!(
-            read_file(&connection, "added"),
+            read_file(&connection, "added").await,
             Err(LibraryStorageError::MissingFile)
         ));
-        assert_eq!(read_snapshot(&connection).unwrap().revision, 1);
+        assert_eq!(read_snapshot(&connection).await.unwrap().revision, 1);
         assert_eq!(
-            read_snapshot(&connection).unwrap().data,
+            read_snapshot(&connection).await.unwrap().data,
             Some(json!({"title": "original"}))
         );
-        connection
-            .execute_batch("DROP TRIGGER reject_failed_file")
+        sql::script(&connection, "DROP TRIGGER reject_failed_file")
+            .await
             .unwrap();
         assert_eq!(
-            write_snapshot(&mut connection, 1, json!({"recovered": true}), vec![]).unwrap(),
+            write_snapshot(&connection, 1, json!({"recovered": true}), vec![])
+                .await
+                .unwrap(),
             2
         );
     }
 
-    #[test]
-    fn rolls_back_files_when_the_state_write_fails() {
-        let mut connection = test_connection();
-        connection
-            .execute_batch(
-                "CREATE TRIGGER reject_state BEFORE UPDATE ON research_library_state
+    #[tokio::test]
+    async fn rolls_back_files_when_the_state_write_fails() {
+        let connection = test_connection().await;
+        sql::script(
+            &connection,
+            "CREATE TRIGGER reject_state BEFORE UPDATE ON research_library_state
                  BEGIN SELECT RAISE(ABORT, 'simulated state error'); END;",
-            )
-            .unwrap();
+        )
+        .await
+        .unwrap();
         assert!(write_snapshot(
-            &mut connection,
+            &connection,
             0,
             json!({"papers": ["paper"]}),
             vec![blob("paper", Some(b"discard"))],
         )
+        .await
         .is_err());
         assert!(matches!(
-            read_file(&connection, "paper"),
+            read_file(&connection, "paper").await,
             Err(LibraryStorageError::MissingFile)
         ));
-        assert_eq!(read_snapshot(&connection).unwrap().revision, 0);
+        assert_eq!(read_snapshot(&connection).await.unwrap().revision, 0);
     }
 
-    #[test]
-    fn rejects_path_keys_duplicate_mutations_and_unsafe_revisions() {
-        let mut connection = test_connection();
+    #[tokio::test]
+    async fn rejects_path_keys_duplicate_mutations_and_unsafe_revisions() {
+        let connection = test_connection().await;
         for id in ["", "../paper", "/paper.pdf", "C:\\paper", "paper\n", "a..b"] {
             assert!(matches!(
-                read_file(&connection, id),
+                read_file(&connection, id).await,
                 Err(LibraryStorageError::InvalidInput(_))
             ));
-            assert!(write_snapshot(
-                &mut connection,
-                0,
-                json!({}),
-                vec![blob(id, Some(b"bytes"))]
-            )
-            .is_err());
+            assert!(
+                write_snapshot(&connection, 0, json!({}), vec![blob(id, Some(b"bytes"))])
+                    .await
+                    .is_err()
+            );
         }
         assert!(validate_id(&"a".repeat(MAX_ID_BYTES + 1)).is_err());
         assert!(write_snapshot(
-            &mut connection,
+            &connection,
             0,
             json!({}),
             vec![blob("paper", Some(b"bytes")), blob("paper", None)]
         )
+        .await
         .is_err());
-        assert!(write_snapshot(&mut connection, MAX_REVISION, json!({}), vec![]).is_err());
+        assert!(write_snapshot(&connection, MAX_REVISION, json!({}), vec![])
+            .await
+            .is_err());
         assert!(write_snapshot(
-            &mut connection,
+            &connection,
             0,
             json!({}),
             (0..=MAX_BATCH_FILES)
                 .map(|index| blob(&format!("file-{index}"), None))
                 .collect()
         )
+        .await
         .is_err());
-        assert_eq!(read_snapshot(&connection).unwrap().revision, 0);
+        assert_eq!(read_snapshot(&connection).await.unwrap().revision, 0);
     }
 
-    #[test]
-    fn upgrades_existing_library_without_changing_legacy_records() {
-        let connection = Connection::open_in_memory().unwrap();
+    #[tokio::test]
+    async fn upgrades_existing_library_without_changing_legacy_records() {
+        let connection = open_memory().await;
         // Start with the previously released schema, then migrate in the same
         // way as an installed app. Older migrations remain immutable.
         let migrations = [
@@ -1536,51 +1725,55 @@ mod tests {
                 include_str!("migrations/006_bookmark_management.sql"),
             ),
         ];
-        connection
-            .execute_batch("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
-            .unwrap();
+        sql::script(
+            &connection,
+            "CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)",
+        )
+        .await
+        .unwrap();
         for (version, sql) in migrations {
-            connection.execute_batch(sql).unwrap();
+            sql::script(&connection, sql).await.unwrap();
             connection
-                .execute(
+                .exec(
                     "INSERT INTO schema_migrations VALUES (?1, '2026-10-10')",
-                    [version],
+                    sql_params![version],
                 )
+                .await
                 .unwrap();
         }
-        connection
-            .execute_batch(
-                "INSERT INTO documents (document_key, display_name, last_opened_at, favorite)
+        sql::script(&connection, "INSERT INTO documents (document_key, display_name, last_opened_at, favorite)
                  VALUES ('desktop:/original.pdf', 'Original.pdf', '2026-10-10', 1);
-                 INSERT INTO preferences VALUES ('reader_preferences', '{\"theme\":\"sepia\"}', '2026-10-10');",
-            )
+                 INSERT INTO preferences VALUES ('reader_preferences', '{\"theme\":\"sepia\"}', '2026-10-10');").await
             .unwrap();
-        apply_migrations(&connection).expect("upgrade succeeds");
-        apply_migrations(&connection).expect("second launch preserves migration state");
-        let original: (String, i64) = connection
-            .query_row(
-                "SELECT display_name, favorite FROM documents WHERE document_key = 'desktop:/original.pdf'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
+        apply_migrations(&connection)
+            .await
+            .expect("upgrade succeeds");
+        apply_migrations(&connection)
+            .await
+            .expect("second launch preserves migration state");
+        let row = sql::one(
+            &connection,
+            "SELECT display_name, favorite FROM documents WHERE document_key = 'desktop:/original.pdf'",
+            vec![],
+        ).await.unwrap();
+        let original: (String, i64) = (row.get(0).unwrap(), row.get(1).unwrap());
         assert_eq!(original, ("Original.pdf".to_string(), 1));
-        let preferences: String = connection
-            .query_row(
-                "SELECT value_json FROM preferences WHERE key = 'reader_preferences'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let preferences: String = sql::scalar(
+            &connection,
+            "SELECT CAST(value_json AS BLOB) FROM preferences WHERE key = 'reader_preferences'",
+            vec![],
+        )
+        .await
+        .unwrap();
         assert_eq!(preferences, "{\"theme\":\"sepia\"}");
-        assert_eq!(read_snapshot(&connection).unwrap().revision, 0);
-        let migration_count: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM schema_migrations WHERE version = '007_research_library'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        assert_eq!(read_snapshot(&connection).await.unwrap().revision, 0);
+        let migration_count: i64 = sql::scalar(
+            &connection,
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = '007_research_library'",
+            vec![],
+        )
+        .await
+        .unwrap();
         assert_eq!(migration_count, 1);
     }
 }
