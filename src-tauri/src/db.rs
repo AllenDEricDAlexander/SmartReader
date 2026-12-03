@@ -48,6 +48,10 @@ const MIGRATIONS: &[Migration] = &[
         version: "010_knowledge_hypergraph",
         sql: include_str!("migrations/010_knowledge_hypergraph.sql"),
     },
+    Migration {
+        version: "011_ai_usage_logs",
+        sql: include_str!("migrations/011_ai_usage_logs.sql"),
+    },
 ];
 const READER_PREFERENCES_KEY: &str = "reader_preferences";
 pub const DEFAULT_CACHE_TOTAL_BYTES: i64 = 5 * 1024 * 1024 * 1024;
@@ -2265,7 +2269,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(count, 10);
+        assert_eq!(count, MIGRATIONS.len() as i64);
         assert_eq!(vectors, 1.0f32.to_le_bytes());
         assert_eq!(secure, 1);
         assert!(table_exists(&connection, "knowledge_chunks").await.unwrap());

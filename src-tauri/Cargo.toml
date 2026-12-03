@@ -25,7 +25,7 @@ rbatis = "4"
 rbdc = { version = "4", default-features = false }
 rbdc-sqlite = { version = "4", default-features = false, features = ["tls-native-tls", "sqlite-bundled"] }
 rbs = "4"
-time = { version = "0.3", features = ["formatting", "macros"] }
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 reqwest = { version = "=0.13.4", default-features = false, features = ["native-tls"] }
 tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "sync", "time"] }
 

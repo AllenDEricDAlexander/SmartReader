@@ -1,4 +1,5 @@
 mod ai_http;
+mod ai_usage;
 mod app_lifecycle;
 mod db;
 mod file_commands;
@@ -104,6 +105,10 @@ pub fn run() {
             ai_http::ai_http_request,
             ai_http::ai_http_stream,
             ai_http::cancel_ai_request,
+            ai_usage::record_ai_usage,
+            ai_usage::load_ai_usage_summary,
+            ai_usage::list_ai_usage_logs,
+            ai_usage::clear_ai_usage_logs,
             knowledge_vectors::knowledge_cache_status,
             knowledge_vectors::read_knowledge_cache,
             knowledge_vectors::write_knowledge_cache,
