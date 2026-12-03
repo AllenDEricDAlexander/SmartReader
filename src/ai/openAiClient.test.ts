@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AiProviderProfile } from '../library/libraryModels';
 import type { AiHttpRequest, AiHttpResponse, AiStreamTransport } from './aiTransport';
 import {
-  estimateTokenUsage, failureStatus, normalizeBaseUrl, providerDetail, readSseEvents, requestCompletion, streamCompletion, type AiMessage,
+  estimateTokenUsage, failureStatus, normalizeBaseUrl, providerDetail, readSseEvents, requestAiJson, requestCompletion, streamCompletion, type AiMessage,
 } from './openAiClient';
 
 afterEach(() => vi.useRealTimers());
@@ -124,16 +124,39 @@ describe('OpenAI-compatible client', () => {
     expect(transport.mock.calls[1][0].requestId).not.toBe(request.requestId);
   });
 
-  it('rejects missing keys, models, messages and invalid timeouts before any dispatch', async () => {
+  it.each(['', '  '])('accepts a keyless chat request with API Key %j', async (key) => {
+    const transport = vi.fn().mockResolvedValue(response());
+    await expect(requestCompletion(provider, key, messages, { transport })).resolves.toBe('A supported conclusion.');
+    expect(transport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ apiKey: '' }), expect.any(AbortSignal));
+  });
+
+  it('rejects invalid keys, missing models and messages, and invalid timeouts before any dispatch', async () => {
     const transport = vi.fn();
-    await expect(requestCompletion(provider, ' ', messages, { transport })).rejects.toThrow('API Key');
-    await expect(requestCompletion(provider, 'injected\nheader', messages, { transport })).rejects.toThrow('API Key');
+    for (const invalidKey of ['injected\nheader', `${apiKey}\n`, '\u0000', 'secret\u007f']) {
+      await expect(requestCompletion(provider, invalidKey, messages, { transport })).rejects.toThrow('控制字符');
+    }
     await expect(requestCompletion({ ...provider, model: ' ' }, apiKey, messages, { transport })).rejects.toThrow('模型');
     await expect(requestCompletion(provider, apiKey, [], { transport })).rejects.toThrow('消息');
     for (const timeoutMs of [0, 999, 120_001, Number.NaN, Number.POSITIVE_INFINITY]) {
       await expect(requestCompletion(provider, apiKey, messages, { transport, timeoutMs })).rejects.toThrow('超时');
     }
     expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('rejects control characters in a token sent through the shared JSON client', async () => {
+    const transport = vi.fn();
+    await expect(requestAiJson('http://localhost:8000/v1/embeddings', `${apiKey}\r\n`, {}, { transport }))
+      .rejects.toThrow('控制字符');
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('guides a keyless user to AI settings if the provider requires authorization', async () => {
+    const transport = vi.fn().mockResolvedValue({ status: 401, body: '{"error":{"message":"Authorization required"}}' });
+    await expect(requestCompletion(provider, '', messages, { transport })).rejects.toMatchObject({
+      status: 401,
+      message: expect.stringMatching(/需要有效的 API Key.*AI 设置.*HTTP 401/),
+    });
+    expect(transport).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -249,6 +272,21 @@ describe('streaming chat completions', () => {
     await expect(streamCompletion(provider, apiKey, messages, { transport, onDelta: (text) => deltas.push(text) }))
       .resolves.toBe('注意力。');
     expect(deltas).toEqual(['注意', '力。']);
+  });
+
+  it('streams answer and reasoning without key redaction when the API Key is empty', async () => {
+    const events: string[] = [];
+    const transport = vi.fn(streamOf([
+      frames(JSON.stringify({ choices: [{ delta: { reasoning_content: '核对证据。' } }] })),
+      frames(delta('研究'), delta('结论。'), '[DONE]'),
+    ]));
+    await expect(streamCompletion(provider, '', messages, {
+      transport,
+      onDelta: (text) => events.push(text),
+      onReasoning: (text) => events.push(text),
+    })).resolves.toBe('研究结论。');
+    expect(events).toEqual(['核对证据。', '研究', '结论。']);
+    expect(transport.mock.calls[0][0].apiKey).toBe('');
   });
 
   it('asks for a streamed response and keeps the request envelope unchanged otherwise', async () => {
@@ -530,7 +568,7 @@ describe('streaming chat completions', () => {
 
   it('rejects an invalid key, model, messages or timeout before dispatching', async () => {
     const transport = vi.fn(streamOf([frames(delta('ok'), '[DONE]')]));
-    await expect(streamCompletion(provider, ' ', messages, { transport })).rejects.toThrow('API Key');
+    await expect(streamCompletion(provider, `${apiKey}\n`, messages, { transport })).rejects.toThrow('控制字符');
     await expect(streamCompletion({ ...provider, model: ' ' }, apiKey, messages, { transport })).rejects.toThrow('模型');
     await expect(streamCompletion(provider, apiKey, messages, { transport, timeoutMs: 999 })).rejects.toThrow('超时');
     expect(transport).not.toHaveBeenCalled();

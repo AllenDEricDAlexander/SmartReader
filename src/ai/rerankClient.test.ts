@@ -41,6 +41,16 @@ describe('rerank client', () => {
     }), expect.any(AbortSignal));
   });
 
+  it('reranks with a local service without an API key', async () => {
+    const transport = vi.fn(async (_request: AiHttpRequest) => ({ status: 200, body: '{"results":[{"index":1,"relevance_score":0.9}]}' }));
+    const local = { ...provider, rerankBaseUrl: 'http://localhost:8080/rerank' };
+    await expect(requestRerank(local, '', '测试问题', documents, { transport })).resolves.toEqual([{ index: 1, score: 0.9 }]);
+    expect(transport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      url: 'http://localhost:8080/rerank', apiKey: '',
+      body: { model: provider.rerankModel, query: '测试问题', documents, return_documents: false },
+    }), expect.any(AbortSignal));
+  });
+
   it('uses the DashScope native request on the original workspace host', async () => {
     const host = 'https://project.cn-beijing.maas.aliyuncs.com';
     const transport = vi.fn(async (_request: AiHttpRequest) => ({

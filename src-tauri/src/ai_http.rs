@@ -51,6 +51,7 @@ impl serde::Serialize for AiHttpError {
 #[serde(rename_all = "camelCase")]
 pub struct AiHttpRequest {
     url: String,
+    #[serde(default)]
     api_key: String,
     body: Value,
     timeout_ms: u64,
@@ -78,7 +79,7 @@ pub enum AiStreamEvent {
 
 struct ValidatedRequest {
     url: reqwest::Url,
-    authorization: HeaderValue,
+    authorization: Option<HeaderValue>,
     body: Vec<u8>,
     timeout: Duration,
     request_id: String,
@@ -272,8 +273,8 @@ fn validate_request(request: AiHttpRequest) -> Result<ValidatedRequest, AiHttpEr
     validate_request_id(&request.request_id)?;
     if !(1_000..=120_000).contains(&request.timeout_ms)
         || request.url.len() > 8192
-        || request.api_key.trim().is_empty()
         || request.api_key.len() > 16 * 1024
+        || request.api_key.bytes().any(|byte| byte.is_ascii_control())
     {
         return Err(AiHttpError::InvalidRequest);
     }
@@ -293,6 +294,9 @@ fn validate_request(request: AiHttpRequest) -> Result<ValidatedRequest, AiHttpEr
         || !(url.path().ends_with("/chat/completions")
             || url.path().ends_with("/embeddings")
             || [
+                "/rerank",
+                "/reranks",
+                "/api/v1/services/rerank/text-rerank/text-rerank",
                 "/v2/vectordb/collections/create",
                 "/v2/vectordb/collections/describe",
                 "/v2/vectordb/collections/list",
@@ -309,9 +313,15 @@ fn validate_request(request: AiHttpRequest) -> Result<ValidatedRequest, AiHttpEr
     {
         return Err(AiHttpError::InvalidRequest);
     }
-    let mut authorization = HeaderValue::from_str(&format!("Bearer {}", request.api_key))
-        .map_err(|_| AiHttpError::InvalidRequest)?;
-    authorization.set_sensitive(true);
+    let key = request.api_key.trim();
+    let authorization = if key.is_empty() {
+        None
+    } else {
+        let mut header = HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| AiHttpError::InvalidRequest)?;
+        header.set_sensitive(true);
+        Some(header)
+    };
     let body = serde_json::to_vec(&request.body).map_err(|_| AiHttpError::InvalidRequest)?;
     if body.len() > MAX_REQUEST_BYTES {
         return Err(AiHttpError::RequestTooLarge);
@@ -337,15 +347,15 @@ async fn send_request(
     client: reqwest::Client,
     request: ValidatedRequest,
 ) -> Result<AiHttpResponse, AiHttpError> {
-    let mut response = client
+    let mut outgoing = client
         .post(request.url)
-        .header(AUTHORIZATION, request.authorization)
         .header(CONTENT_TYPE, "application/json")
         .timeout(request.timeout)
-        .body(request.body)
-        .send()
-        .await
-        .map_err(safe_network_error)?;
+        .body(request.body);
+    if let Some(authorization) = request.authorization {
+        outgoing = outgoing.header(AUTHORIZATION, authorization);
+    }
+    let mut response = outgoing.send().await.map_err(safe_network_error)?;
     let status = response.status().as_u16();
     if response
         .content_length()
@@ -371,19 +381,18 @@ async fn stream_request(
 ) -> Result<(), AiHttpError> {
     // The stream can run longer than the timeout as long as data keeps arriving.
     // Bound the initial response wait and each subsequent read independently.
-    let mut response = tokio::time::timeout(
-        request.timeout,
-        client
-            .post(request.url)
-            .header(AUTHORIZATION, request.authorization)
-            .header(CONTENT_TYPE, "application/json")
-            .header(ACCEPT, "text/event-stream")
-            .body(request.body)
-            .send(),
-    )
-    .await
-    .map_err(|_| AiHttpError::Timeout)?
-    .map_err(safe_network_error)?;
+    let mut outgoing = client
+        .post(request.url)
+        .header(CONTENT_TYPE, "application/json")
+        .header(ACCEPT, "text/event-stream")
+        .body(request.body);
+    if let Some(authorization) = request.authorization {
+        outgoing = outgoing.header(AUTHORIZATION, authorization);
+    }
+    let mut response = tokio::time::timeout(request.timeout, outgoing.send())
+        .await
+        .map_err(|_| AiHttpError::Timeout)?
+        .map_err(safe_network_error)?;
     events
         .send(AiStreamEvent::Status {
             status: response.status().as_u16(),
@@ -526,6 +535,7 @@ mod tests {
         let (url, worker) = server(|mut stream| {
             let request = read_request(&mut stream);
             assert!(request.contains("accept: text/event-stream"));
+            assert!(request.contains("authorization: Bearer local-test-secret"));
             assert!(request.contains("\"stream\":true"));
             stream
                 .write_all(
@@ -557,6 +567,33 @@ mod tests {
         assert!(events.contains("\"status\":200"));
         assert!(events.contains("记忆"));
         assert!(events.ends_with("{\"kind\":\"end\"}"));
+    }
+
+    #[test]
+    fn streams_with_a_blank_key_without_authorization() {
+        let (url, worker) = server(|mut stream| {
+            let request = read_request(&mut stream);
+            let (headers, _) = request.split_once("\r\n\r\n").unwrap();
+            assert!(!headers.to_ascii_lowercase().contains("\nauthorization:"));
+            assert!(headers.contains("accept: text/event-stream"));
+            let body = "data: [DONE]\n\n";
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let mut input = request(url, "stream-without-key");
+        input.api_key = "  ".to_string();
+        input.body["stream"] = json!(true);
+        let (channel, collected) = stream_channel();
+        tauri::async_runtime::block_on(test_state().stream(input, channel)).unwrap();
+        worker.join().unwrap();
+        let events = collected.lock().unwrap();
+        assert_eq!(events[0], r#"{"kind":"status","status":200}"#);
+        assert!(events.join("").contains("data: [DONE]"));
+        assert_eq!(events.last().unwrap(), r#"{"kind":"end"}"#);
     }
 
     #[test]
@@ -617,6 +654,7 @@ mod tests {
             "https://@example.test/chat/completions",
             "https://example.test/chat/completions?key=hidden",
             "https://example.test/chat/completions#fragment",
+            "https://example.test/v1/rerank/arbitrary",
             "https://example.test/other",
         ] {
             let error = validate_request(request(url.to_string(), "validation")).unwrap_err();
@@ -627,6 +665,9 @@ mod tests {
             "http://localhost:9999/chat/completions",
             "https://10.0.0.1/private/chat/completions",
             "https://example.test/compatible-mode/v1/embeddings",
+            "http://localhost:9999/v1/rerank",
+            "https://example.test/compatible-api/v1/reranks",
+            "https://example.test/api/v1/services/rerank/text-rerank/text-rerank",
             "https://example.test/v2/vectordb/collections/create",
             "https://example.test/v2/vectordb/collections/describe",
             "https://example.test/v2/vectordb/collections/list",
@@ -639,10 +680,19 @@ mod tests {
         ] {
             assert!(validate_request(request(url.to_string(), "allowed")).is_ok());
         }
-        let mut invalid = request("http://localhost/chat/completions".to_string(), "valid");
-        invalid.api_key = "secret\r\nInjected: invalid".to_string();
-        let error = validate_request(invalid).unwrap_err();
-        assert!(!error.to_string().contains("secret"));
+        for invalid_key in ["secret\r\nInjected: invalid", "secret\n", "\0secret", "\t"] {
+            let mut invalid = request("http://localhost/chat/completions".to_string(), "valid");
+            invalid.api_key = invalid_key.to_string();
+            let error = validate_request(invalid).unwrap_err();
+            assert!(matches!(error, AiHttpError::InvalidRequest));
+            assert!(!error.to_string().contains("secret"));
+        }
+        let mut oversized_key = request("http://localhost/chat/completions".to_string(), "valid");
+        oversized_key.api_key = " ".repeat(16 * 1024 + 1);
+        assert!(matches!(
+            validate_request(oversized_key),
+            Err(AiHttpError::InvalidRequest)
+        ));
         for timeout_ms in [0, 999, 120_001, u64::MAX] {
             let mut invalid = request("http://localhost/chat/completions".to_string(), "valid");
             invalid.timeout_ms = timeout_ms;
@@ -671,8 +721,9 @@ mod tests {
             write!(stream, "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         });
         let state = test_state();
-        let response =
-            tauri::async_runtime::block_on(state.request(request(url, "headers"))).unwrap();
+        let mut input = request(url, "headers");
+        input.api_key = "  local-test-secret  ".to_string();
+        let response = tauri::async_runtime::block_on(state.request(input)).unwrap();
         assert_eq!(response.status, 429);
         assert_eq!(response.body, r#"{"error":{"message":"rate limited"}}"#);
         let sent = captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -690,6 +741,39 @@ mod tests {
         );
         assert!(state.requests.lock().unwrap().active.is_empty());
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn posts_chat_and_rerank_json_without_authorization_when_key_is_empty_or_omitted() {
+        for (path, supplied_key) in [("/chat/completions", true), ("/rerank", false)] {
+            let (url, worker) = server(move |mut stream| {
+                let request = read_request(&mut stream);
+                let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+                assert!(headers.starts_with(&format!("POST /custom/v1{path} HTTP/1.1")));
+                assert!(!headers.to_ascii_lowercase().contains("\nauthorization:"));
+                assert_eq!(
+                    serde_json::from_str::<Value>(body).unwrap()["model"],
+                    "local-model"
+                );
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .unwrap();
+            });
+            let mut payload = json!({
+                "url": url.replace("/chat/completions", path),
+                "body": {"model": "local-model"},
+                "timeoutMs": 5000,
+                "requestId": "no-auth-json"
+            });
+            if supplied_key {
+                payload["apiKey"] = json!("");
+            }
+            let input = serde_json::from_value::<AiHttpRequest>(payload).unwrap();
+            let response = tauri::async_runtime::block_on(test_state().request(input)).unwrap();
+            worker.join().unwrap();
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body, "{}");
+        }
     }
 
     #[test]

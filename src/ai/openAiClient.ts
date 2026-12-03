@@ -255,13 +255,17 @@ export function readSseEvents(buffer: string): { payloads: string[]; rest: strin
   return { payloads, rest };
 }
 
+function normalizeApiKey(key: string): string {
+  if (/[\u0000-\u001f\u007f]/.test(key)) throw new Error('API Key 或服务令牌不能包含控制字符。');
+  return key.trim();
+}
+
 /** Shared bounded native HTTP path for chat, embeddings and Milvus REST requests. */
 export async function requestAiJson(
   url: string, key: string, body: Record<string, unknown>,
   options: { signal?: AbortSignal; transport?: AiTransport; timeoutMs?: number } = {},
 ): Promise<unknown> {
-  const apiKey = key.trim();
-  if (!apiKey || /[\u0000-\u001f\u007f]/.test(apiKey)) throw new Error('请填写有效的 API Key 或服务令牌。');
+  const apiKey = normalizeApiKey(key);
   if (options.signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
   const timeoutMs = options.timeoutMs ?? 60_000;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120_000) {
@@ -319,8 +323,7 @@ export async function requestAiJson(
 
 function prepareCompletion(provider: AiProviderProfile, key: string, messages: AiMessage[], stream: boolean, signal?: AbortSignal) {
   if (signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
-  const apiKey = key.trim();
-  if (!apiKey || /[\u0000-\u001f\u007f]/.test(apiKey)) throw new Error('请填写有效的 API Key。');
+  const apiKey = normalizeApiKey(key);
   const model = provider.model.trim();
   if (!model) throw new Error('请填写 AI 模型名称。');
   const url = normalizeBaseUrl(provider.baseUrl);
@@ -406,6 +409,10 @@ function redact(text: string, apiKey: string): string {
 
 /** Holds possible key prefixes between deltas; failed streams never flush them. */
 function createStreamRedactor(apiKey: string, emit?: (text: string) => void) {
+  if (!apiKey) return {
+    push(text: string) { if (text) emit?.(text); },
+    flush() {},
+  };
   let pending = '';
   return {
     push(text: string) {
@@ -479,7 +486,7 @@ function extractDetail(body: string | undefined, apiKey: string): string {
 function httpError(status: number, body?: string, apiKey = ''): Error {
   const messages: Record<number, string> = {
     400: 'AI 服务拒绝了请求参数，请检查模型名称和服务配置。',
-    401: 'API Key 无效或已过期，请检查凭据。',
+    401: '该服务需要有效的 API Key，请在 AI 设置中填写密钥或更新已失效的密钥。',
     403: '当前 API Key 没有调用该模型的权限。',
     404: '未找到 AI 接口或模型，请检查服务地址和模型名称。Base URL 通常需要包含版本前缀，例如 https://api.example.com/v1。',
     422: 'AI 服务拒绝了请求参数，请检查模型名称和服务配置。',

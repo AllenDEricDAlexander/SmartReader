@@ -20,6 +20,16 @@ describe('OpenAI-compatible embedding contract', () => {
     expect(transport).toHaveBeenCalledWith(expect.objectContaining({ url: 'https://example.test/compatible-mode/v1/embeddings', apiKey: 'test-key', body: { model: 'text-embedding-v4', input: ['A', 'B'], encoding_format: 'float' } }), expect.any(AbortSignal));
   });
 
+  it('requests embeddings from a local service without an API key', async () => {
+    const transport = vi.fn(async (_request: AiHttpRequest) => ({ status: 200, body: '{"data":[{"embedding":[1,0]}]}' }));
+    const local = { ...provider, baseUrl: 'http://localhost:11434/v1', embeddingModel: 'local-embedding' };
+    await expect(requestEmbeddings(local, '', ['A'], { transport })).resolves.toEqual([[1, 0]]);
+    expect(transport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      url: 'http://localhost:11434/v1/embeddings', apiKey: '',
+      body: { model: 'local-embedding', input: ['A'], encoding_format: 'float' },
+    }), expect.any(AbortSignal));
+  });
+
   it.each([
     { data: [{ index: 0, embedding: [1, 0] }] },
     { data: [{ index: 0, embedding: [1, 0] }, { index: 0, embedding: [0, 1] }] },
