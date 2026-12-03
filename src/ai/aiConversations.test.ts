@@ -1,3 +1,4 @@
+import { createKnowledgeTestDependencies } from '../test/knowledgeTestSupport';
 import { webcrypto } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyLibrary, emptyMetadata, type AiAssistantSession, type LibrarySnapshot } from '../library/libraryModels';
@@ -27,7 +28,7 @@ function services(storage: LibraryStorage) {
     metadata: emptyMetadata('论文'), pages: [{ page: 1, text: 'Research evidence.' }], pageCount: 1,
   }));
   const completion = vi.fn().mockResolvedValue('回答');
-  const ai = new AiService(library, completion);
+  const ai = new AiService(library, completion, createKnowledgeTestDependencies());
   return { library, ai, completion };
 }
 

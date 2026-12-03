@@ -6,6 +6,31 @@ import { parseServiceUrl, requestAiJson, servicePath } from './openAiClient';
 
 export type KnowledgeVector = { id: string; vector: number[] };
 export type KnowledgeHit = { id: string; score: number };
+export type KnowledgeHitSource = 'vector' | 'bm25' | 'hybrid';
+export type KnowledgeHybridHit = KnowledgeHit & { source: KnowledgeHitSource; vectorScore?: number; bm25Score?: number };
+export type KnowledgeSessionChunk = {
+  id: string;
+  paperId: string;
+  page: number;
+  title: string;
+  childText: string;
+  parentText: string;
+  vector?: number[];
+};
+
+/** Public text and vectors reside in SQLite; only unlocked private entries travel with this query. */
+export type KnowledgeHybridScope = {
+  question: string;
+  query?: number[];
+  limit: number;
+  modelKey?: string;
+  paperIds: string[];
+  contentKeys: Record<string, string>;
+  entries: KnowledgeSessionChunk[];
+  k?: number;
+  vectorWeight?: number;
+  bm25Weight?: number;
+};
 
 /**
  * One retrieval scope. `paperIds` name papers whose vectors already live in the
@@ -38,6 +63,8 @@ export type KnowledgeVectorStore = {
   /** Best-effort removal of cloud vectors for papers that were locked or deleted. */
   forget(paperIds: string[], options: KnowledgeSearchOptions): Promise<void>;
   search(scope: KnowledgeScope, options: KnowledgeSearchOptions): Promise<KnowledgeHit[]>;
+  /** Optional on older custom vector adapters; the native local store always implements it. */
+  searchHybrid?(scope: KnowledgeHybridScope, options: KnowledgeSearchOptions): Promise<KnowledgeHybridHit[]>;
 };
 
 /** Chunk identifiers are `<paper sha-256>:<ordinal>`; nothing else is in scope. */
@@ -57,7 +84,7 @@ export function normalizeMilvusUrl(value: string): string {
   return url.toString().replace(/\/+$/, '');
 }
 
-export function createKnowledgeVectorStore(invoke: Invoke = tauriInvoke, transport?: AiTransport): KnowledgeVectorStore {
+export function createKnowledgeVectorStore(invoke: Invoke = tauriInvoke, transport?: AiTransport): KnowledgeVectorStore & Required<Pick<KnowledgeVectorStore, 'searchHybrid'>> {
   return {
     async fingerprint(paperId, dimension, expected, chunkCount, options) {
       if (options.backend === 'local') return null;
@@ -87,6 +114,35 @@ export function createKnowledgeVectorStore(invoke: Invoke = tauriInvoke, transpo
       if (!Array.isArray(hits) || hits.some((hit) => typeof hit?.id !== 'string' || !Number.isFinite(hit.score)
         || !(session.has(hit.id) || (chunkId.test(hit.id) && papers.has(hit.id.slice(0, 64)))))) {
         throw new Error('向量检索返回了所选知识库范围以外的结果。');
+      }
+      return hits;
+    },
+    async searchHybrid(scope, options) {
+      options.signal?.throwIfAborted();
+      options.assertAccess();
+      if (options.backend !== 'local') throw new Error('混合检索仅适用于本地知识库。');
+      if (scope.query !== undefined && !validEmbedding(scope.query)
+        || scope.entries.some(({ vector }) => vector !== undefined && (!scope.query || !validEmbedding(vector, scope.query.length)))) {
+        throw new Error('知识库向量维度不一致，请重新建立索引。');
+      }
+      let hits: KnowledgeHybridHit[];
+      try {
+        hits = await invoke<KnowledgeHybridHit[]>('search_knowledge_hybrid', { scope });
+      } catch {
+        options.signal?.throwIfAborted();
+        options.assertAccess();
+        throw new Error('本地知识库检索未完成，请检查文献索引并重试。');
+      }
+      options.signal?.throwIfAborted();
+      options.assertAccess();
+      const papers = new Set(scope.paperIds);
+      const session = new Set(scope.entries.map((entry) => entry.id));
+      if (!Array.isArray(hits) || hits.some((hit) => typeof hit?.id !== 'string' || !Number.isFinite(hit.score)
+        || !['vector', 'bm25', 'hybrid'].includes(hit.source)
+        || (hit.vectorScore !== undefined && !Number.isFinite(hit.vectorScore))
+        || (hit.bm25Score !== undefined && !Number.isFinite(hit.bm25Score))
+        || !(session.has(hit.id) || (chunkId.test(hit.id) && papers.has(hit.id.slice(0, 64)))))) {
+        throw new Error('检索返回了所选知识库范围以外或格式无效的结果。');
       }
       return hits;
     },

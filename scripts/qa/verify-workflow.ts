@@ -1,3 +1,4 @@
+import { createKnowledgeTestDependencies } from '../../src/test/knowledgeTestSupport';
 // Run after create-papers.py and mock-ai.mjs. Uses only synthetic QA data.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -43,7 +44,7 @@ const transport: AiTransport = async (request, signal) => {
 const completion: typeof requestCompletion = (provider, key, messages, options) =>
   requestCompletion(provider, key, messages, { ...options, transport });
 const library = new LibraryService(storage, extractPdf);
-const ai = new AiService(library, completion);
+const ai = new AiService(library, completion, createKnowledgeTestDependencies());
 
 try {
   const provider = await ai.saveProvider({ name: 'Local QA A', baseUrl: `${baseUrl}/v1`, model: 'qa-primary' }, 'qa-only-key', 'qa-key-password');
@@ -99,7 +100,7 @@ try {
   assert.equal(reopened.getPaper(first.id)?.readingSeconds, 30);
   assert.equal(reopened.getPaper(first.id)?.lastPage, 2);
   assert.deepEqual(Array.from(await reopened.readPdf(first.id)), Array.from(firstBytes));
-  const reopenedAi = new AiService(reopened, completion);
+  const reopenedAi = new AiService(reopened, completion, createKnowledgeTestDependencies());
   try {
     assert.equal(reopenedAi.hasApiKey(provider.id), false);
     await reopenedAi.unlockSavedKey(provider.id, 'qa-key-password');

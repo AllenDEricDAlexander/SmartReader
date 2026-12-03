@@ -1,5 +1,8 @@
+import { createKnowledgeTestDependencies } from '../test/knowledgeTestSupport';
 import { webcrypto } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { streamCompletion } from './openAiClient';
+import type { AiCompletionOptions, AiStreamOptions, AiTokenUsage } from './openAiClient';
 import { AiService, boundedHistory, parseMetadataResponse, verifyCitations } from './aiService';
 import { defaultAiPrompts, maxAiPromptLength } from './aiPrompts';
 import { KnowledgeService } from './knowledgeService';
@@ -29,7 +32,7 @@ function setup(pages = [{ page: 1, text: 'Attention improves learning through co
     pages, pageCount: pages.length,
   }));
   const completion = vi.fn().mockResolvedValue('{"researchFields":["认知神经"],"disciplines":["神经科学"],"year":"2025","journalType":"期刊论文","researchTopics":["注意力"]}');
-  const ai = new AiService(library, completion);
+  const ai = new AiService(library, completion, createKnowledgeTestDependencies());
   return { library, ai, completion, storage, snapshot: () => structuredClone(snapshot), persisted: () => JSON.stringify(snapshot) };
 }
 
@@ -39,6 +42,212 @@ const profile = { name: '兼容厂商', baseUrl: 'https://example.org/v1', model
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 
 describe('research AI service', () => {
+  it('builds local text indexes without a provider and uses BM25 with chunk identity after chat is configured', async () => {
+    const { ai, library, completion } = setup();
+    const paper = await library.importPdf(pdf, 'local-text.pdf');
+    await ai.buildKnowledge([paper.id], false);
+    expect(ai.getView().indexedPaperIds).toContain(paper.id);
+    expect(completion).not.toHaveBeenCalled();
+    await ai.saveProvider(profile, 'session-key');
+    completion.mockResolvedValueOnce('Attention improves learning [S1]');
+    const answer = await ai.ask('Attention', { paperIds: [paper.id] });
+    expect(answer.retrieval).toBe('bm25');
+    expect(answer.sources[0]).toMatchObject({ paperId: paper.id, page: 1, chunkId: `${paper.id}:0`, hitSource: 'bm25' });
+    const request = JSON.parse(completion.mock.calls.at(-1)![2].at(-1).content);
+    expect(request.sources).toEqual(answer.sources);
+    ai.dispose();
+  });
+
+  it.each(['bm25', 'local-hybrid'] as const)('restores %s retrieval metadata from persisted conversations', async (retrieval) => {
+    const { ai, storage, completion } = setup();
+    await ai.saveProvider(profile, 'session-key');
+    ai.saveAssistantSession({ epoch: ai.getView().answerEpoch, draft: '追问', scope: 'all', selectedPaperIds: [], fileQuery: '', mode: 'direct',
+      messages: [
+        { id: 1, role: 'user', content: '问题', contextKey: 'direct' },
+        { id: 2, role: 'assistant', content: '回答', contextKey: 'direct', retrieval },
+      ] });
+    await ai.flushAssistantSession(); ai.dispose();
+    const restored = new AiService(new LibraryService(storage), completion, createKnowledgeTestDependencies());
+    await restored.loadAssistantSession();
+    expect(restored.getAssistantSession()?.messages.at(-1)).toMatchObject({ content: '回答', retrieval });
+    expect(restored.getAssistantSession()?.draft).toBe('追问');
+    restored.dispose();
+  });
+
+  it('validates, persists and clears generation parameters while preserving legacy callers', async () => {
+    const { ai, library, storage, completion } = setup();
+    const config = { maxTokens: 8192, contextWindow: 128000, temperature: 0, thinkingMode: 'enabled' as const };
+    const saved = await ai.saveProvider({ ...profile, ...config }, 'device-key', undefined, true);
+    expect(saved).toMatchObject(config);
+    await ai.saveProvider({ ...profile, id: saved.id, name: '更新厂商名称' });
+    expect(library.getView().snapshot.ai.providers[0]).toMatchObject(config);
+    ai.dispose();
+    const restoredLibrary = new LibraryService(storage);
+    const restored = new AiService(restoredLibrary, completion, createKnowledgeTestDependencies());
+    await restoredLibrary.initialize();
+    expect(restoredLibrary.getView().snapshot.ai.providers[0]).toMatchObject(config);
+    await restored.saveProvider({ ...profile, id: saved.id, maxTokens: undefined, contextWindow: undefined, temperature: undefined, thinkingMode: undefined });
+    for (const field of Object.keys(config)) expect(restoredLibrary.getView().snapshot.ai.providers[0]).not.toHaveProperty(field);
+    expect(restored.hasApiKey(saved.id)).toBe(true);
+    restored.dispose();
+  });
+
+  it.each([
+    ['maxTokens', 0, '最大输出 Token'], ['maxTokens', -1, '最大输出 Token'],
+    ['maxTokens', 1.5, '最大输出 Token'], ['maxTokens', 10000001, '最大输出 Token'],
+    ['maxTokens', Number.NaN, '最大输出 Token'], ['contextWindow', Number.POSITIVE_INFINITY, '上下文窗口'],
+    ['contextWindow', -100, '上下文窗口'], ['temperature', -0.1, '温度'],
+    ['temperature', 2.1, '温度'], ['temperature', Number.NaN, '温度'], ['thinkingMode', 'invalid', '思考模式'],
+  ])('rejects invalid %s=%s before persisting or clearing credentials', async (field, value, label) => {
+    const { ai, library } = setup();
+    const saved = await ai.saveProvider(profile, 'session-key');
+    await expect(ai.saveProvider({ ...profile, id: saved.id, [field]: value })).rejects.toThrow(label);
+    expect(library.getView().snapshot.ai.providers).toEqual([saved]);
+    expect(ai.hasApiKey(saved.id)).toBe(true);
+    ai.dispose();
+  });
+
+  it('forwards reasoning and usage in non-streaming fallback without dropping answer metadata', async () => {
+    const { ai: previous, library, completion } = setup();
+    await previous.saveProvider(profile, 'device-key', undefined, true);
+    previous.dispose();
+    const usage: AiTokenUsage = { promptTokens: 80, completionTokens: 20, totalTokens: 100, reasoningTokens: 12, cachedTokens: 30 };
+    completion.mockImplementationOnce(async (_provider, _key, _messages, options: AiCompletionOptions) => {
+      options.onReasoning?.('先核对证据。');
+      options.onUsage?.(usage);
+      return '最终回答';
+    });
+    const streaming = vi.fn().mockRejectedValue(Object.assign(new Error('No streaming'), { status: 405 }));
+    const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming);
+    const onReasoning = vi.fn();
+    const onUsage = vi.fn();
+    const answer = await ai.ask('问题', { grounding: 'direct', onDelta: vi.fn(), onReasoning, onUsage });
+    expect(answer).toMatchObject({ text: '最终回答', reasoning: '先核对证据。', usage });
+    expect(answer.thinkingDurationMs).toBeUndefined();
+    expect(onReasoning).toHaveBeenCalledExactlyOnceWith('先核对证据。');
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(usage);
+    expect(streaming).toHaveBeenCalledOnce();
+    expect(completion).toHaveBeenCalledOnce();
+    ai.dispose();
+  });
+
+  it('stops the thinking clock at the first answer delta and retains authoritative usage', async () => {
+    const { ai: previous, library, completion } = setup();
+    await previous.saveProvider(profile, 'device-key', undefined, true);
+    previous.dispose();
+    const clock = vi.spyOn(Date, 'now');
+    const usage: AiTokenUsage = { promptTokens: 120, completionTokens: 35, totalTokens: 155 };
+    const streaming = vi.fn(async (_provider: unknown, _key: unknown, _messages: unknown, options: AiStreamOptions = {}) => {
+      clock.mockReturnValue(1000);
+      options.onReasoning?.('检查');
+      clock.mockReturnValue(3400);
+      options.onDelta?.('答案');
+      clock.mockReturnValue(9900);
+      options.onReasoning?.('补充思考');
+      options.onUsage?.(usage);
+      return '答案';
+    });
+    const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming);
+    try {
+      const onUsage = vi.fn();
+      const answer = await ai.ask('问题', { grounding: 'direct', onDelta: vi.fn(), onUsage });
+      expect(answer).toMatchObject({ text: '答案', reasoning: '检查补充思考', usage, thinkingDurationMs: 2400 });
+      expect(onUsage).toHaveBeenCalledExactlyOnceWith(usage);
+    } finally { clock.mockRestore(); ai.dispose(); }
+  });
+
+  it('estimates usage for custom completion adapters and preserves it through session persistence', async () => {
+    const { ai, completion, library, storage } = setup();
+    await ai.saveProvider(profile, 'session-key');
+    completion.mockResolvedValueOnce('中文 answer');
+    const onUsage = vi.fn();
+    const answer = await ai.ask('一个问题', { grounding: 'direct', onUsage });
+    expect(answer.usage).toMatchObject({ estimated: true, promptTokens: expect.any(Number), completionTokens: expect.any(Number) });
+    expect(answer.usage!.totalTokens).toBe(answer.usage!.promptTokens + answer.usage!.completionTokens);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(answer.usage);
+    ai.saveAssistantSession({ epoch: ai.getView().answerEpoch, draft: '', scope: 'all', selectedPaperIds: [], fileQuery: '', mode: 'direct',
+      messages: [{ id: 1, role: 'assistant', content: answer.text, contextKey: 'direct', usage: answer.usage, reasoning: '思考', thinkingDurationMs: 2500 }] });
+    await ai.flushAssistantSession();
+    ai.dispose();
+    const restored = new AiService(new LibraryService(storage), completion, createKnowledgeTestDependencies());
+    await restored.loadAssistantSession();
+    expect(restored.getAssistantSession()?.messages[0]).toMatchObject({ usage: answer.usage, thinkingDurationMs: 2500 });
+    restored.dispose();
+  });
+
+  it('drops malformed optional metrics when restoring a session without losing the conversation', async () => {
+    const { ai, library, storage, completion } = setup();
+    await ai.saveProvider(profile, 'session-key');
+    const malformedUsages = [null, { totalTokens: 42 }, { promptTokens: -1, completionTokens: 2, totalTokens: 1 },
+      { promptTokens: 1, completionTokens: 2, totalTokens: 3, estimated: 'yes' }];
+    ai.saveAssistantSession({ epoch: ai.getView().answerEpoch, draft: '保留草稿', scope: 'all', selectedPaperIds: [], fileQuery: '', mode: 'direct',
+      messages: malformedUsages.map((usage, index) => ({ id: index + 1, contextKey: 'direct', role: 'assistant', content: `正文 ${index}`,
+        reasoning: '有效思考文本', usage: usage as unknown as AiTokenUsage, thinkingDurationMs: -1 })) });
+    await ai.flushAssistantSession(); ai.dispose();
+    const restored = new AiService(new LibraryService(storage), completion, createKnowledgeTestDependencies());
+    await restored.loadAssistantSession();
+    const session = restored.getAssistantSession()!;
+    expect(session.draft).toBe('保留草稿');
+    expect(session.messages).toHaveLength(4);
+    for (const [index, message] of session.messages.entries()) {
+      expect(message.content).toBe(`正文 ${index}`);
+      expect(message.reasoning).toBe('有效思考文本');
+      expect(message).not.toHaveProperty('usage');
+      expect(message).not.toHaveProperty('thinkingDurationMs');
+    }
+    restored.dispose();
+  });
+
+  it('passes reasoning and usage through reader-document fallback while preserving page sources', async () => {
+    const { ai: previous, library, completion } = setup();
+    await previous.saveProvider(profile, 'device-key', undefined, true);
+    previous.dispose();
+    const usage: AiTokenUsage = { promptTokens: 5, completionTokens: 10, totalTokens: 15 };
+    completion.mockImplementationOnce(async (_provider, _key, _messages, options: AiCompletionOptions) => {
+      options.onReasoning?.('检查当前页'); options.onUsage?.(usage); return '结论 [S1]';
+    });
+    const ai = new AiService(library, completion, createKnowledgeTestDependencies(), vi.fn().mockRejectedValue(Object.assign(new Error('No SSE'), { code: 'AI_STREAM_EMPTY' })));
+    const onReasoning = vi.fn(); const onUsage = vi.fn();
+    const answer = await ai.askAboutDocument('概括当前页', { title: 'PDF', scope: 'page', currentPage: 1, pageCount: 1,
+      signal: new AbortController().signal, readPageText: async () => '证据', onDelta: vi.fn(), onReasoning, onUsage });
+    expect(answer).toMatchObject({ text: '结论 [S1]', reasoning: '检查当前页', usage, model: profile.model });
+    expect(answer.sources).toHaveLength(1);
+    expect(onReasoning).toHaveBeenCalledExactlyOnceWith('检查当前页');
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(usage);
+    ai.dispose();
+  });
+
+  it('does not submit another completion after a provider reports billed usage without an answer', async () => {
+    const { ai: previous, library, completion } = setup();
+    await previous.saveProvider(profile, 'device-key', undefined, true); previous.dispose();
+    const streaming: typeof streamCompletion = (provider, key, messages, options = {}) => streamCompletion(provider, key, messages, {
+      ...options, transport: async (_request, onEvent) => {
+        onEvent({ kind: 'status', status: 200 });
+        onEvent({ kind: 'chunk', data: 'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":0,"total_tokens":10}}\n\ndata: [DONE]\n\n' });
+        onEvent({ kind: 'end' });
+      },
+    });
+    const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming);
+    await expect(ai.ask('问题', { grounding: 'direct', onDelta: vi.fn() })).rejects.toThrow('回答');
+    expect(completion).not.toHaveBeenCalled();
+    ai.dispose();
+  });
+
+  it('does not retry or publish usage after a stream has produced reasoning and then fails', async () => {
+    const { ai: previous, library, completion } = setup();
+    await previous.saveProvider(profile, 'device-key', undefined, true);
+    previous.dispose();
+    const streaming = vi.fn(async (_provider: unknown, _key: unknown, _messages: unknown, options: AiStreamOptions = {}) => {
+      options.onReasoning?.('部分思考');
+      throw Object.assign(new Error('流已中断'), { status: 400 });
+    });
+    const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming);
+    const onUsage = vi.fn();
+    await expect(ai.ask('问题', { grounding: 'direct', onReasoning: vi.fn(), onUsage })).rejects.toThrow('流已中断');
+    expect(completion).not.toHaveBeenCalled(); expect(onUsage).not.toHaveBeenCalled();
+    ai.dispose();
+  });
+
   it('persists independent prompt overrides and applies them to the corresponding model requests', async () => {
     const { ai, library, completion, storage } = setup();
     await ai.saveProvider(profile, 'session-key', undefined, true);
@@ -53,7 +262,7 @@ describe('research AI service', () => {
     ai.dispose();
 
     const restoredLibrary = new LibraryService(storage);
-    const restoredAi = new AiService(restoredLibrary, completion);
+    const restoredAi = new AiService(restoredLibrary, completion, createKnowledgeTestDependencies());
     await restoredLibrary.initialize();
     expect(restoredLibrary.getView().snapshot.ai.prompts).toEqual(overrides);
     const latestSystemPrompt = () => completion.mock.calls.at(-1)![2][0];
@@ -141,7 +350,7 @@ describe('research AI service', () => {
     expect(library.getView().snapshot.ai.providers.find((item) => item.id === first.id)?.model).toBe('fast-model');
     ai.dispose();
     const restoredLibrary = new LibraryService(storage);
-    const restored = new AiService(restoredLibrary, completion);
+    const restored = new AiService(restoredLibrary, completion, createKnowledgeTestDependencies());
     await restoredLibrary.initialize();
     expect(restoredLibrary.getView().snapshot.ai.activeProviderId).toBe(first.id);
     expect(restoredLibrary.getView().snapshot.ai.providers.map((item) => item.model)).toEqual(['fast-model', 'second-fast']);
@@ -256,7 +465,7 @@ describe('research AI service', () => {
           resolve('Late answer');
         };
       }));
-    const ai = new AiService(library, completion, {}, streaming);
+    const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming);
     const epoch = ai.getView().answerEpoch;
     const onDelta = vi.fn();
     const onReasoning = vi.fn();
@@ -289,7 +498,7 @@ describe('research AI service', () => {
     ai.saveAssistantSession(session);
     expect(ai.getAssistantSession()).toBeNull();
     const restoredLibrary = new LibraryService(storage);
-    const restarted = new AiService(restoredLibrary, completion);
+    const restarted = new AiService(restoredLibrary, completion, createKnowledgeTestDependencies());
     await restarted.loadAssistantSession();
     expect(restarted.getAssistantSession()).toEqual(session);
     restarted.dispose();
@@ -308,7 +517,7 @@ describe('research AI service', () => {
     try {
       const answer = await ai.ask('What improves learning?', { grounding: 'library' });
       expect(retrieve.mock.calls[0][1].map((paper) => paper.id)).toEqual([readable.id]);
-      expect(answer.retrieval).toBe('local-vector');
+      expect(answer.retrieval).toBe('local-hybrid');
       await expect(ai.ask('Only this scan', { paperIds: [scan.id] })).rejects.toThrow('导入或解锁');
       expect(retrieve).toHaveBeenCalledOnce();
     } finally { retrieve.mockRestore(); ai.dispose(); }
@@ -352,7 +561,7 @@ describe('research AI service', () => {
     let fail!: (error: Error) => void;
     const index = vi.spyOn(KnowledgeService.prototype, 'index')
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
-      .mockResolvedValue({ chunks: [], dimension: 2, entries: null, fingerprint: 'f'.repeat(64) });
+      .mockResolvedValue({ chunks: [], contentKey: 'f'.repeat(64), dimension: 2, entries: null, fingerprint: 'f'.repeat(64) });
     try {
       const previous = ai.buildKnowledge([paper.id], false);
       const rejected = expect(previous).rejects.toThrow('temporary failure');
@@ -375,7 +584,7 @@ describe('research AI service', () => {
       .mockImplementationOnce((_paper, _provider, _key, signal) => new Promise((_resolve, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       }))
-      .mockResolvedValue({ chunks: [], dimension: 2, entries: null, fingerprint: 'f'.repeat(64) });
+      .mockResolvedValue({ chunks: [], contentKey: 'f'.repeat(64), dimension: 2, entries: null, fingerprint: 'f'.repeat(64) });
     try {
       const previous = ai.buildKnowledge([paper.id], false);
       const previousCancelled = expect(previous).rejects.toMatchObject({ name: 'AbortError' });
@@ -400,7 +609,7 @@ describe('research AI service', () => {
     first.ai.dispose();
     // A later session must find the credential already usable; otherwise a
     // configured provider looks ready while every request fails.
-    const next = new AiService(first.library, first.completion);
+    const next = new AiService(first.library, first.completion, createKnowledgeTestDependencies());
     await next.selectProvider(saved.id);
     expect(next.hasApiKey(saved.id)).toBe(true);
     expect(next.getView().keyProviderIds).toEqual([saved.id]);
@@ -460,7 +669,7 @@ describe('research AI service', () => {
     const provider = await ai.saveProvider(profile, 'private-key-value', 'my password');
     expect(persisted()).not.toContain('private-key-value');
     expect(library.getView().snapshot.ai.providers[0].savedKey).not.toBeNull();
-    const restarted = new AiService(library, completion);
+    const restarted = new AiService(library, completion, createKnowledgeTestDependencies());
     expect(restarted.hasApiKey(provider.id)).toBe(false);
     await expect(restarted.unlockSavedKey(provider.id, 'incorrect')).rejects.toThrow();
     await restarted.unlockSavedKey(provider.id, 'my password');
@@ -626,7 +835,7 @@ describe('research AI service', () => {
     completion.mockResolvedValueOnce('Memory consolidation improves after sleep. [S1]');
     const answer = await ai.ask('What does the study report about memory consolidation?', { paperIds: [paper.id] });
     expect(answer.sources[0]).toMatchObject({ page: 3 });
-    expect(answer.sources[0].excerpt).toContain('Memory consolidation improves after sleep.');
+    expect(answer.sources[0].excerpt.replace(/\s+/g, ' ')).toContain('Memory consolidation improves after sleep.');
     ai.dispose();
   });
 });

@@ -5,6 +5,9 @@ import { validEmbedding } from './embeddingsClient';
 export type KnowledgeCacheKey = { paperId: string; modelKey: string; contentKey: string };
 export type KnowledgeCache = { key: KnowledgeCacheKey; vectors: number[][] };
 export type KnowledgeCacheStatus = KnowledgeCacheKey & { dimension: number; chunkCount: number };
+export type KnowledgeChunkCacheKey = { paperId: string; contentKey: string; chunkCount: number };
+export type KnowledgeChunkText = { chunkId: string; page: number; title: string; childText: string; parentText: string };
+export type KnowledgeChunkBatch = Omit<KnowledgeChunkCacheKey, 'chunkCount'> & { chunks: KnowledgeChunkText[] };
 export type KnowledgeStorage = {
   /**
    * Fingerprints of the durable vectors held for these papers. Retrieval decides
@@ -15,6 +18,10 @@ export type KnowledgeStorage = {
   /** One paper's vectors, read back only to publish them to a cloud store. */
   read(key: KnowledgeCacheKey): Promise<KnowledgeCache | null>;
   save(cache: KnowledgeCache): Promise<void>;
+  /** Optional on legacy vector-only adapters. Production provides all three. */
+  chunkStatus?(keys: KnowledgeChunkCacheKey[]): Promise<string[]>;
+  saveChunks?(batch: KnowledgeChunkBatch): Promise<void>;
+  deleteChunks?(paperIds: string[]): Promise<void>;
 };
 
 export function createKnowledgeStorage(invoke: Invoke = tauriInvoke): KnowledgeStorage {
@@ -41,6 +48,22 @@ export function createKnowledgeStorage(invoke: Invoke = tauriInvoke): KnowledgeS
     async save(cache) {
       try { await invoke('write_knowledge_cache', { cache }); }
       catch { throw new Error('知识库向量缓存保存失败，或文献已经锁定/移除。'); }
+    },
+    async chunkStatus(keys) {
+      if (!keys.length) return [];
+      const result = await invoke<string[]>('knowledge_chunk_cache_status', { keys });
+      const scope = new Set(keys.map((key) => key.paperId));
+      if (!Array.isArray(result) || new Set(result).size !== result.length || result.some((id) => !scope.has(id))) {
+        throw new Error('本地全文索引状态无效，请重新建立知识库索引。');
+      }
+      return result;
+    },
+    async saveChunks(batch) {
+      try { await invoke('save_knowledge_chunks', { batch }); }
+      catch { throw new Error('知识库全文索引保存失败，或文献已经锁定/移除。'); }
+    },
+    async deleteChunks(paperIds) {
+      if (paperIds.length) await invoke('delete_knowledge_chunks', { paperIds });
     },
   };
 }

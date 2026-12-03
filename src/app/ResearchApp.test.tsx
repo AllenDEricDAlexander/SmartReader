@@ -1,3 +1,4 @@
+import { createKnowledgeTestDependencies } from '../test/knowledgeTestSupport';
 import { webcrypto } from 'node:crypto';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -118,7 +119,7 @@ function fixture() {
     options.onDelta?.(text);
     return text;
   });
-  const ai = new AiService(library, completion, {}, streaming as never);
+  const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming as never);
   const persistence = basePersistence();
   const opened: OpenedDesktopPdf = {
     source: { kind: 'desktop-path', path: '/research/cognition.pdf', name: 'cognition.pdf' },
@@ -665,7 +666,7 @@ describe('desktop research App integration', () => {
     expect(sessionWrites.at(-1)?.[0].tabs).toEqual([]);
     mounted.unmount();
     const library = new LibraryService(app.storage, app.extract);
-    const ai = new AiService(library, app.completion);
+    const ai = new AiService(library, app.completion, createKnowledgeTestDependencies());
     render(<App research={{ library, ai }} bridge={app.bridge} persistence={app.persistence} viewerRenderer={renderer} />);
     const restored = await screen.findByRole('tab', { name: 'cognition.pdf' });
     fireEvent.click(restored);

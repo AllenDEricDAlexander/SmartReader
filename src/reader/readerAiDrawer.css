@@ -83,10 +83,14 @@
 
 .reader-ai-turn {
   display: grid;
-  gap: 10px;
-  margin: 0 0 16px;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 20px;
   overflow-wrap: anywhere;
 }
+
+.reader-ai-turn .ai-message-meta { margin-top: 2px; }
+.reader-ai-waiting { color: var(--sr-text-muted); font-size: 12px; }
 
 .reader-ai-question {
   justify-self: end;

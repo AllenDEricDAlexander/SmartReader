@@ -1,9 +1,10 @@
+import { createKnowledgeTestDependencies } from '../test/knowledgeTestSupport';
 import { webcrypto } from 'node:crypto';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LibraryService } from '../library/libraryService';
 import { emptyMetadata, type LibrarySnapshot } from '../library/libraryModels';
-import { AiService, type AiAnswer } from './aiService';
+import { AiService, type AiAnswer, type AiAskOptions } from './aiService';
 import { AiAssistant } from './AiAssistant';
 import { normalizeAiTransportError } from './aiTransport';
 
@@ -31,7 +32,7 @@ async function setup(configured = true) {
     options.onDelta?.(text);
     return text;
   });
-  const ai = new AiService(library, completion, {}, streaming as never);
+  const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming as never);
   if (configured) await ai.saveProvider({ name: '研究服务', baseUrl: 'https://api.example.com/v1', model: 'selected-model' }, 'session-key');
   const paper = await library.importPdf(new TextEncoder().encode('%PDF-1.7\nassistant fixture'), 'paper.pdf');
   return { library, ai, paper, completion, streaming };
@@ -49,17 +50,24 @@ function transcript() {
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 
 describe('AI research assistant', () => {
-  it('keeps the primary question controls before collapsed knowledge management', async () => {
-    const { library, ai } = await setup();
+  it('places the question, scope and send action in one composer with knowledge management collapsed', async () => {
+    const { library, ai, completion } = await setup();
     render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} />);
     const question = screen.getByLabelText('科研问题');
     const summary = screen.getByText('知识库与检索范围').closest('summary')!;
     const details = summary.closest('details')!;
+    const composer = question.closest('form');
+    expect(composer).toContainElement(details);
+    expect(composer).toContainElement(screen.getByRole('group', { name: '回答方式' }));
+    expect(composer).toContainElement(screen.getByRole('button', { name: '检索并提问' }));
     expect(question.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(details).not.toHaveAttribute('open');
     fireEvent.click(summary);
     expect(details).toHaveAttribute('open');
-    expect(screen.getByLabelText('搜索知识库文件')).toBeInTheDocument();
+    const search = screen.getByLabelText('搜索知识库文件');
+    fireEvent.change(question, { target: { value: '不应从知识库搜索框提交的问题' } });
+    expect(fireEvent.keyDown(search, { key: 'Enter' })).toBe(false);
+    expect(completion).not.toHaveBeenCalled();
     ai.dispose();
   });
 
@@ -89,7 +97,7 @@ describe('AI research assistant', () => {
     const modelFollowup = completion.mock.calls.at(-1)![2] as Array<{ role: string; content: string }>;
     expect(modelFollowup.map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user']);
     expect(modelFollowup.slice(1, 3)).toEqual([{ role: 'user', content: '切换前的问题' }, { role: 'assistant', content: '切换前的回答。' }]);
-    expect(screen.getByText(`研究服务 · fast-model · ${mode === 'direct' ? '未检索文献' : '本地全文检索'}`)).toBeInTheDocument();
+    expect(screen.getByText(`研究服务 · fast-model · ${mode === 'direct' ? '未检索文献' : '本地 BM25 检索'}`)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('科研问题'), { target: { value: '使用第二家继续追问' } });
     fireEvent.change(screen.getByLabelText('AI 厂商'), { target: { value: second.id } });
     await waitFor(() => expect(screen.getByLabelText('聊天模型')).toHaveValue('second-model'));
@@ -363,7 +371,7 @@ describe('AI research assistant', () => {
     render(<AiAssistant library={library} ai={ai} onAddPdfs={onAddPdfs} onOpenPaper={vi.fn()} />);
     fireEvent.click(screen.getByRole('radio', { name: '直接与模型对话' }));
     expect(screen.getByRole('button', { name: '添加本地 PDF' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: '重建向量索引' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '重建全文索引' })).toBeDisabled();
     expect(screen.getByRole('radio', { name: '全部可检索文献' })).toBeDisabled();
     expect(screen.getByRole('radio', { name: '指定文件（可多选）' })).toBeDisabled();
     expect(screen.getByLabelText('搜索知识库文件')).toBeDisabled();
@@ -672,10 +680,143 @@ describe('AI research assistant', () => {
     ask('流式问题');
     await screen.findByText('部分回答…');
     expect(screen.getByRole('button', { name: '取消回答' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '复制回答' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '继续提问' })).not.toBeInTheDocument();
     await act(async () => { release(); });
     await screen.findByText('部分回答…已完成。');
     ai.dispose();
+  });
+
+  it('streams thoughts open, freezes the duration on visible content and persists it with the completed message', async () => {
+    const { library, ai } = await setup();
+    let callbacks!: AiAskOptions;
+    let finish!: (answer: AiAnswer) => void;
+    vi.spyOn(ai, 'ask').mockImplementationOnce((_question, options = {}) => {
+      callbacks = options;
+      return new Promise((resolve) => { finish = resolve; });
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} />);
+      ask();
+      act(() => callbacks.onReasoning?.('完整回答前先比较几份文献。'));
+      const article = transcript().getByRole('article', { name: '助手消息' });
+      const thinking = within(article).getByText('正在思考… 0.0s').closest('details')!;
+      expect(thinking.open).toBe(true);
+      expect(within(thinking).getByText('完整回答前先比较几份文献。')).toBeVisible();
+      clock.mockReturnValue(3400);
+      act(() => callbacks.onDelta?.('\n'));
+      await waitFor(() => expect(within(thinking).getByText('正在思考… 2.4s')).toBeInTheDocument());
+
+      clock.mockReturnValue(3500);
+      act(() => callbacks.onDelta?.('可见回答'));
+      expect(thinking.open).toBe(false);
+      expect(within(thinking).getByText('已思考 2.5s')).toBeInTheDocument();
+      fireEvent.click(within(thinking).getByText('已思考 2.5s'));
+      clock.mockReturnValue(8000);
+      await act(async () => finish({ text: '可见回答已完成。', sources: [], providerName: '研究服务', model: 'selected-model', retrieval: 'fulltext' }));
+      expect(thinking.open).toBe(true);
+      expect(within(thinking).getByText('已思考 2.5s')).toBeInTheDocument();
+      expect(article).toHaveTextContent('研究服务 · selected-model · 本地全文检索');
+      expect(within(article).queryByRole('heading', { name: '回答' })).not.toBeInTheDocument();
+      expect(ai.getAssistantSession()?.messages.at(-1)).toMatchObject({
+        reasoning: '完整回答前先比较几份文献。', thinkingDurationMs: 2500, content: '可见回答已完成。',
+      });
+    } finally {
+      clock.mockRestore();
+      ai.dispose();
+    }
+  });
+
+  it('shows per-message usage, cumulative tokens and the latest input against the selected model window', async () => {
+    const { ai, library } = await setup();
+    const profile = library.getView().snapshot.ai.providers[0];
+    await ai.saveProvider({ ...profile, contextWindow: 10_000, models: ['selected-model', 'fast-model'] });
+    const firstUsage = { promptTokens: 8_000, completionTokens: 160, totalTokens: 8_160, reasoningTokens: 42, cachedTokens: 500 };
+    const secondUsage = { promptTokens: 8_640, completionTokens: 640, totalTokens: 9_280, estimated: true };
+    const base = { sources: [], providerName: profile.name, model: profile.model, retrieval: 'fulltext' as const };
+    vi.spyOn(ai, 'ask')
+      .mockImplementationOnce(async (_question, options) => {
+        options?.onUsage?.(firstUsage);
+        return { ...base, text: '第一条统计回答。' };
+      })
+      .mockResolvedValueOnce({ ...base, text: '第二条统计回答。', usage: secondUsage });
+    render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} />);
+
+    ask('第一次统计');
+    await screen.findByText('第一条统计回答。');
+    const first = transcript().getByRole('article', { name: '助手消息' });
+    const firstBadge = within(first).getByRole('group', { name: /输入 8,000 Token.*思考 42 Token.*缓存命中 500 Token/ });
+    expect(firstBadge).toHaveTextContent('输入 8k');
+    const progress = screen.getByRole('progressbar', { name: '最近一轮上下文占用' });
+    expect(progress).toHaveValue(8000);
+    expect(progress.parentElement).not.toHaveClass('is-warning');
+    expect(progress).toHaveAttribute('aria-valuetext', expect.stringContaining('上下文 80%'));
+
+    ask('第二次统计');
+    await screen.findByText('第二条统计回答。');
+    const second = transcript().getAllByRole('article', { name: '助手消息' }).at(-1)!;
+    expect(within(second).getByRole('group', { name: /估算值.*输入 ~8,640 Token/ })).toHaveTextContent('输入 ~8.6k');
+    const total = screen.getByRole('group', { name: /本会话 Token.*累计输入 16,640.*累计输出 800.*合计 17,440.*含估算/ });
+    expect(total).toHaveTextContent('本会话 ~17.4k tokens');
+    expect(progress).toHaveValue(8640);
+    expect(progress.parentElement).toHaveClass('is-warning');
+    expect(progress).toHaveAttribute('aria-valuetext', expect.stringContaining('接近上下文上限'));
+    expect(ai.getAssistantSession()?.messages.at(-1)?.usage).toEqual(secondUsage);
+
+    fireEvent.change(screen.getByLabelText('聊天模型'), { target: { value: 'fast-model' } });
+    await waitFor(() => expect(screen.getByLabelText('聊天模型')).toHaveValue('fast-model'));
+    expect(screen.queryByRole('progressbar', { name: '最近一轮上下文占用' })).not.toBeInTheDocument();
+    expect(total).toHaveTextContent('本会话 ~17.4k tokens');
+    ai.dispose();
+  });
+
+  it('shows reasoning returned without answer deltas and leaves the unobserved duration unset', async () => {
+    const { ai, library } = await setup();
+    vi.spyOn(ai, 'ask').mockImplementationOnce(async (_question, options) => {
+      options?.onReasoning?.('一次性返回的思考。');
+      return { text: '一次性返回的回答。', sources: [], providerName: '研究服务' };
+    });
+    render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} />);
+    ask();
+    await screen.findByText('一次性返回的回答。');
+    const summary = screen.getByText('模型思考过程');
+    expect(summary.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(summary);
+    expect(screen.getByText('一次性返回的思考。')).toBeVisible();
+    expect(ai.getAssistantSession()?.messages.at(-1)?.thinkingDurationMs).toBeUndefined();
+    ai.dispose();
+  });
+
+  it('copies only the answer from a legacy conversation whose reasoning has no duration or usage', async () => {
+    const { ai, library } = await setup();
+    await ai.loadAssistantSession();
+    ai.saveAssistantSession({
+      epoch: ai.getView().answerEpoch, scope: 'all', selectedPaperIds: [], mode: 'direct', fileQuery: '', draft: '',
+      messages: [
+        { id: 1, contextKey: 'direct', role: 'user', content: '历史问题' },
+        { id: 2, contextKey: 'direct', role: 'assistant', content: '旧版回答。',
+          model: 'selected-model', retrieval: 'none', reasoning: '旧版思考内容。' },
+      ],
+    });
+    await ai.flushAssistantSession();
+    const writeText = vi.fn(async () => undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} />);
+      const answer = transcript().getByRole('article', { name: '助手消息' });
+      expect(answer).toHaveTextContent('selected-model · 未检索文献');
+      expect(within(answer).getByText('模型思考过程').closest('details')).not.toHaveAttribute('open');
+      expect(screen.queryByRole('group', { name: /本会话 Token/ })).not.toBeInTheDocument();
+      fireEvent.click(within(answer).getByRole('button', { name: '复制回答' }));
+      expect(await within(answer).findByRole('button', { name: '已复制' })).toBeInTheDocument();
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('旧版回答。');
+    } finally {
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+      ai.dispose();
+    }
   });
 
   it('focuses the persistent input without moving the transcript or replacing the draft', async () => {

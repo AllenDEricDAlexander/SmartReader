@@ -1,28 +1,31 @@
 import type { AiProviderProfile, Paper } from '../library/libraryModels';
 import type { LibraryService } from '../library/libraryService';
-import { normalizeSearchText } from '../library/librarySearch';
 import { normalizeEmbeddingUrl, requestEmbeddings, validEmbedding } from './embeddingsClient';
+import { CHUNK_GEOMETRY, chunkPaper, knowledgeContentKey, knowledgeDigest, paperChunkInput, type IndexedKnowledgeChunk, type KnowledgeChunk } from './knowledgeChunks';
 import { failureStatus, providerDetail } from './openAiClient';
 import { createKnowledgeStorage, type KnowledgeStorage } from './knowledgeStorage';
 import {
   createKnowledgeVectorStore,
+  type KnowledgeHybridHit,
   type KnowledgeSearchOptions,
+  type KnowledgeSessionChunk,
   type KnowledgeVector,
   type KnowledgeVectorStore,
 } from './knowledgeVectors';
+import { requestRerank } from './rerankClient';
 
-export type KnowledgeChunk = { id: string; paperId: string; page: number; text: string; title: string };
+export { CHUNK_GEOMETRY, chunkPaper, type KnowledgeChunk } from './knowledgeChunks';
 type Embeddings = typeof requestEmbeddings;
-export type KnowledgeDependencies = { embeddings?: Embeddings; storage?: KnowledgeStorage; store?: KnowledgeVectorStore };
-
-/** Chunk geometry; part of the index fingerprint, so changing it re-indexes. */
-const CHUNK_CHARS = 1200;
-const CHUNK_STRIDE = 1040;
-const CHUNK_GEOMETRY = 'chunks-1200-160-v1';
+export type KnowledgeDependencies = {
+  embeddings?: Embeddings;
+  rerank?: typeof requestRerank;
+  storage?: KnowledgeStorage;
+  store?: KnowledgeVectorStore;
+};
 
 /** Retrieval shape: enough candidates to rank, few enough to fit a prompt. */
 const CANDIDATES = 40;
-const MIN_SCORE = 0.15;
+const MIN_VECTOR_SCORE = 0.15;
 const PER_PAPER = 3;
 const SOURCES = 8;
 
@@ -31,17 +34,25 @@ const SOURCES = 8;
 const BATCHES = [16, 8, 4, 1];
 
 type IndexOptions = { force?: boolean; expectDimension?: number };
-type Indexed = { chunks: KnowledgeChunk[]; dimension: number; fingerprint: string; entries: KnowledgeVector[] | null };
+type Indexed = {
+  chunks: IndexedKnowledgeChunk[];
+  contentKey: string;
+  dimension: number;
+  fingerprint: string;
+  entries: KnowledgeVector[] | null;
+};
 
 export class KnowledgeService {
   private cache = new Map<string, { contentKey: string; modelKey: string; vectors: number[][] }>();
   private embeddings: Embeddings;
+  private rerank: typeof requestRerank;
   private storage: KnowledgeStorage;
   private store: KnowledgeVectorStore;
   private stopLocked: () => void;
 
   constructor(private library: LibraryService, dependencies: KnowledgeDependencies = {}) {
     this.embeddings = dependencies.embeddings ?? requestEmbeddings;
+    this.rerank = dependencies.rerank ?? requestRerank;
     this.storage = dependencies.storage ?? createKnowledgeStorage();
     this.store = dependencies.store ?? createKnowledgeVectorStore();
     this.stopLocked = library.onLocked((ids) => { for (const id of ids) this.cache.delete(id); });
@@ -49,40 +60,55 @@ export class KnowledgeService {
 
   async forget(paperIds: string[], options: KnowledgeSearchOptions): Promise<void> {
     for (const id of paperIds) this.cache.delete(id);
+    // The native library snapshot transaction owns local cleanup. A later
+    // IPC delete here could remove fresh rows after a quick re-inclusion.
     await this.store.forget(paperIds, options);
   }
 
   /**
-   * Makes a paper's vectors available for retrieval. Public papers persist in
-   * SQLite and, with the cloud backend, in the Milvus collection; the vectors of
-   * an unlocked encrypted paper stay in this session only and are returned so
-   * the caller can pass them into one query's scope.
+   * Public papers persist their text and optional vectors in SQLite. For an
+   * unlocked encrypted paper, text and any vectors are scoped to the request.
    */
   async index(
-    paper: Paper, provider: AiProviderProfile, key: string, signal: AbortSignal,
+    paper: Paper, provider: AiProviderProfile | undefined, key: string, signal: AbortSignal,
     assertAccess: () => void, options: IndexOptions = {}, search?: KnowledgeSearchOptions,
   ): Promise<Indexed> {
+    signal.throwIfAborted(); assertAccess();
     const chunks = chunkPaper(paper);
     if (!chunks.length) throw new Error('知识库文件没有可用文本，请重新索引或补充摘要。');
-    if (chunks.length > 20000) throw new Error('知识库文件超过向量容量，请拆分文件后重试。');
-    const projection = JSON.stringify(chunks);
+    const projection = JSON.stringify(paperChunkInput(paper));
     const assertContent = () => {
       const current = this.library.getPaper(paper.id);
-      if (!current || JSON.stringify(chunkPaper(current)) !== projection) {
+      if (current !== paper && (!current || JSON.stringify(paperChunkInput(current)) !== projection)) {
         throw Object.assign(new Error('文献内容已变化，正在更新知识库索引。'), { code: 'KNOWLEDGE_CONTENT_CHANGED' });
       }
     };
-    const contentKey = await digest(JSON.stringify(chunks.map(({ page, text, title }) => [page, text, title])));
-    const modelKey = await digest(JSON.stringify([provider.id,
-      normalizeEmbeddingUrl(provider.embeddingBaseUrl || provider.baseUrl), provider.embeddingModel, CHUNK_GEOMETRY]));
-    const cacheKey = { paperId: paper.id, contentKey, modelKey };
-    const fingerprint = `${contentKey.slice(0, 32)}${modelKey.slice(0, 32)}`;
-    signal.throwIfAborted(); assertAccess();
+    const contentKey = await knowledgeContentKey(chunks);
+    signal.throwIfAborted(); assertAccess(); assertContent();
     const publicPaper = this.library.getView().snapshot.papers.find((item) => item.id === paper.id)?.kind === 'plain';
     if (search?.backend === 'milvus' && !publicPaper) {
       throw new Error('加密文献仅支持本地向量检索，请切换本地模式。');
     }
+    const embeddingProvider = provider?.embeddingModel?.trim() && key.trim() ? provider : undefined;
+    if (search?.backend === 'milvus' && !embeddingProvider) throw new Error('云端向量检索需要先配置 embedding 模型和密钥。');
     const force = options.force ?? false;
+    if (publicPaper && this.storage.saveChunks) {
+      const indexed = !force && (await this.storage.chunkStatus?.([{ paperId: paper.id, contentKey, chunkCount: chunks.length }]))?.includes(paper.id);
+      signal.throwIfAborted(); assertAccess(); assertContent();
+      if (!indexed) {
+        await this.storage.saveChunks({ paperId: paper.id, contentKey,
+          chunks: chunks.map(({ page, title, chunkId, text, parentText }) => ({ chunkId, page, title, childText: text, parentText })),
+        });
+        signal.throwIfAborted(); assertAccess(); assertContent();
+      }
+    }
+    if (!embeddingProvider) {
+      return { chunks, contentKey, dimension: 0, fingerprint: contentKey, entries: publicPaper ? null : [] };
+    }
+
+    const modelKey = await embeddingModelKey(embeddingProvider);
+    const cacheKey = { paperId: paper.id, contentKey, modelKey };
+    const fingerprint = `${contentKey.slice(0, 32)}${modelKey.slice(0, 32)}`;
     const fresh = (dimension: number) => !options.expectDimension || dimension === options.expectDimension;
 
     if (!publicPaper) {
@@ -91,22 +117,22 @@ export class KnowledgeService {
         && memory.vectors.length === chunks.length && fresh(memory.vectors[0]?.length ?? 0)
         && memory.vectors.every((vector) => validEmbedding(vector, memory.vectors[0]?.length));
       const vectors = reusable ? memory!.vectors
-        : await this.embed(chunks, provider, key, signal, assertAccess, assertContent);
-      if (!reusable) this.cache.set(paper.id, { contentKey, modelKey, vectors });
+        : await this.embed(chunks, embeddingProvider, key, signal, assertAccess, assertContent);
       signal.throwIfAborted(); assertAccess(); assertContent();
-      return { chunks, dimension: vectors[0].length, fingerprint, entries: entriesFor(chunks, vectors) };
+      if (!reusable) this.cache.set(paper.id, { contentKey, modelKey, vectors });
+      return { chunks, contentKey, dimension: vectors[0].length, fingerprint, entries: entriesFor(chunks, vectors) };
     }
 
     // Public papers: the durable fingerprint decides whether anything has to be
     // embedded again, so an already indexed library costs one status read.
-    const [stored] = force ? [] : await this.storage.status([paper.id]);
+    const statuses = force ? [] : await this.storage.status([paper.id]);
     signal.throwIfAborted(); assertAccess(); assertContent();
-    let dimension = stored?.contentKey === contentKey && stored.modelKey === modelKey
-      && stored.chunkCount === chunks.length && fresh(stored.dimension) ? stored.dimension : 0;
+    let dimension = statuses.find((stored) => stored.contentKey === contentKey && stored.modelKey === modelKey
+      && stored.chunkCount === chunks.length && fresh(stored.dimension))?.dimension ?? 0;
     let vectors: number[][] | null = null;
     if (!dimension) {
-      vectors = await this.embed(chunks, provider, key, signal, assertAccess, assertContent);
-      assertContent();
+      vectors = await this.embed(chunks, embeddingProvider, key, signal, assertAccess, assertContent);
+      signal.throwIfAborted(); assertAccess(); assertContent();
       await this.storage.save({ key: cacheKey, vectors });
       signal.throwIfAborted(); assertAccess();
       dimension = vectors[0].length;
@@ -128,75 +154,155 @@ export class KnowledgeService {
           // Read back only the public paper being published; protection changes
           // wait for this operation before their cloud cleanup can begin.
           vectors ??= (await this.storage.read(cacheKey))?.vectors ?? null;
-          if (!vectors?.length) vectors = await this.embed(chunks, provider, key, signal, assertPublic, assertContent);
+          if (!vectors?.length) vectors = await this.embed(chunks, embeddingProvider, key, signal, assertPublic, assertContent);
           assertPublic();
           await this.store.publish(paper.id, fingerprint, entriesFor(chunks, vectors), cloud);
         }
         assertPublic();
-      });
+      }, [paper.id]);
     }
     signal.throwIfAborted(); assertAccess(); assertContent();
-    return { chunks, dimension, fingerprint, entries: null };
+    return { chunks, contentKey, dimension, fingerprint, entries: null };
   }
 
   async retrieve(
     question: string, papers: Paper[], provider: AiProviderProfile, key: string,
-    signal: AbortSignal, assertAccess: () => void, milvusKey?: string,
+    signal: AbortSignal, assertAccess: () => void, milvusKey?: string, options: { forceLocal?: boolean } = {},
   ): Promise<KnowledgeChunk[]> {
-    const settings = this.library.getView().snapshot.ai.knowledge ?? { backend: 'local' as const, milvusUrl: '' };
+    const settings = options.forceLocal ? { backend: 'local' as const, milvusUrl: '' }
+      : this.library.getView().snapshot.ai.knowledge ?? { backend: 'local' as const, milvusUrl: '' };
     if (settings.backend === 'milvus' && !milvusKey) throw new Error('请先输入云端 Milvus 的访问令牌。');
+    if (!papers.length) return [];
     const records = this.library.getView().snapshot.papers;
     if (settings.backend === 'milvus' && papers.some((paper) => records.find((record) => record.id === paper.id)?.kind === 'encrypted')) {
       throw new Error('加密文献仅支持本地向量检索，请切换本地模式。');
     }
+    const usesVector = Boolean(provider.embeddingModel?.trim() && key.trim());
+    if (settings.backend === 'milvus' && !usesVector) throw new Error('云端向量检索需要先配置 embedding 模型和密钥。');
     const search: KnowledgeSearchOptions = { ...settings, milvusKey, signal, assertAccess };
-    const [query] = await this.embeddings(provider, key, [question], { signal });
-    assertAccess(); signal.throwIfAborted();
-    const chunks: KnowledgeChunk[] = [];
+    const hybrid = settings.backend === 'local' && Boolean(this.store.searchHybrid);
+    if (!hybrid && !usesVector) throw new Error('当前知识库适配器未提供本地全文检索。');
+    signal.throwIfAborted(); assertAccess();
+    const query = usesVector ? (await this.embeddings(provider, key, [question], { signal }))[0] : undefined;
+    signal.throwIfAborted(); assertAccess();
+    if (usesVector && !validEmbedding(query)) throw new Error('查询向量无效，请检查模型配置。');
+    const modelKey = query ? await embeddingModelKey(provider) : undefined;
+    signal.throwIfAborted(); assertAccess();
+
+    const byId = new Map<string, IndexedKnowledgeChunk>();
     const paperIds: string[] = [];
     const fingerprints: Record<string, string> = {};
-    const projections = new Map<string, string>();
+    const contentKeys: Record<string, string> = {};
+    const projections = new Map<string, { paper: Paper; content: string }>();
     const entries: KnowledgeVector[] = [];
+    const sessionChunks: KnowledgeSessionChunk[] = [];
+    const currentPaper = (id: string) => {
+      signal.throwIfAborted(); assertAccess();
+      const current = this.library.getPaper(id);
+      if (!current || current.knowledgeExcluded) throw new Error('文献已锁定或移出知识库，请重新选择来源。');
+      return current;
+    };
     for (const paper of papers) {
+      let document = paper;
       let indexed: Indexed;
-      try { indexed = await this.index(paper, provider, key, signal, assertAccess, { expectDimension: query.length }, search); }
+      try { indexed = await this.index(document, provider, key, signal, assertAccess, { expectDimension: query?.length }, search); }
       catch (error) {
         if (!(error instanceof Error) || !('code' in error) || error.code !== 'KNOWLEDGE_CONTENT_CHANGED') throw error;
-        assertAccess();
-        indexed = await this.index(this.library.getPaper(paper.id)!, provider, key, signal, assertAccess,
-          { force: true, expectDimension: query.length }, search);
+        document = currentPaper(paper.id);
+        indexed = await this.index(document, provider, key, signal, assertAccess,
+          { force: true, expectDimension: query?.length }, search);
       }
-      if (indexed.dimension !== query.length) {
-        indexed = await this.index(this.library.getPaper(paper.id)!, provider, key, signal, assertAccess,
+      if (query && indexed.dimension !== query.length) {
+        document = currentPaper(paper.id);
+        indexed = await this.index(document, provider, key, signal, assertAccess,
           { force: true, expectDimension: query.length }, search);
+        if (indexed.dimension !== query.length) throw new Error('知识库向量维度不一致，请重新建立索引。');
       }
-      chunks.push(...indexed.chunks);
-      projections.set(paper.id, JSON.stringify(indexed.chunks));
-      if (indexed.entries) entries.push(...indexed.entries);
-      else { paperIds.push(paper.id); fingerprints[paper.id] = indexed.fingerprint; }
+      for (const chunk of indexed.chunks) byId.set(chunk.id, chunk);
+      projections.set(paper.id, { paper: document, content: JSON.stringify(paperChunkInput(document)) });
+      if (indexed.entries) {
+        if (hybrid) {
+          for (const [index, { id, page, title, text, parentText }] of indexed.chunks.entries()) {
+            const vector = indexed.entries[index]?.vector;
+            sessionChunks.push({ id, paperId: paper.id, page, title, childText: text, parentText, ...(vector ? { vector } : {}) });
+          }
+        } else {
+          entries.push(...indexed.entries);
+        }
+      } else {
+        paperIds.push(paper.id);
+        contentKeys[paper.id] = indexed.contentKey;
+        fingerprints[paper.id] = indexed.fingerprint;
+      }
     }
-    const modelKey = await digest(JSON.stringify([provider.id,
-      normalizeEmbeddingUrl(provider.embeddingBaseUrl || provider.baseUrl), provider.embeddingModel, CHUNK_GEOMETRY]));
     const assertScopeContent = () => {
       signal.throwIfAborted(); assertAccess();
-      for (const [id, projection] of projections) {
+      for (const [id, { paper, content }] of projections) {
         const current = this.library.getPaper(id);
-        if (!current || JSON.stringify(chunkPaper(current)) !== projection) {
+        if (!current || current.knowledgeExcluded || (current !== paper && JSON.stringify(paperChunkInput(current)) !== content)) {
           throw new Error('文献内容已变化，请重新提问以更新来源。');
         }
       }
     };
     assertScopeContent();
-    const hits = await this.store.search({ query, limit: CANDIDATES, modelKey, paperIds, fingerprints, entries }, search);
+    const hits: KnowledgeHybridHit[] = hybrid
+      ? await this.store.searchHybrid!({ question, ...(query ? { query, modelKey } : {}),
+        limit: CANDIDATES, paperIds, contentKeys, entries: sessionChunks }, search)
+      : (await this.store.search({ query: query!, limit: CANDIDATES, modelKey: modelKey!, paperIds, fingerprints, entries }, search))
+        .filter(({ score }) => score > MIN_VECTOR_SCORE)
+        .map((hit) => ({ ...hit, source: 'vector', vectorScore: hit.score }));
     assertScopeContent();
-    const byId = new Map(chunks.map((chunk) => [chunk.id, chunk]));
+    const seenParents = new Set<string>();
+    const parents: KnowledgeChunk[] = [];
+    for (const { id, ...ranking } of hits.sort((left, right) => right.score - left.score)) {
+      const chunk = byId.get(id);
+      if (!chunk || seenParents.has(chunk.parentId)) continue;
+      seenParents.add(chunk.parentId);
+      parents.push({ ...chunk, text: chunk.parentText, ...ranking });
+    }
+    const ordered = await this.rerankParents(question, parents, provider, key, signal, assertScopeContent);
+    assertScopeContent();
     const perPaper = new Map<string, number>();
-    return hits.filter((hit) => hit.score > MIN_SCORE).sort((a, b) => b.score - a.score).flatMap((hit) => {
-      const chunk = byId.get(hit.id);
-      if (!chunk || (perPaper.get(chunk.paperId) ?? 0) >= PER_PAPER) return [];
+    return ordered.flatMap((chunk) => {
+      if ((perPaper.get(chunk.paperId) ?? 0) >= PER_PAPER) return [];
       perPaper.set(chunk.paperId, (perPaper.get(chunk.paperId) ?? 0) + 1);
       return [chunk];
     }).slice(0, SOURCES);
+  }
+
+  private async rerankParents(
+    question: string, parents: KnowledgeChunk[], provider: AiProviderProfile, key: string, signal: AbortSignal,
+    assertScopeContent: () => void,
+  ): Promise<KnowledgeChunk[]> {
+    if (!provider.rerankModel?.trim() || !key.trim() || parents.length < 2) return parents;
+    const paperIds = new Set(parents.map(({ paperId }) => paperId));
+    const publicScope = () => {
+      const records = this.library.getView().snapshot.papers;
+      return [...paperIds].every((id) => records.some((record) => record.id === id && record.kind === 'plain'));
+    };
+    // A reranker can have a separate endpoint. Keep all private excerpts and
+    // mixed public/private ranking in the local retrieval path.
+    if (!publicScope()) return parents;
+    try {
+      return await this.library.withStableAccess(async () => {
+        assertScopeContent();
+        if (!publicScope()) return parents;
+        const hits = await this.rerank(provider, key, question, parents.map(({ text }) => text), { signal });
+        assertScopeContent();
+        if (!hits.length) return parents;
+        const scores = new Map(hits.map(({ index, score }) => [index, score]));
+        const scored = parents.map((parent, index) => scores.has(index) ? { ...parent, rerankScore: scores.get(index) } : parent);
+        return scored.sort((left, right) => {
+          const leftScore = left.rerankScore ?? -Infinity;
+          const rightScore = right.rerankScore ?? -Infinity;
+          return leftScore === rightScore ? 0 : rightScore - leftScore;
+        });
+      }, [...paperIds]);
+    } catch (error) {
+      assertScopeContent();
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      return parents;
+    }
   }
 
   /** Embeds every chunk, shrinking the batch when a provider rejects the size. */
@@ -208,7 +314,7 @@ export class KnowledgeService {
     let batch = BATCHES[0];
     for (let at = 0; at < chunks.length;) {
       signal.throwIfAborted(); assertAccess();
-      const texts = chunks.slice(at, at + batch).map((chunk) => `${chunk.title.slice(0, 200)}\n${chunk.text}`);
+      const texts = chunks.slice(at, at + batch).map((chunk) => chunk.text);
       try {
         vectors.push(...await this.embeddings(provider, key, texts, { signal }));
       } catch (error) {
@@ -243,26 +349,7 @@ function entriesFor(chunks: KnowledgeChunk[], vectors: number[][]): KnowledgeVec
   return chunks.map((chunk, index) => ({ id: chunk.id, vector: vectors[index] }));
 }
 
-/**
- * Splits a paper into overlapping chunks, one window set per page. A chunk keeps
- * its own page number, which is where its citation jumps to, so pages are never
- * merged even when text extraction leaves one nearly empty.
- */
-export function chunkPaper(paper: Paper): KnowledgeChunk[] {
-  const chunks: KnowledgeChunk[] = [];
-  const title = paper.metadata.title || paper.fileName;
-  const pages = paper.pages.some((page) => page.text.trim()) ? paper.pages : [{ page: 1, text: paper.metadata.abstract }];
-  for (const page of pages) {
-    const characters = Array.from(normalizeSearchText(page.text));
-    for (let at = 0; at < characters.length; at += CHUNK_STRIDE) {
-      chunks.push({ id: `${paper.id}:${chunks.length}`, paperId: paper.id, page: page.page,
-        title, text: characters.slice(at, at + CHUNK_CHARS).join('') });
-      if (at + CHUNK_CHARS >= characters.length) break;
-    }
-  }
-  return chunks;
-}
-
-async function digest(value: string): Promise<string> {
-  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+function embeddingModelKey(provider: AiProviderProfile): Promise<string> {
+  return knowledgeDigest(JSON.stringify([provider.id, normalizeEmbeddingUrl(provider.embeddingBaseUrl || provider.baseUrl),
+    provider.embeddingModel?.trim(), CHUNK_GEOMETRY]));
 }

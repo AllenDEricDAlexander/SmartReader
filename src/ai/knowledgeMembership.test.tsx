@@ -1,3 +1,4 @@
+import { createKnowledgeTestDependencies } from '../test/knowledgeTestSupport';
 import { webcrypto } from 'node:crypto';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,7 +33,7 @@ async function setup() {
   const library = new LibraryService(storage, extraction);
   const completion = vi.fn().mockResolvedValue('研究结论。[S1]');
   const streaming = vi.fn(async (...args: Parameters<typeof completion>) => completion(...args) as Promise<string>);
-  const ai = new AiService(library, completion, {}, streaming as never);
+  const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming as never);
   await ai.saveProvider(profile, 'session-key', undefined, true);
   const paper = await library.importPdf(pdf, 'paper.pdf');
   return { library, ai, paper, completion, streaming, storage, files };
@@ -88,7 +89,7 @@ describe('AI knowledge membership', () => {
     const reopened = new LibraryService(storage, extraction);
     await reopened.initialize();
     const completion = vi.fn().mockResolvedValue('普通对话回答');
-    const restarted = new AiService(reopened, completion);
+    const restarted = new AiService(reopened, completion, createKnowledgeTestDependencies());
     expect((await restarted.ask('普通问题')).retrieval).toBe('none');
     render(<AiAssistant library={reopened} ai={restarted} onOpenPaper={vi.fn()} />);
     expect(await screen.findByText('已移除文件（1）')).toBeInTheDocument();
@@ -146,7 +147,7 @@ describe('AI knowledge membership', () => {
     const second = await library.importPdf(new TextEncoder().encode('%PDF-1.7\nincluded paper'), 'included.pdf');
     await library.batchUpdate([paper.id], { knowledgeExcluded: true });
     const answer = await ai.ask('Attention', { grounding: 'library' });
-    expect(answer.retrieval).toBe('fulltext');
+    expect(answer.retrieval).toBe('bm25');
     expect(new Set(answer.sources.map((source) => source.paperId))).toEqual(new Set([second.id]));
     await expect(ai.ask('Attention', { paperIds: [paper.id] })).rejects.toThrow('请先导入或解锁');
     expect(library.search('Attention').map((hit) => hit.paperId)).toContain(paper.id);
@@ -158,7 +159,7 @@ describe('AI knowledge membership', () => {
     const second = await library.importPdf(new TextEncoder().encode('%PDF-1.7\nvector paper'), 'vector.pdf');
     const forget = vi.spyOn(KnowledgeService.prototype, 'forget').mockResolvedValue();
     const index = vi.spyOn(KnowledgeService.prototype, 'index')
-      .mockResolvedValue({ chunks: [], dimension: 2, entries: null, fingerprint: 'f'.repeat(64) });
+      .mockResolvedValue({ chunks: [], contentKey: 'f'.repeat(64), dimension: 2, entries: null, fingerprint: 'f'.repeat(64) });
     const retrieve = vi.spyOn(KnowledgeService.prototype, 'retrieve').mockResolvedValue(chunkPaper(second));
     const providerId = library.getView().snapshot.ai.activeProviderId!;
     await ai.saveProvider({ ...profile, id: providerId, embeddingModel: 'embedding-test' });
@@ -170,7 +171,7 @@ describe('AI knowledge membership', () => {
     const answer = await ai.ask('Attention', { paperIds: [paper.id, second.id] });
     expect(retrieve.mock.calls[0][1].map((item) => item.id)).toEqual([second.id]);
     expect(JSON.parse(completion.mock.calls.at(-1)![2][1].content).sources.map((source: { paperId: string }) => source.paperId)).toEqual([second.id]);
-    expect(answer.retrieval).toBe(backend === 'milvus' ? 'milvus-vector' : 'local-vector');
+    expect(answer.retrieval).toBe(backend === 'milvus' ? 'milvus-vector' : 'local-hybrid');
     expect(forget).toHaveBeenCalledWith([paper.id], expect.objectContaining({ backend }));
     ai.dispose();
   });
@@ -205,7 +206,7 @@ describe('AI knowledge membership', () => {
     await ai.saveProvider({ ...profile, id: providerId, embeddingModel: 'embedding-test' });
     let finish!: () => void;
     const index = vi.spyOn(KnowledgeService.prototype, 'index').mockImplementationOnce(() => new Promise((resolve) => {
-      finish = () => resolve({ chunks: [], dimension: 2, entries: null, fingerprint: 'f'.repeat(64) });
+      finish = () => resolve({ chunks: [], contentKey: 'f'.repeat(64), dimension: 2, entries: null, fingerprint: 'f'.repeat(64) });
     }));
     const work = ai.buildKnowledge([paper.id]);
     const cancelled = expect(work).rejects.toMatchObject({ name: 'AbortError' });

@@ -1,3 +1,4 @@
+import { createKnowledgeTestDependencies } from '../test/knowledgeTestSupport';
 import { webcrypto } from 'node:crypto';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,7 +37,7 @@ function services(storage: LibraryStorage) {
     options.onDelta?.(text);
     return text;
   });
-  const ai = new AiService(library, completion, {}, streaming);
+  const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming);
   return { library, ai, completion, streaming };
 }
 

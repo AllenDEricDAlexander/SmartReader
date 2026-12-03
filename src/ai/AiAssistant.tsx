@@ -1,14 +1,19 @@
-import { Bubble, Prompts, Sender, Welcome, XProvider } from '@ant-design/x';
-import { Input, theme as antTheme, type GetProps, type GetRef, type ThemeConfig } from 'antd';
-import { ArrowDown, BookOpen, PanelLeft, Plus, Send, Settings, ShieldCheck, Sparkles, Square, Trash2, X } from 'lucide-react';
-import { forwardRef, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { Bubble, Prompts, Welcome, XProvider } from '@ant-design/x';
+import { theme as antTheme, type ThemeConfig } from 'antd';
+import { ArrowDown, BookOpen, Network, PanelLeft, Plus, Send, Settings, ShieldCheck, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { errorMessage, type LibraryService } from '../library/libraryService';
-import { providerModels, type Paper } from '../library/libraryModels';
+import { providerModels, type AiRagMode, type Paper } from '../library/libraryModels';
 import { BookList } from '../components/book-list/BookList';
 import { paperBookItem } from '../components/book-list/bookListAdapters';
 import type { ReaderTheme } from '../preferences/preferencesModels';
 import type { AiChatMessage, AiChatTurn, AiRetrieval, AiService, AiSource } from './aiService';
 import { AiConversationHistory } from './AiConversationHistory';
+import { AiMessageFooter } from './AiMessageFooter';
+import { formatTokenCount } from './AiTokenUsage';
+import { HypergraphPanel, HypergraphReasoning } from './HypergraphPanel';
+import { createThinkingTimer, ThinkingBlock } from './ThinkingBlock';
+import type { AiTokenUsage } from './openAiClient';
 import './aiWorkspace.css';
 
 type AiAssistantProps = {
@@ -21,10 +26,13 @@ type AiAssistantProps = {
   theme?: ReaderTheme;
 };
 
-const QuestionInput = forwardRef<GetRef<typeof Input.TextArea>, GetProps<typeof Input.TextArea>>(
-  (props, ref) => <Input.TextArea {...props} ref={ref} aria-label="科研问题" maxLength={4000} rows={2} />,
-);
-const senderComponents = { input: QuestionInput };
+const maxQuestionLength = 4000;
+
+type ChatState = {
+  messages: AiChatMessage[];
+  epoch: number;
+  thinkingStartedAt?: number;
+};
 
 const questionPrompts = {
   library: ['总结所选文献的主要结论', '比较这些文献的研究方法'],
@@ -57,6 +65,9 @@ function useAssistantTheme(theme: ReaderTheme | undefined): ThemeConfig {
 const retrievalLabels: Record<AiRetrieval, string> = {
   'milvus-vector': 'Milvus 向量检索',
   'local-vector': '本地向量检索',
+  'local-hybrid': '本地混合检索',
+  'local-hypergraph': '本地超图检索',
+  bm25: '本地 BM25 检索',
   fulltext: '本地全文检索',
   none: '未检索文献',
 };
@@ -132,20 +143,22 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
   const ownsBuild = useRef<string[] | null>(null);
   const initialSelection = useRef({ library, id: initialPaperId ?? session?.initialPaperId });
   const [draft, setDraft] = useState({ text: session?.draft ?? '', epoch: activity.answerEpoch });
-  const [chat, setChat] = useState<{ messages: AiChatMessage[]; epoch: number }>({ messages: session?.messages ?? [], epoch: activity.answerEpoch });
+  const [chat, setChat] = useState<ChatState>({ messages: session?.messages ?? [], epoch: activity.answerEpoch });
   const [mode, setMode] = useState<'library' | 'direct' | null>(newPaperScope ? 'library' : session?.mode ?? null);
+  const [ragMode, setRagMode] = useState<AiRagMode>(session?.ragMode ?? 'hybrid');
   const [pending, setPending] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showLatest, setShowLatest] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const [knowledgePane, setKnowledgePane] = useState<'files' | 'graph'>('files');
   const nextMessageId = useRef((session?.messages.at(-1)?.id ?? 0) + 1);
   const requestGeneration = useRef(0);
   const ownsRequest = useRef(false);
   const mounted = useRef(true);
   const transcriptViewport = useRef<HTMLElement | null>(null);
-  const questionInput = useRef<GetRef<typeof Sender>>(null);
+  const questionInput = useRef<HTMLTextAreaElement>(null);
   const knowledgeTrigger = useRef<HTMLElement>(null);
   const followingTranscript = useRef(true);
   const selection = activity.conversationSelection;
@@ -156,22 +169,34 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
   const provider = profile ? { ...profile, model: selectedModel } : undefined;
   const selectionUnavailable = Boolean(selectedProviderId && (!profile || !modelAvailable));
   const configured = Boolean(provider && modelAvailable && activity.keyProviderIds.includes(provider.id));
-  const busy = pending || activity.asking || activity.conversationBusy || addingFiles || buildingIndex || switching || changingKnowledge;
+  const graphBuilding = Boolean(activity.hypergraphBuilding);
+  const busy = pending || activity.asking || activity.conversationBusy || addingFiles || buildingIndex || switching || changingKnowledge || graphBuilding;
   useEffect(() => { onBusyChange(busy); return () => onBusyChange(false); }, [busy, onBusyChange]);
-  const cloudKnowledge = libraryView.snapshot.ai.knowledge?.backend === 'milvus';
+  const milvusConfigured = libraryView.snapshot.ai.knowledge?.backend === 'milvus';
+  const cloudKnowledge = milvusConfigured && ragMode === 'hybrid';
   const encryptedIds = new Set(libraryView.snapshot.papers.filter((paper) => paper.kind === 'encrypted').map((paper) => paper.id));
   const knowledgePapers = libraryView.papers.filter((paper) => !paper.knowledgeExcluded);
   const removedPapers = libraryView.papers.filter((paper) => paper.knowledgeExcluded);
   const usablePapers = knowledgePapers.filter((paper) => hasKnowledgeText(paper) && (!cloudKnowledge || !encryptedIds.has(paper.id)));
   const vectorConfigured = Boolean(provider?.embeddingModel && configured);
+  const canBuildIndex = !(milvusConfigured && ragMode === 'hypergraph') && (cloudKnowledge
+    ? vectorConfigured && Boolean(activity.milvusReady)
+    : !provider?.embeddingModel || vectorConfigured);
+  const indexLabel = cloudKnowledge ? '向量索引' : provider?.embeddingModel ? '混合索引' : '全文索引';
+  const knowledgeLabel = cloudKnowledge ? '向量检索' : provider?.embeddingModel ? '混合检索' : 'BM25 检索';
   const selectedIds = selectedPaperIds.filter((id) => usablePapers.some((paper) => paper.id === id));
-  const scopedCount = scope === 'all' ? usablePapers.length : selectedIds.length;
+  const scopedPaperIds = scope === 'all' ? usablePapers.map((paper) => paper.id) : selectedIds;
+  const scopedCount = scopedPaperIds.length;
+  const graphPaperIds = scopedPaperIds.filter((id) => !encryptedIds.has(id));
+  const graphConfiguration = JSON.stringify([
+    ragMode, profile?.id, selectedModel, profile?.baseUrl, profile?.embeddingModel, profile?.embeddingBaseUrl,
+    profile?.maxTokens, profile?.contextWindow, profile?.temperature, profile?.thinkingMode,
+    graphPaperIds.map((id) => library.getPaper(id)?.updatedAt),
+  ]);
   // Without a usable knowledge base the assistant still answers, as a plain
   // model conversation, so a configured provider is never unusable.
   const grounding = mode ?? (usablePapers.length ? 'library' : 'direct');
-  const contextKey = grounding === 'direct' ? 'direct' : JSON.stringify(
-    (scope === 'all' ? usablePapers.map((paper) => paper.id) : selectedIds).sort(),
-  );
+  const contextKey = grounding === 'direct' ? 'direct' : JSON.stringify([...scopedPaperIds].sort());
   const questionReady = configured
     && (grounding === 'direct' || (scopedCount > 0 && (!cloudKnowledge || (vectorConfigured && activity.milvusReady))));
   const matchingPapers = knowledgePapers.filter((paper) =>
@@ -183,17 +208,20 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
   const visibleDraft = draft.epoch === activity.answerEpoch ? draft.text : '';
 
   useEffect(() => {
-    if (grounding === 'library' && scope === 'selected' && !scopedCount) setKnowledgeOpen(true);
+    if (grounding === 'library' && scope === 'selected' && !scopedCount) {
+      setKnowledgePane('files');
+      setKnowledgeOpen(true);
+    }
   }, [grounding, scope, scopedCount]);
 
   useEffect(() => {
     ai.saveAssistantSession({
-      epoch: activity.answerEpoch, draft: visibleDraft, scope, selectedPaperIds, fileQuery, mode,
+      epoch: activity.answerEpoch, draft: visibleDraft, scope, selectedPaperIds, fileQuery, mode, ragMode,
       initialPaperId: initialSelection.current.id,
       // Keep completed turns when navigating away or restarting during a response.
       messages: messages.filter((message, index) => !message.streaming && !messages[index + 1]?.streaming),
     });
-  }, [ai, activity.answerEpoch, visibleDraft, scope, selectedPaperIds, fileQuery, mode, messages, initialPaperId]);
+  }, [ai, activity.answerEpoch, visibleDraft, scope, selectedPaperIds, fileQuery, mode, ragMode, messages, initialPaperId]);
 
   useEffect(() => {
     mounted.current = true;
@@ -207,6 +235,7 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
       setChat({ messages: [], epoch: ai.getView().answerEpoch });
       setDraft({ text: '', epoch: ai.getView().answerEpoch });
       setSelectedPaperIds((selected) => selected.filter((id) => !ids.includes(id)));
+      setRagMode('hybrid');
       setPending(false);
       setBuildingIndex(false);
       ownsBuild.current = null;
@@ -262,11 +291,21 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
     knowledgeTrigger.current?.focus({ preventScroll: true });
   }
 
-  function updateMessage(generation: number, epoch: number, id: number, change: (message: AiChatMessage) => AiChatMessage) {
+  function openHypergraph() {
+    setKnowledgePane('graph');
+    setKnowledgeOpen(true);
+    knowledgeTrigger.current?.focus({ preventScroll: true });
+  }
+
+  function updateMessage(generation: number, epoch: number, id: number, change: (message: AiChatMessage) => AiChatMessage, startedAt?: number) {
     if (!mounted.current || generation !== requestGeneration.current || epoch !== ai.getView().answerEpoch) return;
     setChat((current) => current.epoch !== epoch
       ? current
-      : { ...current, messages: current.messages.map((message) => message.id === id ? change(message) : message) });
+      : {
+        ...current,
+        thinkingStartedAt: startedAt ?? current.thinkingStartedAt,
+        messages: current.messages.map((message) => message.id === id ? change(message) : message),
+      });
   }
 
   async function addPdfs() {
@@ -334,7 +373,7 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
   }
 
   async function buildIndex() {
-    if (busy || !vectorConfigured || !scopedCount) return;
+    if (busy || !canBuildIndex || !scopedCount) return;
     const generation = ++requestGeneration.current;
     const ids = scope === 'selected' ? selectedIds : usablePapers.map((paper) => paper.id);
     ownsBuild.current = ids;
@@ -343,7 +382,7 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
     setNotice(null);
     try {
       await ai.buildKnowledge(ids);
-      if (mounted.current && generation === requestGeneration.current) setNotice('知识库向量索引已建立。');
+      if (mounted.current && generation === requestGeneration.current) setNotice(`知识库${indexLabel}已建立。`);
     } catch (failure) {
       if (mounted.current && generation === requestGeneration.current) setError(errorMessage(failure));
     } finally {
@@ -354,7 +393,7 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
   async function submit(event: FormEvent) {
     event.preventDefault();
     const question = visibleDraft.trim();
-    if (busy || !questionReady || !question) return;
+    if (busy || ownsRequest.current || !questionReady || !question) return;
     const generation = ++requestGeneration.current;
     const epoch = ai.getView().answerEpoch;
     const history: AiChatTurn[] = [];
@@ -365,6 +404,9 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
       history.push({ role: 'user', content: previousQuestion.content }, { role: 'assistant', content: answer.content });
     }
     const answerId = nextMessageId.current + 1;
+    const thinking = createThinkingTimer();
+    let sawAnswerDelta = false;
+    let receiving = true;
     nextMessageId.current += 2;
     ownsRequest.current = true;
     setPending(true);
@@ -385,23 +427,59 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
       const result = await ai.ask(question, {
         history,
         grounding,
+        ...(grounding === 'library' ? { ragMode } : {}),
         paperIds: grounding === 'library' && scope === 'selected' ? selectedIds : undefined,
-        onDelta: (text) => updateMessage(generation, epoch, answerId, (message) => ({ ...message, content: message.content + text })),
-        onReasoning: (text) => updateMessage(generation, epoch, answerId, (message) => ({ ...message, reasoning: (message.reasoning ?? '') + text })),
+        onDelta: (text) => {
+          if (!receiving || !text) return;
+          if (text.trim()) {
+            sawAnswerDelta = true;
+            thinking.finish();
+          }
+          const duration = thinking.durationMs;
+          updateMessage(generation, epoch, answerId, (message) => ({
+            ...message, content: message.content + text, thinkingDurationMs: duration,
+          }));
+        },
+        onReasoning: (text) => {
+          if (!receiving || !text) return;
+          thinking.start();
+          updateMessage(generation, epoch, answerId, (message) => ({
+            ...message, reasoning: (message.reasoning ?? '') + text,
+          }), thinking.startedAt);
+        },
+        onUsage: (usage) => {
+          if (receiving) updateMessage(generation, epoch, answerId, (message) => ({ ...message, usage }));
+        },
       });
+      thinking.finish();
+      // A non-streaming response can deliver reasoning with the final answer.
+      // That gives us the thoughts but no observable thinking interval.
+      const duration = result.thinkingDurationMs ?? (sawAnswerDelta ? thinking.durationMs : undefined);
       updateMessage(generation, epoch, answerId, (message) => ({
         ...message, streaming: false, content: result.text,
+        reasoning: result.reasoning ?? message.reasoning,
+        thinkingDurationMs: duration,
+        usage: result.usage ?? message.usage,
         sources: result.sources, retrieval: result.retrieval, providerName: result.providerName, model: result.model ?? message.model,
+        graphContext: result.graphContext, retrievalNotice: result.retrievalNotice,
       }));
     } catch (failure) {
       // The failure belongs to this turn, so it is reported on that turn rather
       // than in the panel; a discarded turn takes its error with it.
-      updateMessage(generation, epoch, answerId, (current) => ({ ...current, streaming: false, error: errorMessage(failure) }));
+      thinking.finish();
+      const duration = thinking.durationMs;
+      const sourceChanged = typeof failure === 'object' && failure !== null
+        && 'code' in failure && failure.code === 'KNOWLEDGE_SOURCE_CHANGED';
+      const error = errorMessage(failure);
+      updateMessage(generation, epoch, answerId, (current) => sourceChanged
+        ? { id: current.id, contextKey: current.contextKey, role: 'assistant', content: '', streaming: false, error }
+        : { ...current, streaming: false, thinkingDurationMs: duration, error });
       if (failure instanceof Error && failure.name === 'TimeoutError'
         && mounted.current && generation === requestGeneration.current && epoch === ai.getView().answerEpoch) {
         setDraft({ text: question, epoch });
       }
     } finally {
+      receiving = false;
       if (mounted.current && generation === requestGeneration.current) {
         ownsRequest.current = false;
         setPending(false);
@@ -434,10 +512,10 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
     ai.cancelKnowledge(ownsBuild.current ?? []);
     ownsBuild.current = null;
     setBuildingIndex(false);
-    setNotice('向量构建已取消。');
+    setNotice('索引构建已取消。');
   }
 
-  async function openSource(source: AiSource) {
+  async function openSource(source: Pick<AiSource, 'paperId' | 'page'>) {
     const epoch = ai.getView().answerEpoch;
     if (!library.getPaper(source.paperId)) return;
     try {
@@ -502,10 +580,15 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
         {configured && grounding === 'library' && cloudKnowledge && !provider?.embeddingModel ? (
           <p className="settings-error" role="alert">云端检索需要在 AI 设置中配置 Embedding 模型；也可以切换为直接与模型对话。</p>
         ) : null}
-        {buildingIndex ? <div className="ai-knowledge-actions"><span role="status">正在构建知识库向量…</span><button type="button" onClick={cancelIndex}>取消向量构建</button></div> : null}
-        {buildingIndex || addingFiles ? (
-          <p className="ai-working-message" role="status">{addingFiles ? '正在添加并索引文件…' : '正在构建向量索引…'}</p>
-        ) : null}
+        {buildingIndex ? <div className="ai-knowledge-actions">
+          <span role="status">正在构建知识库{indexLabel}…</span>
+          <button type="button" onClick={cancelIndex}>取消索引构建</button>
+        </div> : null}
+        {graphBuilding && !(knowledgeOpen && knowledgePane === 'graph') ? <div className="ai-knowledge-actions">
+          <span role="status">正在构建超图索引…</span>
+          <button type="button" onClick={openHypergraph}>查看超图构建进度</button>
+        </div> : null}
+        {addingFiles ? <p className="ai-working-message" role="status">正在添加并索引文件…</p> : null}
         {error || libraryView.error ? (
           <p className="settings-error" role="alert">{error ?? libraryView.error}</p>
         ) : null}
@@ -532,37 +615,8 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
                 <Bubble className="ai-chat-assistant" key={message.id} placement="start" variant="borderless"
                   classNames={{ body: 'ai-bubble-answer-body', content: 'ai-bubble-answer' }}
                   content={
-                    <article className="ai-chat-answer-main">
-                      <header className="ai-section-heading">
-                        <h2>回答</h2>
-                        <small>{[message.providerName, message.model, message.retrieval ? retrievalLabels[message.retrieval] : null].filter(Boolean).join(' · ')}</small>
-                      </header>
-                      {message.reasoning ? (
-                        <details className="ai-chat-reasoning">
-                          <summary>模型思考过程</summary>
-                          <div className="ai-answer-text">{message.reasoning}</div>
-                        </details>
-                      ) : null}
-                      {message.error ? <p className="settings-error" role="alert">{message.error}</p> : null}
-                      {message.content ? <div className="ai-answer-text">{message.content}</div> : null}
-                      {message.streaming && !message.content ? <p className="ai-working-message" role="status">{grounding === 'direct' ? '正在生成回答…' : '正在检索文献并生成回答…'}</p> : null}
-                      {message.sources?.length ? (
-                        <details className="ai-sources-panel">
-                          <summary><BookOpen size={15} aria-hidden="true" /><span>{message.sources.length} 条来源</span></summary>
-                          <div className="ai-source-list" aria-label="回答来源">
-                            {message.sources.map((source) => (
-                              <button key={source.label} type="button" className="ai-source-card"
-                                aria-label={`${source.label} ${source.title} 第 ${source.page} 页`}
-                                onClick={() => void openSource(source)}>
-                                <span className="ai-source-heading"><strong>{source.label}</strong><span>第 {source.page} 页</span></span>
-                                <span className="ai-source-title">{source.title}</span>
-                                <span className="ai-source-excerpt">{source.excerpt}</span>
-                              </button>
-                            ))}
-                          </div>
-                        </details>
-                      ) : null}
-                    </article>
+                    <AssistantAnswer message={message} thinkingStartedAt={message.streaming ? chat.thinkingStartedAt : undefined}
+                      onOpenSource={(source) => void openSource(source)} onOpenHypergraph={openHypergraph} />
                   } />
               ))}
             </div>
@@ -588,115 +642,154 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
       <footer className="ai-composer">
         <div className="ai-composer-inner">
           {showLatest && messages.length ? <button className="ai-jump-latest" type="button" onClick={scrollToLatest}><ArrowDown size={15} aria-hidden="true" />回到最新回答</button> : null}
-          <form onSubmit={(event) => void submit(event)}>
-            <Sender ref={questionInput} components={senderComponents} className="ai-sender" value={visibleDraft}
-              disabled={busy} autoSize={false} onKeyDown={() => false}
+          <form className="ai-composer-card" onSubmit={(event) => void submit(event)}>
+            <textarea ref={questionInput} aria-label="科研问题" maxLength={maxQuestionLength} value={visibleDraft}
+              disabled={busy} rows={2}
               placeholder="输入你的研究问题…"
-              onChange={(text) => setDraft({ text: text.slice(0, 4000), epoch: ai.getView().answerEpoch })}
-              suffix={pending || activity.asking
-                ? <button type="button" className="ai-stop-answer" onClick={cancel}><Square size={14} aria-hidden="true" />取消回答</button>
-                : <button type="submit" className="primary-action" disabled={!questionReady || busy || !visibleDraft.trim()}>
-                    <Send size={15} aria-hidden="true" />{grounding === 'direct' ? '发送问题' : '检索并提问'}
-                  </button>}
-              classNames={{ content: 'ai-sender-content' }} />
-          </form>
-          <div className="ai-composer-context">
-            <div className="ai-answer-mode" role="group" aria-label="回答方式">
-              <label>
-                <input type="radio" name="ai-grounding" aria-label="检索本地文献并附来源" checked={grounding === 'library'}
-                  disabled={busy || !usablePapers.length} onChange={() => setMode('library')} />
-                <span>文献问答</span>
-              </label>
-              <label>
-                <input type="radio" name="ai-grounding" aria-label="直接与模型对话" checked={grounding === 'direct'}
-                  disabled={busy} onChange={() => setMode('direct')} />
-                <span>直接对话</span>
-              </label>
-            </div>
-            {!busy && messages.some((message) => message.role === 'assistant' && !message.streaming) ? (
-              <button className="ai-follow-up" type="button" onClick={continueQuestion}>继续提问</button>
-            ) : null}
-            <details className="ai-knowledge-disclosure" open={knowledgeOpen}
-              onToggle={(event) => setKnowledgeOpen(event.currentTarget.open)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape' && knowledgeOpen) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  closeKnowledge();
-                }
-              }}>
-              <summary ref={knowledgeTrigger}>
-                <span><BookOpen size={15} aria-hidden="true" />知识库与检索范围</span>
-                <small>{grounding === 'direct' ? '当前未使用' : `${scope === 'all' ? '全部' : '已选'} ${scopedCount} 份 · ${provider?.embeddingModel ? '向量检索' : '全文检索'}`}</small>
-              </summary>
-              <div className="ai-knowledge-popover">
-                <div className="ai-knowledge-heading">
-                  <h2>知识库文件</h2>
-                  <button type="button" aria-label="关闭知识库" onClick={closeKnowledge}><X size={15} aria-hidden="true" /></button>
+              onChange={(event) => setDraft({ text: event.target.value.slice(0, maxQuestionLength), epoch: ai.getView().answerEpoch })} />
+            <div className="ai-composer-toolbar">
+              <div className="ai-composer-context">
+                <div className="ai-answer-mode" role="group" aria-label="回答方式">
+                  <label>
+                    <input type="radio" name="ai-grounding" aria-label="检索本地文献并附来源" checked={grounding === 'library'}
+                      disabled={busy || !usablePapers.length} onChange={() => setMode('library')} />
+                    <span>文献问答</span>
+                  </label>
+                  <label>
+                    <input type="radio" name="ai-grounding" aria-label="直接与模型对话" checked={grounding === 'direct'}
+                      disabled={busy} onChange={() => setMode('direct')} />
+                    <span>直接对话</span>
+                  </label>
                 </div>
-                <fieldset aria-label="知识库文件" className="ai-knowledge-files" disabled={busy || !libraryView.loaded}>
-                  <div className="ai-knowledge-actions">
-                    <button type="button" disabled={grounding === 'direct' || !vectorConfigured || !scopedCount} onClick={() => void buildIndex()}>重建向量索引</button>
-                    <span className="ai-muted">{usablePapers.length} 份可检索 · 已选范围 {scopedCount} 份</span>
+                {grounding === 'library' ? (
+                  <div className="ai-rag-mode" role="group" aria-label="文献检索模式">
+                    <button type="button" aria-pressed={ragMode === 'hybrid'} disabled={busy}
+                      title="标准检索（Hybrid）" onClick={() => setRagMode('hybrid')}>标准检索</button>
+                    <button type="button" aria-pressed={ragMode === 'hypergraph'} disabled={busy}
+                      title="超图推理（HyperGraph）" onClick={() => setRagMode('hypergraph')}>
+                      <Network size={13} aria-hidden="true" />超图推理
+                    </button>
                   </div>
-                  <p className="ai-muted">{provider?.embeddingModel
-                    ? `${cloudKnowledge ? '云端 Milvus' : '本地 SQLite 持久化向量'} · ${provider.embeddingModel}`
-                    : cloudKnowledge ? '云端 Milvus · 尚未配置 Embedding 模型，暂不可检索。'
-                      : '当前使用本地全文检索；配置 embedding 模型后启用语义向量检索。'}</p>
-                  {cloudKnowledge ? <p className="ai-muted">加密文献不加入云端检索；需要时请切换本地模式。</p> : null}
-                  <p className="ai-muted">移除文件只影响 AI 知识库，文献库中的文献仍会保留，可随时重新加入。</p>
-                  {!knowledgePapers.length ? <p className="ai-muted">知识库还没有文件。添加 PDF 后会保存到本地文献库并建立索引；仅打开阅读的文件不会自动加入。</p> : <>
-                    <div className="ai-knowledge-scope" role="group" aria-label="问答范围">
-                      <label><input type="radio" name="knowledge-scope" checked={scope === 'all'} disabled={grounding === 'direct'} onChange={() => setScope('all')} />全部可检索文献</label>
-                      <label><input type="radio" name="knowledge-scope" checked={scope === 'selected'} disabled={grounding === 'direct'} onChange={() => setScope('selected')} />指定文件（可多选）</label>
+                ) : null}
+                {!busy && messages.some((message) => message.role === 'assistant' && !message.streaming) ? (
+                  <button className="ai-follow-up" type="button" onClick={continueQuestion}>继续提问</button>
+                ) : null}
+                <details className="ai-knowledge-disclosure" open={knowledgeOpen}
+                  onToggle={(event) => setKnowledgeOpen(event.currentTarget.open)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && knowledgeOpen) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      closeKnowledge();
+                    }
+                  }}>
+                  <summary ref={knowledgeTrigger}>
+                    <span><BookOpen size={15} aria-hidden="true" />知识库与检索范围</span>
+                    <small>{grounding === 'direct' ? '当前未使用' : `${scope === 'all' ? '全部' : '已选'} ${scopedCount} 份 · ${ragMode === 'hypergraph' ? '超图推理' : knowledgeLabel}`}</small>
+                  </summary>
+                  <div className={`ai-knowledge-popover${knowledgePane === 'graph' ? ' ai-knowledge-popover-graph' : ''}`}>
+                    <div className="ai-knowledge-heading">
+                      <div className="ai-knowledge-panes" role="group" aria-label="知识库管理页面">
+                        <button type="button" aria-pressed={knowledgePane === 'files'} onClick={() => setKnowledgePane('files')}>知识库文件</button>
+                        <button type="button" aria-pressed={knowledgePane === 'graph'} onClick={() => setKnowledgePane('graph')}>
+                          <Network size={14} aria-hidden="true" />超图索引
+                        </button>
+                      </div>
+                      <button type="button" aria-label="关闭知识库" onClick={closeKnowledge}><X size={15} aria-hidden="true" /></button>
                     </div>
-                    <input type="search" aria-label="搜索知识库文件" placeholder="按论文标题或文件名查找" disabled={grounding === 'direct'} value={fileQuery} onChange={(event) => setFileQuery(event.target.value)} />
-                    <div className="ai-knowledge-list">
-                      {matchingPapers.length ? <BookList compact showHeader={false} label="知识库文献"
-                        items={matchingPapers.map(paperBookItem)} columns={['selection', 'name', 'actions']}
-                        selection={{
-                          selectedKeys: new Set((scope === 'all' ? usablePapers.map((paper) => paper.id) : selectedIds).map((id) => `paper:${id}`)),
-                          nameSelects: true,
-                          itemLabel: (item) => `选择知识库文件 ${item.name}`,
-                          isDisabled: ({ source: paper }) => grounding === 'direct' || !hasKnowledgeText(paper) || (cloudKnowledge && encryptedIds.has(paper.id)),
-                          onChange: ({ source: paper }, checked) => {
-                            setSelectedPaperIds((ids) => {
-                              const previous = scope === 'all' ? usablePapers.map((item) => item.id) : ids;
-                              return checked ? [...new Set([...previous, paper.id])] : previous.filter((id) => id !== paper.id);
-                            });
-                            setScope('selected');
-                          },
-                        }}
-                        renderNameDetails={({ source: paper }) => <>
-                          <small>{paper.pageCount} 页 · {hasKnowledgeText(paper) ? '文本可检索' : paper.indexStatus === 'pending' ? '正在建立索引' : '没有可检索文本，请重新索引或补充摘要'}</small>
-                          {activity.indexingPaperIds?.includes(paper.id) ? <small>正在生成向量…</small> : activity.indexedPaperIds?.includes(paper.id) ? <small>向量已建立</small> : null}
-                          {activity.knowledgeErrors?.[paper.id] ? <small className="settings-error">{activity.knowledgeErrors[paper.id]}</small> : null}
-                        </>}
-                        renderActions={({ source: paper, name }) => <button type="button" aria-label={`移除知识库文件 ${name}`}
-                          title="仅从 AI 知识库移除，保留文献库中的文献" onClick={() => void changeKnowledge(paper, false)}><Trash2 size={14} aria-hidden="true" />移除</button>} /> : null}
-                      {!matchingPapers.length ? <p className="ai-muted">没有匹配的知识库文件。</p> : null}
-                    </div>
-                  </>}
-                  {removedPapers.length ? <details className="ai-knowledge-removed">
-                    <summary>已移除文件（{removedPapers.length}）</summary>
-                    <div className="ai-knowledge-list">
-                      <BookList compact showHeader={false} label="已移除的知识库文献"
-                        items={removedPapers.map(paperBookItem)} columns={['name', 'actions']}
-                        renderNameDetails={() => <small>仍保存在文献库中</small>}
-                        renderActions={({ source: paper, name }) => <button type="button" aria-label={`重新加入知识库文件 ${name}`}
-                          onClick={() => void changeKnowledge(paper, true)}><Plus size={14} aria-hidden="true" />重新加入</button>} />
-                    </div>
-                  </details> : null}
-                    {grounding === 'library' && scope === 'selected' && !scopedCount && knowledgePapers.length ? <p className="ai-muted">请选择至少一份有可检索文本的文件。</p> : null}
-                </fieldset>
+                    {knowledgePane === 'files' ? <fieldset aria-label="知识库文件" className="ai-knowledge-files" disabled={busy || !libraryView.loaded}>
+                      <div className="ai-knowledge-actions">
+                        <button type="button" disabled={grounding === 'direct' || !canBuildIndex || !scopedCount}
+                          onClick={() => void buildIndex()}>重建{indexLabel}</button>
+                        <span className="ai-muted">{usablePapers.length} 份可检索 · 已选范围 {scopedCount} 份</span>
+                      </div>
+                      <p className="ai-muted">{cloudKnowledge
+                        ? provider?.embeddingModel ? `云端 Milvus 向量检索 · ${provider.embeddingModel}`
+                          : '云端 Milvus · 尚未配置 Embedding 模型，暂不可检索。'
+                        : provider?.embeddingModel ? `本地混合检索 · SQLite BM25 与向量结果通过 RRF 合并 · ${provider.embeddingModel}`
+                          : '当前使用 SQLite BM25 全文检索。配置 Embedding 模型后，可用 RRF 合并全文与向量结果。'}</p>
+                      {cloudKnowledge ? <p className="ai-muted">加密文献不加入云端检索；需要时请切换本地模式。</p> : null}
+                      {milvusConfigured && ragMode === 'hypergraph' ? <p className="ai-muted">超图推理使用本地检索。切回标准检索可管理 Milvus 向量索引。</p> : null}
+                      <p className="ai-muted">移除文件只影响 AI 知识库，文献库中的文献仍会保留，可随时重新加入。</p>
+                      {!knowledgePapers.length ? <p className="ai-muted">知识库还没有文件。添加 PDF 后会保存到本地文献库并建立索引；仅打开阅读的文件不会自动加入。</p> : <>
+                        <div className="ai-knowledge-scope" role="group" aria-label="问答范围">
+                          <label><input type="radio" name="knowledge-scope" checked={scope === 'all'} disabled={grounding === 'direct'} onChange={() => setScope('all')} />全部可检索文献</label>
+                          <label><input type="radio" name="knowledge-scope" checked={scope === 'selected'} disabled={grounding === 'direct'} onChange={() => setScope('selected')} />指定文件（可多选）</label>
+                        </div>
+                        <input type="search" aria-label="搜索知识库文件" placeholder="按论文标题或文件名查找"
+                          disabled={grounding === 'direct'} value={fileQuery} onChange={(event) => setFileQuery(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) event.preventDefault();
+                          }} />
+                        <div className="ai-knowledge-list">
+                          {matchingPapers.length ? <BookList compact showHeader={false} label="知识库文献"
+                            items={matchingPapers.map(paperBookItem)} columns={['selection', 'name', 'actions']}
+                            selection={{
+                              selectedKeys: new Set((scope === 'all' ? usablePapers.map((paper) => paper.id) : selectedIds).map((id) => `paper:${id}`)),
+                              nameSelects: true,
+                              itemLabel: (item) => `选择知识库文件 ${item.name}`,
+                              isDisabled: ({ source: paper }) => grounding === 'direct' || !hasKnowledgeText(paper) || (cloudKnowledge && encryptedIds.has(paper.id)),
+                              onChange: ({ source: paper }, checked) => {
+                                setSelectedPaperIds((ids) => {
+                                  const previous = scope === 'all' ? usablePapers.map((item) => item.id) : ids;
+                                  return checked ? [...new Set([...previous, paper.id])] : previous.filter((id) => id !== paper.id);
+                                });
+                                setScope('selected');
+                              },
+                            }}
+                            renderNameDetails={({ source: paper }) => <>
+                              <small>{paper.pageCount} 页 · {hasKnowledgeText(paper) ? '文本可检索' : paper.indexStatus === 'pending' ? '正在建立索引' : '没有可检索文本，请重新索引或补充摘要'}</small>
+                              {activity.indexingPaperIds?.includes(paper.id) ? <small>正在构建知识库索引…</small>
+                                : activity.indexedPaperIds?.includes(paper.id) ? <small>知识库索引已建立</small> : null}
+                              {activity.knowledgeErrors?.[paper.id] ? <small className="settings-error">{activity.knowledgeErrors[paper.id]}</small> : null}
+                            </>}
+                            renderActions={({ source: paper, name }) => <button type="button" aria-label={`移除知识库文件 ${name}`}
+                              title="仅从 AI 知识库移除，保留文献库中的文献" onClick={() => void changeKnowledge(paper, false)}><Trash2 size={14} aria-hidden="true" />移除</button>} /> : null}
+                          {!matchingPapers.length ? <p className="ai-muted">没有匹配的知识库文件。</p> : null}
+                        </div>
+                      </>}
+                      {removedPapers.length ? <details className="ai-knowledge-removed">
+                        <summary>已移除文件（{removedPapers.length}）</summary>
+                        <div className="ai-knowledge-list">
+                          <BookList compact showHeader={false} label="已移除的知识库文献"
+                            items={removedPapers.map(paperBookItem)} columns={['name', 'actions']}
+                            renderNameDetails={() => <small>仍保存在文献库中</small>}
+                            renderActions={({ source: paper, name }) => <button type="button" aria-label={`重新加入知识库文件 ${name}`}
+                              onClick={() => void changeKnowledge(paper, true)}><Plus size={14} aria-hidden="true" />重新加入</button>} />
+                        </div>
+                      </details> : null}
+                      {grounding === 'library' && scope === 'selected' && !scopedCount && knowledgePapers.length ? <p className="ai-muted">请选择至少一份有可检索文本的文件。</p> : null}
+                    </fieldset> : knowledgeOpen ? <HypergraphPanel key={JSON.stringify([...graphPaperIds].sort())} ai={ai} paperIds={graphPaperIds}
+                      paperTitle={(id) => {
+                        const paper = library.getPaper(id);
+                        return paper?.metadata.title || paper?.fileName;
+                      }}
+                      canBuild={configured} disabled={(busy && !graphBuilding) || !libraryView.loaded}
+                      configurationKey={graphConfiguration}
+                      onOpenClaim={(paperId, page) => {
+                        closeKnowledge();
+                        void openSource({ paperId, page });
+                      }} /> : null}
+                  </div>
+                </details>
+                {onAddPdfs ? <button className="ai-add-pdf" type="button" disabled={busy || !libraryView.loaded} onClick={() => {
+                  setKnowledgePane('files');
+                  setKnowledgeOpen(true);
+                  void addPdfs();
+                }}><Plus size={14} aria-hidden="true" />添加本地 PDF</button> : null}
               </div>
-            </details>
-            {onAddPdfs ? <button className="ai-add-pdf" type="button" disabled={busy || !libraryView.loaded} onClick={() => {
-              setKnowledgeOpen(true);
-              void addPdfs();
-            }}><Plus size={14} aria-hidden="true" />添加本地 PDF</button> : null}
-            <small className="ai-draft-count">{visibleDraft.length} / 4000</small>
-          </div>
+              <div className="ai-composer-actions">
+                <ConversationUsage messages={messages} contextWindow={modelAvailable ? provider?.contextWindow : undefined}
+                  providerName={provider?.name} model={selectedModel} />
+                <small className="ai-draft-count">{visibleDraft.length} / {maxQuestionLength}</small>
+                {pending || activity.asking
+                  ? <button type="button" className="ai-stop-answer" onClick={cancel}><Square size={14} aria-hidden="true" />取消回答</button>
+                  : <button type="submit" className="primary-action" disabled={!questionReady || busy || !visibleDraft.trim()}>
+                      <Send size={15} aria-hidden="true" />{grounding === 'direct' ? '发送问题' : '检索并提问'}
+                    </button>}
+              </div>
+            </div>
+          </form>
           <p className="ai-assistant-privacy">
             <ShieldCheck size={14} aria-hidden="true" />相关摘录、对话历史和问题会发送给所选厂商。锁定的文献不参与检索。
           </p>
@@ -708,6 +801,114 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
 
 function lastUserId(messages: AiChatMessage[]): number | undefined {
   return messages.filter((message) => message.role === 'user').at(-1)?.id;
+}
+
+function AssistantAnswer({ message, thinkingStartedAt, onOpenSource, onOpenHypergraph }: {
+  message: AiChatMessage;
+  thinkingStartedAt?: number;
+  onOpenSource(source: Pick<AiSource, 'paperId' | 'page'>): void;
+  onOpenHypergraph(): void;
+}) {
+  const graph = message.graphContext;
+  const retrieval = message.retrieval === 'local-hypergraph' && graph
+    ? `本地超图检索（命中 ${graph.entities.length} 个实体 · ${graph.hyperedges.length} 条论断）`
+    : message.retrieval && retrievalLabels[message.retrieval];
+  const metadata = [message.providerName, message.model, retrieval]
+    .filter(Boolean).join(' · ');
+  const hasAnswer = Boolean(message.content.trim());
+  return (
+    <article className="ai-chat-answer-main" aria-label="助手消息">
+      {metadata ? <header className="ai-message-meta">{metadata}</header> : null}
+      {message.reasoning ? (
+        <ThinkingBlock reasoning={message.reasoning} thinkingStartedAt={thinkingStartedAt}
+          isThinking={Boolean(message.streaming && !hasAnswer && thinkingStartedAt !== undefined)}
+          thinkingDurationMs={message.thinkingDurationMs} />
+      ) : null}
+      {message.error ? <p className="settings-error" role="alert">{message.error}</p> : null}
+      {hasAnswer ? <div className="ai-answer-text">{message.content}</div> : null}
+      {message.retrievalNotice ? (
+        <div className="ai-hypergraph-notice">
+          <span>{message.retrievalNotice}</span>
+          <button type="button" onClick={onOpenHypergraph}>查看超图索引</button>
+        </div>
+      ) : null}
+      {message.streaming && !hasAnswer && !message.reasoning ? <p className="ai-working-message" role="status">
+        {message.contextKey === 'direct' ? '正在生成回答…' : '正在检索文献并生成回答…'}
+      </p> : null}
+      {message.sources?.length ? (
+        <details className="ai-sources-panel">
+          <summary><BookOpen size={15} aria-hidden="true" /><span>{message.sources.length} 条来源</span></summary>
+          <div className="ai-source-list" aria-label="回答来源">
+            {message.sources.map((source) => (
+              <button key={source.label} type="button" className="ai-source-card"
+                aria-label={`${source.label} ${source.title} 第 ${source.page} 页`}
+                onClick={() => onOpenSource(source)}>
+                <span className="ai-source-heading"><strong>{source.label}</strong><span>第 {source.page} 页</span></span>
+                <span className="ai-source-title">{source.title}</span>
+                <span className="ai-source-excerpt">{source.excerpt}</span>
+              </button>
+            ))}
+          </div>
+        </details>
+      ) : null}
+      {graph ? (
+        <HypergraphReasoning context={graph} paperTitle={(id) => message.sources?.find((source) => source.paperId === id)?.title}
+          onOpenClaim={(paperId, page) => onOpenSource({ paperId, page })} />
+      ) : null}
+      <AiMessageFooter text={message.error ? undefined : message.content} usage={message.usage} streaming={message.streaming} />
+    </article>
+  );
+}
+
+function ConversationUsage({ messages, contextWindow, providerName, model }: {
+  messages: AiChatMessage[];
+  contextWindow?: number;
+  providerName?: string;
+  model: string;
+}) {
+  let totals: AiTokenUsage | undefined;
+  let latestUsage: AiTokenUsage | undefined;
+  for (const message of messages) {
+    const { usage } = message;
+    if (message.role !== 'assistant' || !usage) continue;
+    totals = {
+      promptTokens: (totals?.promptTokens ?? 0) + usage.promptTokens,
+      completionTokens: (totals?.completionTokens ?? 0) + usage.completionTokens,
+      totalTokens: (totals?.totalTokens ?? 0) + usage.totalTokens,
+      estimated: Boolean(totals?.estimated || usage.estimated),
+    };
+    // A model switch keeps cumulative costs but a different model's last input
+    // is only useful against the window for which it was counted.
+    if ((!message.providerName || message.providerName === providerName) && (!message.model || message.model === model)) {
+      latestUsage = usage;
+    }
+  }
+  if (!totals) return null;
+
+  const tokenDetails = `累计输入 ${totals.promptTokens.toLocaleString('zh-CN')} · 累计输出 ${totals.completionTokens.toLocaleString('zh-CN')} · 合计 ${totals.totalTokens.toLocaleString('zh-CN')}${totals.estimated ? ' · 含估算' : ''}`;
+  return (
+    <div className="ai-conversation-metrics">
+      <span className="ai-conversation-usage" role="group" aria-label={`本会话 Token：${tokenDetails}`} title={tokenDetails}>
+        本会话 <strong>{totals.estimated ? '~' : ''}{formatTokenCount(totals.totalTokens)} tokens</strong>
+      </span>
+      {latestUsage && contextWindow && Number.isFinite(contextWindow) && contextWindow > 0
+        ? <ContextUsage usage={latestUsage} contextWindow={contextWindow} /> : null}
+    </div>
+  );
+}
+
+function ContextUsage({ usage, contextWindow }: { usage: AiTokenUsage; contextWindow: number }) {
+  const ratio = usage.promptTokens / contextWindow;
+  const warning = ratio > 0.8;
+  const label = `上下文 ${usage.estimated ? '~' : ''}${Math.round(ratio * 100)}%`;
+  const detail = `${label} · 此模型最近一轮输入 ${usage.promptTokens.toLocaleString('zh-CN')} / ${contextWindow.toLocaleString('zh-CN')} Token${warning ? ' · 接近上下文上限' : ''}`;
+  return (
+    <span className={`ai-context-usage${warning ? ' is-warning' : ''}`} title={detail}>
+      <progress aria-label="最近一轮上下文占用" aria-valuetext={detail}
+        max={contextWindow} value={Math.min(usage.promptTokens, contextWindow)} />
+      <span aria-hidden="true">{label}</span>
+    </span>
+  );
 }
 
 function hasKnowledgeText(paper: Paper): boolean {

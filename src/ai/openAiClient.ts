@@ -7,26 +7,38 @@ import {
   type AiStreamTransport,
   type AiTransport,
 } from './aiTransport';
+import { createThinkingTagParser } from './thinkingTagParser';
 
 export type AiMessage = {
   role: 'system' | 'user' | 'assistant';
   content: string;
 };
 
-export type AiCompletionOptions = {
-  signal?: AbortSignal;
-  transport?: AiTransport;
-  timeoutMs?: number;
+export type AiTokenUsage = {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  reasoningTokens?: number;
+  cachedTokens?: number;
+  estimated?: boolean;
 };
 
-export type AiStreamOptions = {
+type AiResponseOptions = {
   signal?: AbortSignal;
-  transport?: AiStreamTransport;
   timeoutMs?: number;
+  /** Reasoning supplied by the provider, kept out of the answer. */
+  onReasoning?(text: string): void;
+  onUsage?(usage: AiTokenUsage): void;
+};
+
+export type AiCompletionOptions = AiResponseOptions & {
+  transport?: AiTransport;
+};
+
+export type AiStreamOptions = AiResponseOptions & {
+  transport?: AiStreamTransport;
   /** Visible answer text, delivered as the provider produces it. */
   onDelta?(text: string): void;
-  /** Chain-of-thought text from reasoning models, kept out of the answer. */
-  onReasoning?(text: string): void;
 };
 
 /** Default chat budget. Reasoning models routinely need more than a minute. */
@@ -76,25 +88,23 @@ export async function requestCompletion(
   messages: AiMessage[],
   options: AiCompletionOptions = {},
 ): Promise<string> {
-  const { apiKey, url, body } = prepareCompletion(provider, key, messages, options.signal);
-  // Alibaba's hybrid-thinking Qwen3.8-27B defaults to thinking mode, which its
-  // synchronous endpoint rejects. Streaming calls may keep thinking enabled.
-  const aliyunQwen = /(?:^|\.)(?:maas|dashscope)\.aliyuncs\.com$/i.test(new URL(url).hostname)
-    && /^qwen3\.8-27b(?:-|$)/i.test(provider.model.trim());
-  const parsed = await requestAiJson(url, apiKey, {
-    ...body, stream: false, ...(aliyunQwen ? { enable_thinking: false } : {}),
-  }, { ...options, timeoutMs: options.timeoutMs ?? CHAT_TIMEOUT_MS });
-  const choices = isRecord(parsed) && Array.isArray(parsed.choices) ? parsed.choices : [];
-  const message = isRecord(choices[0]) && isRecord(choices[0].message) ? choices[0].message : null;
-  const content = typeof message?.content === 'string' ? message.content : '';
+  const { apiKey, url, body } = prepareCompletion(provider, key, messages, false, options.signal);
+  const parsed = await requestAiJson(url, apiKey, body, { ...options, timeoutMs: options.timeoutMs ?? CHAT_TIMEOUT_MS });
+  const choice = firstChoice(parsed);
+  const message = isRecord(choice?.message) ? choice.message : null;
+  let content = '';
+  let reasoning = readReasoning(message);
+  const parser = createThinkingTagParser((text) => { content += text; }, (text) => { reasoning += text; });
+  if (typeof message?.content === 'string') parser.push(message.content);
+  parser.flush();
+  if (options.signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
   if (!content.trim()) {
-    // A reasoning model that spent its whole budget thinking returns an empty
-    // answer with a populated thinking field; that needs a different fix than a
-    // provider which cannot serve Chat Completions at all.
-    throw new Error(typeof message?.reasoning_content === 'string' && message.reasoning_content.trim()
-      ? 'AI 模型只返回了思考内容，没有正式回答。请换用非推理模型或提高模型的输出长度上限。'
-      : 'AI 服务未返回可用文本，请确认模型支持 Chat Completions 文本输出。');
+    if (reasoning.trim()) throw thinkingOnlyError();
+    throw new Error('AI 服务未返回可用文本，请确认模型支持 Chat Completions 文本输出。');
   }
+  if (reasoning) options.onReasoning?.(redact(reasoning, apiKey));
+  if (options.signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
+  options.onUsage?.(readUsage(parsed) ?? estimateTokenUsage(messages, content, reasoning));
   return redact(content, apiKey);
 }
 
@@ -109,30 +119,74 @@ export async function streamCompletion(
   messages: AiMessage[],
   options: AiStreamOptions = {},
 ): Promise<string> {
-  const { apiKey, url, body } = prepareCompletion(provider, key, messages, options.signal);
+  const { apiKey, url, body } = prepareCompletion(provider, key, messages, true, options.signal);
   const timeoutMs = options.timeoutMs ?? CHAT_TIMEOUT_MS;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120_000) {
     throw new Error('AI 请求超时必须在 1000 至 120000 毫秒之间。');
   }
   const transport = options.transport ?? createAiStreamTransport();
-  let status = 0;
+  let includeUsage = true;
+  for (;;) {
+    let status = 0;
+    let errorBody = '';
+    let acceptingEvents = true;
+    const response = createStreamResponse(apiKey, options);
+    try {
+      await transport({
+        url, apiKey, timeoutMs, requestId: crypto.randomUUID(),
+        body: includeUsage ? { ...body, stream_options: { include_usage: true } } : body,
+      }, (event) => {
+        if (!acceptingEvents || options.signal?.aborted) return;
+        if (event.kind === 'status') status = event.status;
+        else if (event.kind === 'chunk') {
+          if (status >= 200 && status < 300) response.consume(event.data);
+          else errorBody = (errorBody + event.data).slice(0, 4000);
+        }
+      }, options.signal);
+    } catch (error) {
+      throw normalizeAiTransportError(error);
+    } finally {
+      acceptingEvents = false;
+    }
+    if (options.signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
+    if (!Number.isInteger(status) || status < 100 || status > 599) throw new Error('AI 服务返回了无效的响应。');
+    if (includeUsage && (status === 400 || status === 422) && !response.started()) {
+      // Some compatible gateways reject stream_options or omit the offending field from their error.
+      includeUsage = false;
+      continue;
+    }
+    if (status < 200 || status >= 300) throw httpError(status, errorBody, apiKey);
+    return response.finish(messages);
+  }
+}
+
+function createStreamResponse(apiKey: string, options: AiStreamOptions) {
   let buffer = '';
   let failure: Error | null = null;
   let content = '';
   let reasoning = '';
-  let errorBody = '';
-  const answerOutput = createStreamRedactor(apiKey, options.onDelta);
-  const reasoningOutput = createStreamRedactor(apiKey, options.onReasoning);
-  const consume = (text: string) => {
-    if (status && (status < 200 || status >= 300)) {
-      // Error bodies are not server-sent events; keep them for the message.
-      errorBody = (errorBody + text).slice(0, 4000);
-      return;
-    }
-    buffer += text;
-    const { payloads, rest } = readSseEvents(buffer);
+  let usage: AiTokenUsage | undefined;
+  let started = false;
+  const answerOutput = createStreamRedactor(apiKey, (text) => {
+    if (!options.signal?.aborted) options.onDelta?.(text);
+  });
+  const reasoningOutput = createStreamRedactor(apiKey, (text) => {
+    if (!options.signal?.aborted) options.onReasoning?.(text);
+  });
+  const acceptReasoning = (text: string) => {
+    reasoning += text;
+    reasoningOutput.push(text);
+  };
+  const parser = createThinkingTagParser((text) => {
+    content += text;
+    answerOutput.push(text);
+  }, acceptReasoning);
+
+  function consume(text: string) {
+    const { payloads, rest } = readSseEvents(buffer + text);
     buffer = rest;
     for (const payload of payloads) {
+      if (failure || options.signal?.aborted) break;
       if (payload === '[DONE]') continue;
       let parsed: unknown;
       try {
@@ -142,48 +196,42 @@ export async function streamCompletion(
       }
       if (!isRecord(parsed)) continue;
       if (parsed.error !== undefined && parsed.error !== null) {
-        failure ??= withProviderDetail(new Error('AI 服务在流式响应中返回了错误。'), payload, apiKey);
-        continue;
+        failure = withProviderDetail(new Error('AI 服务在流式响应中返回了错误。'), payload, apiKey);
+        break;
       }
-      const choice = Array.isArray(parsed.choices) && isRecord(parsed.choices[0]) ? parsed.choices[0] : null;
+      usage = readUsage(parsed) ?? usage;
+      const choice = firstChoice(parsed);
       const delta = isRecord(choice?.delta) ? choice.delta : isRecord(choice?.message) ? choice.message : null;
       const chunk = typeof delta?.content === 'string' ? delta.content : '';
-      const thought = typeof delta?.reasoning_content === 'string' ? delta.reasoning_content
-        : typeof delta?.reasoning === 'string' ? delta.reasoning : '';
-      if (chunk) {
-        content += chunk;
-        answerOutput.push(chunk);
-      }
-      if (thought) {
-        reasoning += thought;
-        reasoningOutput.push(thought);
-      }
+      const thought = readReasoning(delta);
+      if (chunk || thought || usage) started = true;
+      if (thought) acceptReasoning(thought);
+      if (chunk && !options.signal?.aborted) parser.push(chunk);
     }
+  }
+
+  return {
+    consume,
+    started: () => started,
+    finish(messages: AiMessage[]) {
+      if (buffer && !failure) consume('\n\n');
+      if (options.signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
+      if (failure) throw failure;
+      parser.flush();
+      if (!content.trim()) {
+        if (reasoning.trim()) throw thinkingOnlyError();
+        if (usage) throw new Error('AI 服务完成了流式响应，但没有返回正式回答。请检查模型配置或提高最大输出 Token。');
+        // The caller can try non-streaming when a compatible gateway sends no events.
+        throw Object.assign(new Error('AI 服务没有返回任何回答内容，请确认模型支持流式 Chat Completions 输出。'), { code: 'AI_STREAM_EMPTY' });
+      }
+      answerOutput.flush();
+      if (options.signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
+      reasoningOutput.flush();
+      if (options.signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
+      options.onUsage?.(usage ?? estimateTokenUsage(messages, content, reasoning));
+      return redact(content, apiKey);
+    },
   };
-  try {
-    await transport({ url, apiKey, body: { ...body, stream: true }, timeoutMs, requestId: crypto.randomUUID() },
-      (event) => {
-        if (options.signal?.aborted) return;
-        if (event.kind === 'status') status = event.status;
-        else if (event.kind === 'chunk') consume(event.data);
-      }, options.signal);
-  } catch (error) {
-    throw normalizeAiTransportError(error);
-  }
-  if (options.signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
-  if (!Number.isInteger(status) || status < 100 || status > 599) throw new Error('AI 服务返回了无效的响应。');
-  if (status < 200 || status >= 300) throw httpError(status, errorBody, apiKey);
-  if (failure) throw failure;
-  if (!content.trim()) {
-    if (reasoning.trim()) throw new Error('AI 模型只返回了思考内容，没有正式回答。请换用非推理模型或提高模型的输出长度上限。');
-    // A service that answers a streaming request with a non-event body yields
-    // nothing here. The tag lets the caller retry once without streaming
-    // instead of reporting an empty answer.
-    throw Object.assign(new Error('AI 服务没有返回任何回答内容，请确认模型支持流式 Chat Completions 输出。'), { code: 'AI_STREAM_EMPTY' });
-  }
-  answerOutput.flush();
-  reasoningOutput.flush();
-  return redact(content, apiKey);
 }
 
 /**
@@ -269,7 +317,7 @@ export async function requestAiJson(
   return parsed;
 }
 
-function prepareCompletion(provider: AiProviderProfile, key: string, messages: AiMessage[], signal?: AbortSignal) {
+function prepareCompletion(provider: AiProviderProfile, key: string, messages: AiMessage[], stream: boolean, signal?: AbortSignal) {
   if (signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
   const apiKey = key.trim();
   if (!apiKey || /[\u0000-\u001f\u007f]/.test(apiKey)) throw new Error('请填写有效的 API Key。');
@@ -280,7 +328,76 @@ function prepareCompletion(provider: AiProviderProfile, key: string, messages: A
     !['system', 'user', 'assistant'].includes(message.role) || typeof message.content !== 'string')) {
     throw new Error('AI 请求必须包含有效的文本消息。');
   }
-  return { apiKey, url, body: { model, messages: messages.map(({ role, content }) => ({ role, content })) } };
+  const body: Record<string, unknown> = { model, messages: messages.map(({ role, content }) => ({ role, content })), stream };
+  const { maxTokens, temperature, thinkingMode } = provider;
+  if (typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) && maxTokens > 0) body.max_tokens = maxTokens;
+  if (typeof temperature === 'number' && temperature >= 0 && temperature <= 2) body.temperature = temperature;
+
+  const alibaba = /(?:^|\.)(?:maas|dashscope(?:-intl)?)\.aliyuncs\.com$/i.test(new URL(url).hostname);
+  const qwen27b = /^qwen3\.8-27b(?:-|$)/i.test(model);
+  const hybridQwen = qwen27b || /^qwen(?:4-max|3\.8-(?:max(?:-0902)?|flash)|3\.[5-7]-(?:plus|flash)(?:-\d{4}-\d{2}-\d{2})?|3\.7-max|-(?:plus(?:-latest)?|flash))$/i.test(model);
+  if (alibaba && hybridQwen) {
+    if (thinkingMode === 'enabled' || thinkingMode === 'disabled') body.enable_thinking = thinkingMode === 'enabled';
+    // This deployment's synchronous endpoint rejects its default thinking mode.
+    else if (!stream && qwen27b) body.enable_thinking = false;
+  }
+  return { apiKey, url, body };
+}
+
+function firstChoice(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value) || !Array.isArray(value.choices) || !isRecord(value.choices[0])) return null;
+  return value.choices[0];
+}
+
+function readReasoning(value: Record<string, unknown> | null): string {
+  if (typeof value?.reasoning_content === 'string' && value.reasoning_content) return value.reasoning_content;
+  return typeof value?.reasoning === 'string' ? value.reasoning : '';
+}
+
+function thinkingOnlyError(): Error {
+  return new Error('AI 模型只返回了思考内容，没有正式回答。请换用非推理模型或提高模型的输出长度上限。');
+}
+
+function count(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function readUsage(value: unknown): AiTokenUsage | undefined {
+  if (!isRecord(value) || !isRecord(value.usage)) return undefined;
+  const usage = value.usage;
+  const promptTokens = count(usage.prompt_tokens);
+  const completionTokens = count(usage.completion_tokens);
+  if (promptTokens === undefined || completionTokens === undefined) return undefined;
+  const reasoningTokens = isRecord(usage.completion_tokens_details) ? count(usage.completion_tokens_details.reasoning_tokens) : undefined;
+  const cachedTokens = isRecord(usage.prompt_tokens_details) ? count(usage.prompt_tokens_details.cached_tokens) : undefined;
+  return {
+    promptTokens, completionTokens, totalTokens: count(usage.total_tokens) ?? promptTokens + completionTokens,
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+  };
+}
+
+const cjkCharacter = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+function approximateTokens(text: string): number {
+  let cjk = 0;
+  let other = 0;
+  for (const character of text) {
+    if (cjkCharacter.test(character)) cjk += 1;
+    else other += 1;
+  }
+  return cjk / 1.5 + other / 4;
+}
+
+/** Approximates content without the provider's tokenizer or per-message overhead. */
+export function estimateTokenUsage(messages: readonly Pick<AiMessage, 'content'>[], answer: string, reasoning = ''): AiTokenUsage {
+  const promptTokens = Math.ceil(messages.reduce((sum, message) => sum + approximateTokens(message.content), 0));
+  const reasoningEstimate = approximateTokens(reasoning);
+  const completionTokens = Math.ceil(approximateTokens(answer) + reasoningEstimate);
+  return {
+    promptTokens, completionTokens, totalTokens: promptTokens + completionTokens, estimated: true,
+    ...(reasoningEstimate > 0 ? { reasoningTokens: Math.ceil(reasoningEstimate) } : {}),
+  };
 }
 
 function redact(text: string, apiKey: string): string {
@@ -365,6 +482,7 @@ function httpError(status: number, body?: string, apiKey = ''): Error {
     401: 'API Key 无效或已过期，请检查凭据。',
     403: '当前 API Key 没有调用该模型的权限。',
     404: '未找到 AI 接口或模型，请检查服务地址和模型名称。Base URL 通常需要包含版本前缀，例如 https://api.example.com/v1。',
+    422: 'AI 服务拒绝了请求参数，请检查模型名称和服务配置。',
     429: 'AI 服务请求过于频繁或已达到限额，请稍后重试并检查配额。',
   };
   const hint = messages[status] ?? (status >= 300 && status < 400

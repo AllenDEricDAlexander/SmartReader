@@ -1,6 +1,9 @@
 import { ArrowUp, BookOpen, RotateCcw, Settings, Sparkles, Square } from 'lucide-react';
 import { Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { AiMessageFooter } from '../ai/AiMessageFooter';
+import { ThinkingBlock, createThinkingTimer } from '../ai/ThinkingBlock';
 import type { AiService, ReaderAiAnswer } from '../ai/aiService';
+import type { AiTokenUsage } from '../ai/openAiClient';
 import type { ReaderAiScope } from '../ai/readerSources';
 import { useLibraryView } from '../app/ResearchContext';
 import type { DocumentSession } from '../documents/documentModels';
@@ -9,6 +12,7 @@ import { ReaderDrawer } from './ReaderDrawer';
 import './readerAiDrawer.css';
 
 export type ReaderAiTurn = { question: string; context: string; answer: ReaderAiAnswer };
+type PendingReaderAiTurn = ReaderAiTurn & { thinkingStartedAt?: number };
 
 type ReaderAiDrawerProps = {
   ai: AiService;
@@ -39,14 +43,24 @@ export function ReaderAiDrawer({
   const ready = session.status === 'ready' && Boolean(session.totalPages);
   const [scope, setScope] = useState<ReaderAiScope>('page');
   const [draft, setDraft] = useState('');
-  const [pending, setPending] = useState<{ question: string; context: string; text: string } | null>(null);
+  const [pending, setPending] = useState<PendingReaderAiTurn | null>(null);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const followAnswer = useRef(true);
 
-  useLayoutEffect(() => () => { request.current?.abort(); }, []);
+  useLayoutEffect(() => {
+    setDraft('');
+    setPending(null);
+    setError(null);
+    followAnswer.current = true;
+    return () => {
+      const controller = request.current;
+      request.current = null;
+      controller?.abort();
+    };
+  }, [session.id]);
   useLayoutEffect(() => {
     input.current?.focus({ preventScroll: true });
   }, [ready, configured]);
@@ -58,15 +72,20 @@ export function ReaderAiDrawer({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const question = draft.trim();
-    if (!configured || !ready || !session.totalPages || request.current || !question) return;
+    if (!provider || !configured || !ready || !session.totalPages || request.current || !question) return;
 
     const controller = new AbortController();
     request.current = controller;
     const { signal } = controller;
+    const isCurrent = () => request.current === controller && !signal.aborted;
+    const thinking = createThinkingTimer();
+    let reasoning = '';
+    let usage: AiTokenUsage | undefined;
+    const { name: providerName, model } = provider;
     const context = scope === 'page' ? `第 ${session.page} 页` : '全文';
     followAnswer.current = true;
     setError(null);
-    setPending({ question, context, text: '' });
+    setPending({ question, context, answer: { text: '', sources: [], providerName, model } });
     setDraft('');
     try {
       const answer = await ai.askAboutDocument(question, {
@@ -77,12 +96,48 @@ export function ReaderAiDrawer({
           { role: 'user', content: previousQuestion }, { role: 'assistant', content: answer.text },
         ]),
         onDelta: (text) => {
-          if (!signal.aborted) setPending((current) => current && { ...current, text: current.text + text });
+          if (!isCurrent() || !text) return;
+          if (text.trim()) thinking.finish();
+          const duration = thinking.durationMs;
+          setPending((current) => current && {
+            ...current,
+            answer: { ...current.answer, text: current.answer.text + text, thinkingDurationMs: duration },
+          });
+        },
+        onReasoning: (chunk) => {
+          if (!isCurrent() || !chunk) return;
+          thinking.start();
+          reasoning += chunk;
+          const receivedReasoning = reasoning;
+          setPending((current) => current && {
+            ...current,
+            thinkingStartedAt: thinking.startedAt,
+            answer: { ...current.answer, reasoning: receivedReasoning },
+          });
+        },
+        onUsage: (nextUsage) => {
+          if (!isCurrent()) return;
+          usage = nextUsage;
+          setPending((current) => current && { ...current, answer: { ...current.answer, usage: nextUsage } });
         },
       });
-      if (!signal.aborted) onAddTurn({ question, context, answer });
+      if (isCurrent()) {
+        onAddTurn({
+          question,
+          context,
+          answer: {
+            ...answer,
+            providerName: answer.providerName ?? providerName,
+            model: answer.model ?? model,
+            reasoning: answer.reasoning ?? (reasoning || undefined),
+            usage: answer.usage ?? usage,
+            // Only a visible streamed answer completes the local timer. Non-streaming replies carry no local duration.
+            thinkingDurationMs: answer.thinkingDurationMs ?? thinking.durationMs,
+          },
+        });
+      }
     } catch (failure) {
-      if (!signal.aborted) {
+      if (isCurrent()) {
         setError(errorMessage(failure));
         setDraft(question);
       }
@@ -95,12 +150,15 @@ export function ReaderAiDrawer({
   }
 
   function stopAnswer() {
-    request.current?.abort();
+    const controller = request.current;
     request.current = null;
+    controller?.abort();
     if (pending) setDraft(pending.question);
     setPending(null);
     input.current?.focus({ preventScroll: true });
   }
+
+  const transcriptTurns = pending ? [...turns, pending] : turns;
 
   return (
     <ReaderDrawer id="reader-ai" title="AI 阅读助手" icon={<Sparkles size={16} aria-hidden="true" />} onClose={onClose}
@@ -118,25 +176,36 @@ export function ReaderAiDrawer({
         const viewport = event.currentTarget;
         followAnswer.current = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 48;
       }}>
-        {turns.map(({ question, context, answer }, index) => <article className="reader-ai-turn" key={index}>
-          <div className="reader-ai-question"><small>{context}</small>{question}</div>
-          <div className="reader-ai-answer">
-            {answer.text.split(/(\[S\d+\])/g).map((part, partIndex) => {
-              const source = answer.sources.find(({ label }) => `[${label}]` === part);
-              return source ? <button key={partIndex} type="button" className="reader-ai-citation"
-                aria-label={`${source.label} 第 ${source.page} 页`} title={`跳到第 ${source.page} 页`}
-                onClick={() => onJumpToPage(source.page)}>{source.label}</button> : <Fragment key={partIndex}>{part}</Fragment>;
-            })}
-          </div>
-          <div className="reader-ai-sources" aria-label="参考页">
-            {answer.sources.map(({ label, page, excerpt }) => <button key={label} type="button" title={excerpt}
-              onClick={() => onJumpToPage(page)}>第 {page} 页</button>)}
-          </div>
-        </article>)}
-        {pending ? <article className="reader-ai-turn">
-          <div className="reader-ai-question"><small>{pending.context}</small>{pending.question}</div>
-          {pending.text ? <div className="reader-ai-answer">{pending.text}</div> : <div role="status">正在读取文档并生成回答…</div>}
-        </article> : null}
+        {transcriptTurns.map(({ question, context, answer }, index) => {
+          const streaming = pending !== null && index === turns.length;
+          const hasAnswer = Boolean(answer.text.trim());
+          const modelLabel = answer.model ?? answer.providerName;
+          return (
+            <article className="reader-ai-turn" key={index}>
+              <div className="reader-ai-question"><small>{context}</small>{question}</div>
+              {modelLabel ? <div className="ai-message-meta" title={answer.providerName}>{modelLabel} · PDF 摘录</div> : null}
+              <ThinkingBlock reasoning={answer.reasoning ?? ''} isThinking={streaming && !hasAnswer}
+                thinkingStartedAt={streaming ? pending?.thinkingStartedAt : undefined} thinkingDurationMs={answer.thinkingDurationMs} />
+              {hasAnswer ? (
+                <div className="reader-ai-answer">
+                  {answer.text.split(/(\[S\d+\])/g).map((part, partIndex) => {
+                    const source = answer.sources.find(({ label }) => `[${label}]` === part);
+                    return source ? <button key={partIndex} type="button" className="reader-ai-citation"
+                      aria-label={`${source.label} 第 ${source.page} 页`} title={`跳到第 ${source.page} 页`}
+                      onClick={() => onJumpToPage(source.page)}>{source.label}</button> : <Fragment key={partIndex}>{part}</Fragment>;
+                  })}
+                </div>
+              ) : streaming && !answer.reasoning ? <div className="reader-ai-waiting" role="status">正在读取文档并生成回答…</div> : null}
+              {answer.sources.length > 0 ? (
+                <div className="reader-ai-sources" aria-label="参考页">
+                  {answer.sources.map(({ label, page, excerpt }) => <button key={label} type="button" title={excerpt}
+                    onClick={() => onJumpToPage(page)}>第 {page} 页</button>)}
+                </div>
+              ) : null}
+              <AiMessageFooter text={answer.text} usage={answer.usage} streaming={streaming} compact />
+            </article>
+          );
+        })}
         {turns.length === 0 && !pending ? <div className="reader-ai-empty">
           <div className="reader-ai-empty-icon"><Sparkles size={22} aria-hidden="true" /></div>
           <h3>向这份 PDF 提问</h3>

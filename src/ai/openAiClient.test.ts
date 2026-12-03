@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AiProviderProfile } from '../library/libraryModels';
 import type { AiHttpRequest, AiHttpResponse, AiStreamTransport } from './aiTransport';
 import {
-  failureStatus, normalizeBaseUrl, providerDetail, readSseEvents, requestCompletion, streamCompletion, type AiMessage,
+  estimateTokenUsage, failureStatus, normalizeBaseUrl, providerDetail, readSseEvents, requestCompletion, streamCompletion, type AiMessage,
 } from './openAiClient';
 
 afterEach(() => vi.useRealTimers());
@@ -31,6 +31,50 @@ describe('OpenAI-compatible client', () => {
     expect(transport.mock.calls[0][0].body).toMatchObject({ stream: false, enable_thinking: false });
     await requestCompletion({ ...provider, model: 'qwen3.8-27b' }, apiKey, messages, { transport });
     expect(transport.mock.calls[1][0].body).not.toHaveProperty('enable_thinking');
+  });
+
+  it('sends configured output budget and zero temperature, keeping context window local', async () => {
+    const transport = vi.fn(async (_request: AiHttpRequest) => response());
+    await requestCompletion({ ...provider, maxTokens: 8192, contextWindow: 128_000, temperature: 0 }, apiKey, messages, { transport });
+    expect(transport.mock.calls[0][0].body).toEqual({ model: provider.model, messages, stream: false, max_tokens: 8192, temperature: 0 });
+  });
+
+  it('honors an explicit thinking mode on a supported Alibaba model', async () => {
+    const transport = vi.fn(async (_request: AiHttpRequest) => response());
+    const qwen = { ...provider, baseUrl: 'https://research.cn-beijing.maas.aliyuncs.com/v1', model: 'qwen3.8-27b' };
+    await requestCompletion({ ...qwen, thinkingMode: 'enabled' }, apiKey, messages, { transport });
+    expect(transport.mock.calls[0][0].body).toMatchObject({ stream: false, enable_thinking: true });
+    await requestCompletion({ ...qwen, model: 'qwen3.8-2.4t-a95b', thinkingMode: 'disabled' }, apiKey, messages, { transport });
+    expect(transport.mock.calls[1][0].body).not.toHaveProperty('enable_thinking');
+    await requestCompletion({ ...qwen, baseUrl: 'https://api.openai.com/v1', thinkingMode: 'disabled' }, apiKey, messages, { transport });
+    expect(transport.mock.calls[2][0].body).not.toHaveProperty('enable_thinking');
+  });
+
+  it('returns the non-streamed answer without inline thinking and reports sanitized reasoning and actual usage', async () => {
+    const reasoning = vi.fn();
+    const usage = vi.fn();
+    const transport = vi.fn().mockResolvedValue({ status: 200, body: JSON.stringify({
+      choices: [{ message: { reasoning: `Structured ${apiKey}. `, content: `<ThInKiNg>Inline ${apiKey}.</tHiNkInG>Answer ${apiKey}.` } }],
+      usage: { prompt_tokens: 50, completion_tokens: 100, total_tokens: 150,
+        completion_tokens_details: { reasoning_tokens: 60 }, prompt_tokens_details: { cached_tokens: 25 } },
+    }) });
+    await expect(requestCompletion(provider, apiKey, messages, { transport, onReasoning: reasoning, onUsage: usage }))
+      .resolves.toBe('Answer [已隐藏 API Key].');
+    expect(reasoning).toHaveBeenCalledExactlyOnceWith('Structured [已隐藏 API Key]. Inline [已隐藏 API Key].');
+    expect(usage).toHaveBeenCalledExactlyOnceWith({ promptTokens: 50, completionTokens: 100, totalTokens: 150, reasoningTokens: 60, cachedTokens: 25 });
+  });
+
+  it('estimates mixed-language usage including reasoning when the provider omits it', async () => {
+    const input: AiMessage[] = [{ role: 'user', content: '中文词abcdefgh' }];
+    const usage = vi.fn();
+    const reasoning = vi.fn();
+    const transport = vi.fn().mockResolvedValue({ status: 200, body: JSON.stringify({
+      choices: [{ message: { reasoning_content: '甲乙丙', content: 'abcdefgh' } }],
+    }) });
+    await expect(requestCompletion(provider, apiKey, input, { transport, onUsage: usage, onReasoning: reasoning })).resolves.toBe('abcdefgh');
+    expect(reasoning).toHaveBeenCalledExactlyOnceWith('甲乙丙');
+    expect(estimateTokenUsage(input, 'abcdefgh', '甲乙丙')).toEqual({ promptTokens: 4, completionTokens: 4, totalTokens: 8, reasoningTokens: 2, estimated: true });
+    expect(usage).toHaveBeenCalledExactlyOnceWith({ promptTokens: 4, completionTokens: 4, totalTokens: 8, reasoningTokens: 2, estimated: true });
   });
   it.each([
     ['https://provider.example/v1', 'https://provider.example/v1/chat/completions'],
@@ -151,6 +195,22 @@ describe('OpenAI-compatible client', () => {
     await Promise.resolve();
   });
 
+  it('suppresses non-stream reasoning and usage when cancelled as the decoded JSON returns', async () => {
+    const controller = new AbortController();
+    const onReasoning = vi.fn();
+    const onUsage = vi.fn();
+    const completion = requestCompletion(provider, apiKey, messages, {
+      signal: controller.signal, onReasoning, onUsage,
+      transport: async () => ({ status: 200, body: JSON.stringify({
+        choices: [{ message: { reasoning: 'Reasoning', content: 'Answer' } }],
+      }) }),
+    });
+    queueMicrotask(() => queueMicrotask(() => controller.abort()));
+    await expect(completion).rejects.toMatchObject({ name: 'AbortError' });
+    expect(onReasoning).not.toHaveBeenCalled();
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
   it('enforces timeout locally and aborts the native transport without retrying', async () => {
     vi.useFakeTimers();
     const transport = vi.fn().mockReturnValue(new Promise(() => undefined));
@@ -197,10 +257,168 @@ describe('streaming chat completions', () => {
     expect(transport.mock.calls[0][0]).toEqual({
       url: 'https://provider.example/custom/v1/chat/completions',
       apiKey,
-      body: { model: provider.model, messages, stream: true },
+      body: { model: provider.model, messages, stream: true, stream_options: { include_usage: true } },
       timeoutMs: 120_000,
       requestId: expect.any(String),
     });
+  });
+
+  it('requests usage together with generation controls on a supported streaming model', async () => {
+    const transport = vi.fn(streamOf([frames(delta('ok'), '[DONE]')]));
+    await streamCompletion({ ...provider, baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+      model: 'qwen3.8-flash', temperature: 1.2, maxTokens: 4096, contextWindow: 32_768, thinkingMode: 'disabled' }, apiKey, messages, { transport });
+    expect(transport.mock.calls[0][0].body).toEqual({ model: 'qwen3.8-flash', messages, stream: true,
+      stream_options: { include_usage: true }, max_tokens: 4096, temperature: 1.2, enable_thinking: false });
+  });
+
+  it('separates case-insensitive tags split across both SSE frames and native chunks', async () => {
+    const text = 'before <ThInK>alpha</tHiNk> mid <THINKING>beta</thinking> after';
+    const encoded = frames(...[...text].map(delta), '[DONE]');
+    const transport = streamOf([...encoded.matchAll(/.{1,17}/gs)].map(([part]) => part));
+    const answers: string[] = [];
+    const thoughts: string[] = [];
+    await expect(streamCompletion(provider, apiKey, messages, {
+      transport, onDelta: (chunk) => answers.push(chunk), onReasoning: (chunk) => thoughts.push(chunk),
+    })).resolves.toBe('before  mid  after');
+    expect(answers.join('')).toBe('before  mid  after');
+    expect(thoughts.join('')).toBe('alphabeta');
+  });
+
+  it('retains unclosed thinking prose and the unfinished closing delimiter as reasoning', async () => {
+    const answer = vi.fn();
+    const thoughts: string[] = [];
+    const transport = streamOf([frames(delta('answer <think>partial'), delta(' thought</thi'), '[DONE]')]);
+    await expect(streamCompletion(provider, apiKey, messages, {
+      transport, onDelta: answer, onReasoning: (text) => thoughts.push(text),
+    })).resolves.toBe('answer ');
+    expect(answer).toHaveBeenCalledExactlyOnceWith('answer ');
+    expect(thoughts.join('')).toBe('partial thought</thi');
+  });
+
+  it('preserves ordinary comparison text while withholding a truncated opening delimiter', async () => {
+    const answer: string[] = [];
+    const thoughts: string[] = [];
+    const transport = streamOf([frames(delta('2 <'), delta(' 3 and 3 <'), delta('= 4 <thi'), '[DONE]')]);
+    await expect(streamCompletion(provider, apiKey, messages, { transport,
+      onDelta: (text) => answer.push(text), onReasoning: (text) => thoughts.push(text),
+    }))
+      .resolves.toBe('2 < 3 and 3 <= 4 ');
+    expect(answer.join('')).toBe('2 < 3 and 3 <= 4 ');
+    expect(thoughts.join('')).toBe('<thi');
+  });
+
+  it('reads reasoning from message-shaped SSE payloads before the answer and collects a final usage-only frame', async () => {
+    const events: Array<string | object> = [];
+    const transport = streamOf([frames(JSON.stringify({ choices: [{ message: { reasoning_content: '', reasoning: 'Reason first.', content: 'Then answer.' } }] }),
+      JSON.stringify({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 9, total_tokens: 21,
+        prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 4 } } }), '[DONE]')]);
+    await expect(streamCompletion(provider, apiKey, messages, { transport,
+      onReasoning: (text) => events.push(text), onDelta: (text) => events.push(text), onUsage: (usage) => events.push(usage),
+    })).resolves.toBe('Then answer.');
+    expect(events).toEqual(['Reason first.', 'Then answer.', { promptTokens: 12, completionTokens: 9, totalTokens: 21, reasoningTokens: 4, cachedTokens: 0 }]);
+  });
+
+  it.each([400, 422])('retries HTTP %s once without stream_options and estimates usage for a legacy gateway', async (status) => {
+    const transport = vi.fn<AiStreamTransport>()
+      .mockImplementationOnce(streamOf(['{"error":{"message":"unknown stream_options"}}'], status))
+      .mockImplementationOnce(streamOf([frames(delta('<think>甲乙丙</think>abcdefgh'), '[DONE]')]));
+    const usage = vi.fn();
+    const answer = vi.fn();
+    await expect(streamCompletion(provider, apiKey, [{ role: 'user', content: '中文词abcdefgh' }], { transport, onDelta: answer, onUsage: usage })).resolves.toBe('abcdefgh');
+    expect(transport).toHaveBeenCalledTimes(2);
+    const [first, second] = transport.mock.calls.map(([request]) => request);
+    expect(first.body).toHaveProperty('stream_options', { include_usage: true });
+    expect(second.body).toEqual({ model: provider.model, messages: [{ role: 'user', content: '中文词abcdefgh' }], stream: true });
+    expect(second.requestId).not.toBe(first.requestId);
+    expect(answer).toHaveBeenCalledExactlyOnceWith('abcdefgh');
+    expect(usage).toHaveBeenCalledExactlyOnceWith({ promptTokens: 4, completionTokens: 4, totalTokens: 8, reasoningTokens: 2, estimated: true });
+  });
+
+  it('surfaces a second parameter rejection without a third request', async () => {
+    const transport = vi.fn(streamOf(['{"error":{"message":"unsupported field"}}'], 422));
+    const onUsage = vi.fn();
+    await expect(streamCompletion(provider, apiKey, messages, { transport, onUsage })).rejects.toMatchObject({ status: 422 });
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it('propagates a transport failure from the compatibility retry', async () => {
+    const transport = vi.fn<AiStreamTransport>()
+      .mockImplementationOnce(streamOf([], 400))
+      .mockRejectedValueOnce(new Error('AI_HTTP_NETWORK'));
+    const onUsage = vi.fn();
+    await expect(streamCompletion(provider, apiKey, messages, { transport, onUsage })).rejects.toMatchObject({ code: 'AI_HTTP_NETWORK' });
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it('ignores late deltas from the rejected transport attempt', async () => {
+    let firstAttempt: Parameters<AiStreamTransport>[1] | undefined;
+    const transport = vi.fn<AiStreamTransport>()
+      .mockImplementationOnce(async (_request, onEvent) => {
+        firstAttempt = onEvent;
+        onEvent({ kind: 'status', status: 400 });
+        onEvent({ kind: 'end' });
+      })
+      .mockImplementationOnce(async (request, onEvent) => {
+        firstAttempt?.({ kind: 'status', status: 200 });
+        firstAttempt?.({ kind: 'chunk', data: frames(delta('stale content')) });
+        await streamOf([frames(delta('current content'), '[DONE]')])(request, onEvent);
+      });
+    const answer: string[] = [];
+    await expect(streamCompletion(provider, apiKey, messages, { transport, onDelta: (text) => answer.push(text) })).resolves.toBe('current content');
+    expect(answer.join('')).toBe('current content');
+  });
+
+  it.each([400, 422])('does not retry HTTP %s after streaming has already delivered content', async (status) => {
+    const transport = vi.fn<AiStreamTransport>(async (_request, onEvent) => {
+      onEvent({ kind: 'status', status: 200 });
+      onEvent({ kind: 'chunk', data: frames(delta('started')) });
+      onEvent({ kind: 'status', status });
+      onEvent({ kind: 'end' });
+    });
+    const answer = vi.fn();
+    const onUsage = vi.fn();
+    await expect(streamCompletion(provider, apiKey, messages, { transport, onDelta: answer, onUsage })).rejects.toMatchObject({ status });
+    expect(transport).toHaveBeenCalledOnce();
+    expect(answer).toHaveBeenCalledExactlyOnceWith('started');
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a cancelled HTTP parameter rejection', async () => {
+    const controller = new AbortController();
+    const transport = vi.fn<AiStreamTransport>(async (_request, onEvent) => {
+      onEvent({ kind: 'status', status: 400 });
+      controller.abort();
+      onEvent({ kind: 'end' });
+    });
+    const onUsage = vi.fn();
+    await expect(streamCompletion(provider, apiKey, messages, { transport, onUsage, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport).toHaveBeenCalledOnce();
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it('stops delivery within a frame if a callback cancels while receiving its reasoning', async () => {
+    const controller = new AbortController();
+    const transport = streamOf([frames(delta('<think>reasoning</think>answer'), '[DONE]')]);
+    const onDelta = vi.fn();
+    const onUsage = vi.fn();
+    await expect(streamCompletion(provider, apiKey, messages, {
+      transport, signal: controller.signal, onReasoning: () => controller.abort(), onDelta, onUsage,
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(onDelta).not.toHaveBeenCalled();
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it('keeps both redactors intact across split inline tags and fragmented credentials', async () => {
+    const answer: string[] = [];
+    const reasoning: string[] = [];
+    const transport = streamOf([frames(delta('before test-sec<th'), delta('ink>think test-se'), delta('cret-key</thi'), delta('nk>ret-key after'), '[DONE]')]);
+    await expect(streamCompletion(provider, apiKey, messages, { transport,
+      onDelta: (text) => answer.push(text), onReasoning: (text) => reasoning.push(text),
+    })).resolves.toBe('before [已隐藏 API Key] after');
+    expect(answer.join('')).toBe('before [已隐藏 API Key] after');
+    expect(reasoning.join('')).toBe('think [已隐藏 API Key]');
   });
 
   it('separates reasoning text from the answer', async () => {
@@ -223,6 +441,18 @@ describe('streaming chat completions', () => {
     const transport = streamOf(['{"choices":[{"message":{"content":"not an event stream"}}]}']);
     const error = await streamCompletion(provider, apiKey, messages, { transport }).catch((failure: unknown) => failure);
     expect(error).toMatchObject({ code: 'AI_STREAM_EMPTY' });
+  });
+
+  it('does not mark a recognized stream with usage and no formal answer as retryable', async () => {
+    const transport = vi.fn(streamOf([frames(JSON.stringify({
+      choices: [], usage: { prompt_tokens: 12, completion_tokens: 0, total_tokens: 12 },
+    }), '[DONE]')]));
+    const onUsage = vi.fn();
+    const error = await streamCompletion(provider, apiKey, messages, { transport, onUsage }).catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ message: expect.stringContaining('没有返回正式回答') });
+    expect(error).not.toHaveProperty('code', 'AI_STREAM_EMPTY');
+    expect(transport).toHaveBeenCalledOnce();
+    expect(onUsage).not.toHaveBeenCalled();
   });
 
   it('reports a non-success status and keeps the error body off the message', async () => {

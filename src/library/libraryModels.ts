@@ -1,4 +1,7 @@
 import type { Bookmark, ReaderAnnotation } from '../annotations/annotationModels';
+import type { AiTokenUsage } from '../ai/openAiClient';
+
+export const MAX_AI_TOKEN_LIMIT = 10_000_000;
 
 export type PaperMetadata = {
   title: string;
@@ -85,6 +88,12 @@ export type AiProviderProfile = {
   models?: string[];
   embeddingModel?: string;
   embeddingBaseUrl?: string;
+  rerankModel?: string;
+  rerankBaseUrl?: string;
+  maxTokens?: number;
+  contextWindow?: number;
+  temperature?: number;
+  thinkingMode?: 'auto' | 'enabled' | 'disabled';
   savedKey: EncryptedSecret | null;
   /**
    * API key kept on this device without a password, when the user asks for it.
@@ -115,15 +124,29 @@ export type LibraryReaderSession = {
   openPaperIds: string[];
 };
 
-export type AiSource = { label: string; paperId: string; title: string; page: number; excerpt: string };
-export type AiRetrieval = 'local-vector' | 'milvus-vector' | 'fulltext' | 'none';
+export type AiSource = { label: string; paperId: string; title: string; page: number; excerpt: string; chunkId?: string; hitSource?: 'vector' | 'bm25' | 'hybrid' };
+export type AiRetrieval = 'local-vector' | 'local-hybrid' | 'local-hypergraph' | 'bm25' | 'milvus-vector' | 'fulltext' | 'none';
+export type AiRagMode = 'hybrid' | 'hypergraph';
+export type KnowledgeEntityType = 'method' | 'dataset' | 'metric' | 'task' | 'concept' | 'author' | 'other';
+export type AiGraphContext = {
+  entities: { id: string; name: string; entityType: KnowledgeEntityType; description: string }[];
+  hyperedges: {
+    id: string; summary: string; paperId: string; page: number; chunkId: string; sourceLabel: string;
+    edgeKind: 'binary' | 'hyper';
+    memberEntities: { id: string; name: string; entityType: KnowledgeEntityType; role: string }[];
+  }[];
+};
 export type AiChatTurn = { role: 'user' | 'assistant'; content: string };
 export type AiChatMessage = AiChatTurn & {
   id: number;
   contextKey: string;
   reasoning?: string;
+  usage?: AiTokenUsage;
+  thinkingDurationMs?: number;
   sources?: AiSource[];
   retrieval?: AiRetrieval;
+  graphContext?: AiGraphContext;
+  retrievalNotice?: string;
   providerName?: string;
   model?: string;
   error?: string;
@@ -138,6 +161,8 @@ export type AiAssistantSession = {
   selectedPaperIds: string[];
   fileQuery: string;
   mode: 'library' | 'direct' | null;
+  /** Missing in older sessions, which continue to use standard Hybrid RAG. */
+  ragMode?: AiRagMode;
   initialPaperId?: string;
 };
 export type StoredAiAssistantSession = { paperIds: string[] } & (

@@ -9,7 +9,7 @@ import {
 } from './libraryFolders';
 import {
   aiConversationTitle, compareAiConversations, emptyLibrary, emptyMetadata, MAX_PINNED_AI_CONVERSATIONS, paperDocumentKey,
-  type AiAssistantSession, type AiConversation, type AiConversationGroup, type AiConversationSummary, type AiModelSelection, type AiSettings, type EncryptedData, type FolderVault, type LibraryPreferences, type LibraryReaderSession, type LibrarySnapshot, type StoredAiAssistantSession,
+  type AiAssistantSession, type AiConversation, type AiConversationGroup, type AiConversationSummary, type AiGraphContext, type AiModelSelection, type AiSettings, type EncryptedData, type FolderVault, type LibraryPreferences, type LibraryReaderSession, type LibrarySnapshot, type StoredAiAssistantSession,
   type MetadataField, type Paper, type PaperMetadata,
 } from './libraryModels';
 import { LibrarySearchIndex } from './librarySearch';
@@ -798,6 +798,14 @@ export class LibraryService {
       session = content;
     }
     if (!validAiSession(session)) throw new Error('本地聊天记录格式无效，原始记录未修改。');
+    // Optional metrics must never prevent reading an otherwise valid historical conversation.
+    for (const message of session.messages) {
+      if (!validAiTokenUsage(message.usage)) delete message.usage;
+      if (typeof message.thinkingDurationMs !== 'number' || !Number.isFinite(message.thinkingDurationMs) || message.thinkingDurationMs < 0) delete message.thinkingDurationMs;
+      if (!validGraphContext(message.graphContext, message.sources ?? [])) delete message.graphContext;
+      if (typeof message.retrievalNotice !== 'string') delete message.retrievalNotice;
+    }
+    if (session.ragMode !== 'hypergraph' && session.ragMode !== 'hybrid') delete session.ragMode;
     return session;
   }
 
@@ -826,6 +834,7 @@ export class LibraryService {
       const ids = new Set([...selectedPaperIds, ...(initialPaperId ? [initialPaperId] : [])]);
       for (const message of session.messages) {
         for (const source of message.sources ?? []) ids.add(source.paperId);
+        for (const edge of message.graphContext?.hyperedges ?? []) ids.add(edge.paperId);
         if (message.contextKey !== 'direct') {
           const context: unknown = JSON.parse(message.contextKey);
           if (!Array.isArray(context) || context.some((id) => typeof id !== 'string')) throw new Error('对话文献范围无效。');
@@ -1060,10 +1069,29 @@ function validAiSession(value: unknown): value is Omit<AiAssistantSession, 'epoc
         const text = message[field as keyof typeof message];
         return text === undefined || typeof text === 'string';
       })
-      && (message.retrieval === undefined || ['local-vector', 'milvus-vector', 'fulltext', 'none'].includes(message.retrieval))
+      && (message.retrieval === undefined || ['local-vector', 'local-hybrid', 'local-hypergraph', 'bm25', 'milvus-vector', 'fulltext', 'none'].includes(message.retrieval))
       && (message.sources === undefined || (Array.isArray(message.sources) && message.sources.every((source) => source
         && typeof source.label === 'string' && typeof source.paperId === 'string' && typeof source.title === 'string'
         && typeof source.excerpt === 'string' && Number.isSafeInteger(source.page) && source.page > 0))));
+}
+
+function validGraphContext(value: unknown, sources: { label: string; paperId: string; page: number }[]): value is AiGraphContext {
+  if (!value || typeof value !== 'object') return false;
+  const graph = value as AiGraphContext;
+  const types = ['method', 'dataset', 'metric', 'task', 'concept', 'author', 'other'];
+  const text = (field: unknown, max = 6000) => typeof field === 'string' && field.length > 0 && field.length <= max;
+  return Array.isArray(graph.entities) && graph.entities.length <= 64
+    && graph.entities.every((entity) => entity && text(entity.id, 200) && text(entity.name, 300)
+      && types.includes(entity.entityType) && typeof entity.description === 'string' && entity.description.length <= 6000)
+    && Array.isArray(graph.hyperedges) && graph.hyperedges.length > 0 && graph.hyperedges.length <= 32
+    && graph.hyperedges.every((edge) => edge && text(edge.id, 200) && text(edge.summary)
+      && ['binary', 'hyper'].includes(edge.edgeKind) && text(edge.chunkId, 250)
+      && edge.chunkId.startsWith(`${edge.paperId}:`) && sources.some((source) => source.label === edge.sourceLabel
+        && source.paperId === edge.paperId && source.page === edge.page)
+      && Array.isArray(edge.memberEntities) && edge.memberEntities.length >= (edge.edgeKind === 'hyper' ? 3 : 2)
+      && edge.memberEntities.length <= 64 && (edge.edgeKind !== 'binary' || edge.memberEntities.length === 2)
+      && edge.memberEntities.every((member) => member && text(member.id, 200) && text(member.name, 300)
+        && types.includes(member.entityType) && typeof member.role === 'string' && member.role.length <= 300));
 }
 
 export function errorMessage(error: unknown): string {
@@ -1098,4 +1126,13 @@ function recoverInterruptedWork(paper: Paper): boolean {
     changed = true;
   }
   return changed;
+}
+
+function validAiTokenUsage(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const usage = value as Record<string, unknown>;
+  const validCount = (item: unknown) => typeof item === 'number' && Number.isSafeInteger(item) && item >= 0;
+  return ['promptTokens', 'completionTokens', 'totalTokens'].every((key) => validCount(usage[key]))
+    && ['reasoningTokens', 'cachedTokens'].every((key) => usage[key] === undefined || validCount(usage[key]))
+    && (usage.estimated === undefined || typeof usage.estimated === 'boolean');
 }

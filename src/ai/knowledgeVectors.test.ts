@@ -1,6 +1,7 @@
 import { webcrypto } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createKnowledgeVectorStore, normalizeMilvusUrl } from './knowledgeVectors';
+import { createKnowledgeVectorStore, normalizeMilvusUrl, type KnowledgeHybridScope } from './knowledgeVectors';
+import { createKnowledgeStorage } from './knowledgeStorage';
 import type { AiHttpRequest } from './aiTransport';
 
 const paperA = 'a'.repeat(64);
@@ -11,6 +12,11 @@ const options = { backend: 'milvus' as const, milvusUrl: 'https://milvus.test/',
 const scope = (overrides: Partial<Parameters<ReturnType<typeof createKnowledgeVectorStore>['search']>[0]> = {}) => ({
   query: [1, 0], limit: 20, modelKey: 'c'.repeat(64), paperIds: [paperA, paperB],
   fingerprints: { [paperA]: fingerprint, [paperB]: 'e'.repeat(64) }, entries: [], ...overrides,
+});
+const privateChunk = { id: `${paperB}:0`, paperId: paperB, page: 5, title: 'Private paper',
+  childText: 'Keyword inside the child', parentText: 'Surrounding private passage and keyword inside the child' };
+const hybridScope = (overrides: Partial<KnowledgeHybridScope> = {}): KnowledgeHybridScope => ({
+  question: 'keyword', limit: 20, paperIds: [paperA], contentKeys: { [paperA]: fingerprint }, entries: [], ...overrides,
 });
 beforeEach(() => vi.stubGlobal('crypto', webcrypto));
 
@@ -34,6 +40,50 @@ describe('local and cloud vector adapters', () => {
   it('rejects another document returned by the vector server instead of expanding the scope', async () => {
     const store = createKnowledgeVectorStore(vi.fn().mockResolvedValue([{ id: `${'9'.repeat(64)}:0`, score: 0.99 }]));
     await expect(store.search(scope({ paperIds: [paperA] }), { ...options, backend: 'local' })).rejects.toThrow('范围以外');
+  });
+
+  it('sends public fingerprints and ephemeral private chunks to one native hybrid query', async () => {
+    const hits = [
+      { id: `${paperA}:1`, source: 'hybrid', score: 2 / 61, vectorScore: 0.9, bm25Score: 1.4 },
+      { id: privateChunk.id, source: 'bm25', score: 1 / 62, bm25Score: 0.8 },
+    ];
+    const invoke = vi.fn().mockResolvedValue(hits);
+    const transport = vi.fn();
+    const store = createKnowledgeVectorStore(invoke, transport);
+    const request = hybridScope({ query: [1, 0], modelKey: 'c'.repeat(64), entries: [{ ...privateChunk, vector: [0, 1] }] });
+    expect(await store.searchHybrid(request, { ...options, backend: 'local' })).toEqual(hits);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('search_knowledge_hybrid', { scope: request });
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('passes a text-only scope and rejects native hits outside the selected paper and session entries', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce([{ id: privateChunk.id, source: 'bm25', score: 1 / 61 }])
+      .mockResolvedValueOnce([{ id: `${paperB}:1`, source: 'bm25', score: 1 / 61 }]);
+    const store = createKnowledgeVectorStore(invoke);
+    const request = hybridScope({ entries: [privateChunk] });
+    const local = { ...options, backend: 'local' as const };
+    expect(await store.searchHybrid(request, local)).toEqual([{ id: privateChunk.id, source: 'bm25', score: 1 / 61 }]);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('search_knowledge_hybrid', { scope: request });
+    await expect(store.searchHybrid(request, local)).rejects.toThrow('范围以外');
+  });
+
+  it('keeps native text indexing and explicit deletion scoped by content and paper identities', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce([paperA]).mockResolvedValue(undefined);
+    const storage = createKnowledgeStorage(invoke);
+    const keys = [{ paperId: paperA, contentKey: fingerprint, chunkCount: 1 }];
+    const batch = { paperId: paperA, contentKey: fingerprint, chunks: [{
+      chunkId: `${paperA}:0`, page: 3, title: 'Public paper', childText: 'keyword', parentText: 'Public contextual excerpt and keyword',
+    }] };
+    expect(await storage.chunkStatus!(keys)).toEqual([paperA]);
+    await storage.saveChunks!(batch);
+    await storage.deleteChunks!([paperA]);
+    expect(invoke.mock.calls).toEqual([
+      ['knowledge_chunk_cache_status', { keys }],
+      ['save_knowledge_chunks', { batch }],
+      ['delete_knowledge_chunks', { paperIds: [paperA] }],
+    ]);
+    invoke.mockResolvedValueOnce([paperB]);
+    await expect(storage.chunkStatus!(keys)).rejects.toThrow('索引状态无效');
   });
 
   it('creates the persistent cloud collection once and replaces only that paper rows', async () => {
