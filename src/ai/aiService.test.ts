@@ -39,6 +39,14 @@ function setup(pages = [{ page: 1, text: 'Attention improves learning through co
 const pdf = new TextEncoder().encode('%PDF-1.7\nAI fixture');
 const profile = { name: '兼容厂商', baseUrl: 'https://example.org/v1', model: 'research-model' };
 
+function readerRequest() {
+  return {
+    title: 'Opened PDF', scope: 'page' as const, currentPage: 2, pageCount: 3,
+    readPageText: vi.fn(async () => 'Evidence on the current page.'),
+    signal: new AbortController().signal,
+  };
+}
+
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 
 describe('research AI service', () => {
@@ -321,6 +329,87 @@ describe('research AI service', () => {
     expect(readPageText).toHaveBeenCalledExactlyOnceWith(3);
     expect(completion).not.toHaveBeenCalled();
     ai.dispose();
+  });
+
+  it.each(['unset', 'without-key'] as const)('loads remembered keys on a cold reader start when the active provider is %s', async (active) => {
+    const { ai, library, completion, storage } = setup();
+    const first = await ai.saveProvider(profile);
+    const remembered = await ai.saveProvider({ name: '本机记住', baseUrl: 'https://remembered.example/v1', model: 'remembered-model' }, 'remembered-key', undefined, true);
+    if (active === 'unset') {
+      await library.saveAiSettings({ ...library.getView().snapshot.ai, activeProviderId: null });
+    }
+    ai.dispose();
+
+    const coldLibrary = new LibraryService(storage);
+    const coldAi = new AiService(coldLibrary, completion, createKnowledgeTestDependencies());
+    expect(coldLibrary.getView().loaded).toBe(false);
+    expect(coldAi.getView().keyProviderIds).toEqual([]);
+    const question = readerRequest();
+    await expect(coldAi.askAboutDocument('Explain this page', question)).resolves.toMatchObject({ providerName: '本机记住', model: 'remembered-model' });
+    expect(coldAi.getView().keyProviderIds).toEqual([remembered.id]);
+    expect(question.readPageText).toHaveBeenCalledExactlyOnceWith(2);
+    expect(completion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: remembered.id, model: 'remembered-model' }), 'remembered-key', expect.any(Array), expect.any(Object));
+    expect(coldLibrary.getView().snapshot.ai.activeProviderId).toBe(active === 'unset' ? null : first.id);
+    await expect(coldAi.ask('Ask the main assistant', { grounding: 'direct' })).rejects.toThrow('API Key');
+    expect(completion).toHaveBeenCalledTimes(1);
+    coldAi.dispose();
+  });
+
+  it('uses a ready conversation model and falls back to the active provider when that model is gone', async () => {
+    const { ai, library, completion } = setup();
+    const first = await ai.saveProvider(profile, 'first-key');
+    const second = await ai.saveProvider({ name: '新厂商', baseUrl: 'https://second.example/v1', model: 'default-model', models: ['reader-model'] }, 'second-key');
+    const id = library.getView().snapshot.aiConversations!.activeId;
+    const useConversationModel = (model: string) => library.saveAiSettings(library.getView().snapshot.ai, { id, selection: { providerId: second.id, model } });
+
+    await useConversationModel('reader-model');
+    await ai.askAboutDocument('Explain this page', readerRequest());
+    expect(completion).toHaveBeenLastCalledWith(expect.objectContaining({ id: second.id, model: 'reader-model' }), 'second-key', expect.any(Array), expect.any(Object));
+
+    await useConversationModel('removed-model');
+    await ai.askAboutDocument('Explain this page', readerRequest());
+    expect(completion).toHaveBeenLastCalledWith(expect.objectContaining({ id: first.id, model: profile.model }), 'first-key', expect.any(Array), expect.any(Object));
+    ai.dispose();
+  });
+
+  it('sends reader requests with the selected provider and model without changing the main conversation', async () => {
+    const { ai, library, completion } = setup();
+    const first = await ai.saveProvider(profile, 'first-key');
+    const second = await ai.saveProvider({ name: '阅读厂商', baseUrl: 'https://reader.example/v1', model: 'default-model', models: ['reader-model'] }, 'reader-key');
+    const settings = structuredClone(library.getView().snapshot.ai);
+    const selection = ai.getView().conversationSelection;
+
+    await expect(ai.askAboutDocument('阅读问题', {
+      ...readerRequest(), providerId: second.id, model: 'reader-model',
+    })).resolves.toMatchObject({ providerName: second.name, model: 'reader-model' });
+    expect(completion).toHaveBeenLastCalledWith(expect.objectContaining({ id: second.id, baseUrl: second.baseUrl, model: 'reader-model' }), 'reader-key', expect.any(Array), expect.any(Object));
+    expect(ai.getView().conversationSelection).toEqual(selection);
+    expect(library.getView().snapshot.ai).toEqual(settings);
+    await ai.ask('主会话问题', { grounding: 'direct' });
+    expect(completion).toHaveBeenLastCalledWith(expect.objectContaining({ id: first.id, model: profile.model }), 'first-key', expect.any(Array), expect.any(Object));
+    ai.dispose();
+  });
+
+  it('rejects explicitly selected providers and models that cannot be used before reading PDF text', async () => {
+    const { ai, completion, storage } = setup();
+    const ready = await ai.saveProvider(profile, 'remembered-key', undefined, true);
+    const locked = await ai.saveProvider({ name: '已加密', baseUrl: 'https://locked.example/v1', model: 'locked-model' }, 'locked-key', 'vault password');
+    const sessionOnly = await ai.saveProvider({ name: '未记住', baseUrl: 'https://session.example/v1', model: 'session-model' }, 'session-key');
+    ai.dispose();
+
+    const restored = new AiService(new LibraryService(storage), completion, createKnowledgeTestDependencies());
+    const question = readerRequest();
+    await expect(restored.askAboutDocument('Explain', { ...question, providerId: 'removed-provider' })).rejects.toThrow('已删除');
+    await expect(restored.askAboutDocument('Explain', { ...question, providerId: ready.id, model: 'removed-model' })).rejects.toThrow('不在所选厂商的配置中');
+    await expect(restored.askAboutDocument('Explain', { ...question, providerId: locked.id })).rejects.toThrow('请先解锁「已加密」');
+    await expect(restored.askAboutDocument('Explain', { ...question, providerId: sessionOnly.id })).rejects.toThrow('「未记住」没有可用的 API Key');
+    expect(question.readPageText).not.toHaveBeenCalled();
+    expect(completion).not.toHaveBeenCalled();
+
+    await restored.unlockSavedKey(locked.id, 'vault password');
+    await restored.askAboutDocument('Explain', { ...question, providerId: locked.id });
+    expect(completion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: locked.id, model: locked.model }), 'locked-key', expect.any(Array), expect.any(Object));
+    restored.dispose();
   });
 
   it('normalizes model presets and preserves them when an existing caller saves without a model list', async () => {

@@ -8,6 +8,7 @@ import { normalizeEmbeddingUrl, requestEmbeddings } from './embeddingsClient';
 import { normalizeRerankUrl } from './rerankClient';
 import { createThinkingTimer } from './thinkingTiming';
 import { collectReaderSources, type ReaderAiSource } from './readerSources';
+import { resolveReaderProvider } from './readerProviderSelection';
 import { aiPromptKinds, defaultAiPrompts, maxAiPromptLength, resolveAiPrompt } from './aiPrompts';
 import { HypergraphService, type HypergraphDependencies, type HypergraphOverviewScope, type HypergraphSearchResult } from './knowledgeHypergraph';
 import { hypergraphModelKey, planHypergraphExtraction, type HypergraphBuildMode } from './hypergraphExtractor';
@@ -1062,7 +1063,8 @@ export class AiService {
 
   async askAboutDocument(
     question: string,
-    options: Parameters<typeof collectReaderSources>[1] & Pick<AiAskOptions, 'history' | 'onDelta' | 'onReasoning' | 'onUsage'> & { title: string; paperId?: string },
+    options: Parameters<typeof collectReaderSources>[1] & Pick<AiAskOptions, 'history' | 'onDelta' | 'onReasoning' | 'onUsage'>
+      & { title: string; paperId?: string; providerId?: string; model?: string },
   ): Promise<ReaderAiAnswer> {
     const query = question.trim();
     if (!query || query.length > 4000) throw new Error('请输入不超过 4000 字的问题。');
@@ -1070,8 +1072,22 @@ export class AiService {
     callerSignal.throwIfAborted();
     await this.library.initialize();
     callerSignal.throwIfAborted();
-    const { provider, key } = this.activeProvider(undefined, false);
-    const prompt = resolveAiPrompt('reader', this.library.getView().snapshot.ai.prompts);
+    if (this.disposed) throw new Error('AI 会话已关闭。');
+    const settings = this.library.getView().snapshot.ai;
+    const suggested = options.providerId === undefined
+      ? resolveReaderProvider(settings, [...this.keys.keys()], this.conversationSelection())
+      : undefined;
+    const profile = options.providerId === undefined
+      ? suggested?.provider : settings.providers.find(({ id }) => id === options.providerId);
+    if (!profile) throw new Error(options.providerId === undefined
+      ? '请先在 AI 设置中添加厂商。' : '所选 AI 厂商配置已删除，请重新选择。');
+    const model = options.model?.trim() ?? suggested?.model ?? profile.model.trim();
+    if (!providerModels(profile).includes(model)) throw new Error('该模型不在所选厂商的配置中，请重新选择。');
+    const provider = profile.model === model ? profile : { ...profile, model };
+    const key = this.keys.get(provider.id);
+    if (!key) throw new Error(profile.savedKey
+      ? `请先解锁「${profile.name}」已加密保存的密钥。` : `「${profile.name}」没有可用的 API Key，请前往 AI 设置输入。`);
+    const prompt = resolveAiPrompt('reader', settings.prompts);
     const access = this.library.captureAccess();
     const controller = new AbortController();
     const { signal } = controller;
@@ -1183,10 +1199,10 @@ export class AiService {
     return history?.entries.find((entry) => entry.id === history.activeId)?.selection;
   }
 
-  private activeProvider(id?: string, useConversationSelection = true) {
+  private activeProvider(id?: string) {
     if (this.disposed) throw new Error('AI 会话已关闭。');
     const settings = this.library.getView().snapshot.ai;
-    const selection = useConversationSelection && id === undefined ? this.conversationSelection() : undefined;
+    const selection = id === undefined ? this.conversationSelection() : undefined;
     const selectedId = selection ? selection.providerId : id ?? settings.activeProviderId;
     const profile = settings.providers.find((item) => item.id === selectedId);
     if (!profile) throw new Error(selectedId ? '此会话使用的厂商配置已删除，请重新选择厂商和模型。' : '请先在 AI 设置中添加并选择厂商。');
