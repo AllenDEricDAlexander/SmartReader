@@ -22,6 +22,7 @@ type AiAssistantProps = {
   ai: AiService;
   onOpenPaper(id: string, page?: number): void | Promise<void>;
   onOpenSettings?(): void;
+  onOpenUsage?(): void;
   onAddPdfs?(): Promise<string[]>;
   initialPaperId?: string;
   theme?: ReaderTheme;
@@ -130,7 +131,7 @@ export function AiAssistant(props: AiAssistantProps) {
   </XProvider>;
 }
 
-function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdfs, initialPaperId, onBusyChange, historyControl }: AiAssistantProps & { onBusyChange(busy: boolean): void; historyControl: React.ReactNode }) {
+function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onOpenUsage, onAddPdfs, initialPaperId, onBusyChange, historyControl }: AiAssistantProps & { onBusyChange(busy: boolean): void; historyControl: React.ReactNode }) {
   const libraryView = useSyncExternalStore(library.subscribe, library.getView);
   const activity = useSyncExternalStore(ai.subscribe, ai.getView);
   const session = ai.getAssistantSession();
@@ -780,7 +781,7 @@ function AiAssistantContent({ library, ai, onOpenPaper, onOpenSettings, onAddPdf
                 }}><Plus size={14} aria-hidden="true" />添加本地 PDF</button> : null}
               </div>
               <div className="ai-composer-actions">
-                <ConversationUsage messages={messages} contextWindow={modelAvailable ? provider?.contextWindow : undefined}
+                <ConversationUsage messages={messages} onOpenUsage={onOpenUsage} contextWindow={modelAvailable ? provider?.contextWindow : undefined}
                   providerName={provider?.name} model={selectedModel} />
                 <small className="ai-draft-count">{visibleDraft.length} / {maxQuestionLength}</small>
                 {pending || activity.asking
@@ -861,11 +862,12 @@ function AssistantAnswer({ message, thinkingStartedAt, onOpenSource, onOpenHyper
   );
 }
 
-function ConversationUsage({ messages, contextWindow, providerName, model }: {
+function ConversationUsage({ messages, contextWindow, providerName, model, onOpenUsage }: {
   messages: AiChatMessage[];
   contextWindow?: number;
   providerName?: string;
   model: string;
+  onOpenUsage?(): void;
 }) {
   let totals: AiTokenUsage | undefined;
   let latestUsage: AiTokenUsage | undefined;
@@ -890,7 +892,9 @@ function ConversationUsage({ messages, contextWindow, providerName, model }: {
   return (
     <div className="ai-conversation-metrics">
       <span className="ai-conversation-usage" role="group" aria-label={`本会话 Token：${tokenDetails}`} title={tokenDetails}>
-        本会话 <strong>{totals.estimated ? '~' : ''}{formatTokenCount(totals.totalTokens)} tokens</strong>
+        {onOpenUsage ? <button type="button" className="ai-usage-link" onClick={onOpenUsage} aria-label="查看 AI 用量与可观测">
+          本会话 <strong>{totals.estimated ? '~' : ''}{formatTokenCount(totals.totalTokens)} tokens</strong>
+        </button> : <>本会话 <strong>{totals.estimated ? '~' : ''}{formatTokenCount(totals.totalTokens)} tokens</strong></>}
       </span>
       {latestUsage && contextWindow && Number.isFinite(contextWindow) && contextWindow > 0
         ? <ContextUsage usage={latestUsage} contextWindow={contextWindow} /> : null}

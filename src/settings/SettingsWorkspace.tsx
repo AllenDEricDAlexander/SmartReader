@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  BarChart3,
   Database,
   FileCog,
   Info,
@@ -24,6 +25,7 @@ import { SessionRestoreSettings } from './SessionRestoreSettings';
 import { ShortcutSettings } from './ShortcutSettings';
 import { AiSettings } from './AiSettings';
 import { AiPromptSettings } from './AiPromptSettings';
+import { AiUsageSettings } from './AiUsageSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { AboutSettings } from './AboutSettings';
 import type { HomeAppVersion } from '../home/homeTypes';
@@ -39,6 +41,7 @@ export type SettingsSection =
   | 'restore'
   | 'ai'
   | 'ai-prompts'
+  | 'ai-usage'
   | 'about';
 
 type SettingsWorkspaceProps = {
@@ -50,6 +53,7 @@ type SettingsWorkspaceProps = {
   cacheStats?: CacheStats;
   initialSection?: SettingsSection;
   navigationRequest?: number;
+  active?: boolean;
   saving?: boolean;
   onClose(): void;
   onSave(preferences: ReaderPreferences): void | Promise<void>;
@@ -115,6 +119,13 @@ const navigationGroups: Array<{
         description: '为不同场景定制 AI 的回答方式。',
         keywords: 'prompts agent system 文献问答 模型直答 阅读抽屉',
         Icon: MessageSquareText,
+      },
+      {
+        id: 'ai-usage',
+        label: 'AI 用量',
+        description: '查看各场景 Token 消耗趋势、模型分布与调用明细',
+        keywords: 'usage observability token latency traces 用量 可观测 调用 耗时 消耗',
+        Icon: BarChart3,
       },
     ],
   },
@@ -186,6 +197,7 @@ export function SettingsWorkspace({
   cacheStats,
   initialSection = 'shortcuts',
   navigationRequest = 0,
+  active = true,
   saving,
   onClose,
   onSave,
@@ -225,7 +237,7 @@ export function SettingsWorkspace({
 
   useEffect(() => {
     setActiveSection(
-      (initialSection === 'ai' || initialSection === 'ai-prompts') && !research
+      (initialSection === 'ai' || initialSection === 'ai-prompts' || initialSection === 'ai-usage') && !research
         ? 'appearance'
         : initialSection,
     );
@@ -524,6 +536,9 @@ export function SettingsWorkspace({
             ) : null}
             {activeSection === 'ai-prompts' && research ? (
               <AiPromptSettings library={research.library} ai={research.ai} />
+            ) : null}
+            {activeSection === 'ai-usage' && research ? (
+              <AiUsageSettings active={active} />
             ) : null}
             {activeSection === 'shortcuts' ? (
               <ShortcutSettings

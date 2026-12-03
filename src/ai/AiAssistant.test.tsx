@@ -758,7 +758,8 @@ describe('AI research assistant', () => {
         return { ...base, text: '第一条统计回答。' };
       })
       .mockResolvedValueOnce({ ...base, text: '第二条统计回答。', usage: secondUsage });
-    render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} />);
+    const onOpenUsage = vi.fn();
+    render(<AiAssistant library={library} ai={ai} onOpenPaper={vi.fn()} onOpenUsage={onOpenUsage} />);
 
     ask('第一次统计');
     await screen.findByText('第一条统计回答。');
@@ -776,6 +777,8 @@ describe('AI research assistant', () => {
     expect(within(second).getByRole('group', { name: /估算值.*输入 ~8,640 Token/ })).toHaveTextContent('输入 ~8.6k');
     const total = screen.getByRole('group', { name: /本会话 Token.*累计输入 16,640.*累计输出 800.*合计 17,440.*含估算/ });
     expect(total).toHaveTextContent('本会话 ~17.4k tokens');
+    fireEvent.click(screen.getByRole('button', { name: '查看 AI 用量与可观测' }));
+    expect(onOpenUsage).toHaveBeenCalledOnce();
     expect(progress).toHaveValue(8640);
     expect(progress.parentElement).toHaveClass('is-warning');
     expect(progress).toHaveAttribute('aria-valuetext', expect.stringContaining('接近上下文上限'));

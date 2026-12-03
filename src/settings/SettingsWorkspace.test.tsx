@@ -7,6 +7,7 @@ import {
 } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { version as packageVersion } from '../../package.json';
+import { ResearchContext, type ResearchServices } from '../app/ResearchContext';
 import { CommandRegistry } from '../commands/commandRegistry';
 import { defaultReaderPreferences } from '../preferences/preferencesStore';
 import { renderApp } from '../test/renderApp';
@@ -32,6 +33,33 @@ function renderSettingsWorkspace(initialSection?: SettingsSection) {
 }
 
 describe('SettingsWorkspace', () => {
+  it('opens AI usage after AI prompts and hides preference actions there', async () => {
+    const props = {
+      commandRegistry: new CommandRegistry(),
+      preferences: defaultReaderPreferences,
+      initialSection: 'appearance' as const,
+      openSessionCount: 0,
+      recentDocumentCount: 0,
+      onSave: vi.fn(),
+      onClose: vi.fn(),
+    };
+    // The usage panel reads the ledger without initializing the library.
+    const research = {} as ResearchServices;
+    renderApp(<ResearchContext.Provider value={research}><SettingsWorkspace {...props} /></ResearchContext.Provider>);
+    fireEvent.click(screen.getByRole('checkbox', { name: /首页显示快速上手/ }));
+
+    const group = within(screen.getByRole('group', { name: 'AI 与智能' }));
+    expect(group.getAllByRole('button').map((button) => button.textContent)).toEqual(['AI 厂商', 'AI 提示词', 'AI 用量']);
+    fireEvent.click(group.getByRole('button', { name: 'AI 用量' }));
+    expect(screen.getByRole('heading', { name: 'AI 用量' })).toBeInTheDocument();
+    expect(group.getByRole('button', { name: 'AI 用量' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByRole('button', { name: '保存设置' })).not.toBeInTheDocument();
+    expect(await screen.findByText('所选范围内暂无调用记录')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '外观' }));
+    expect(screen.getByLabelText('未保存的设置')).toBeInTheDocument();
+  });
+
   it('associates switch descriptions and lets the setting title toggle its control', () => {
     renderSettingsWorkspace('appearance');
     const toggle = screen.getByRole('checkbox', {

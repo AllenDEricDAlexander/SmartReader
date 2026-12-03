@@ -258,6 +258,7 @@ export function ReaderWorkspaceSwitch({
       {settingsOpen || activeWorkspace === 'settings' ? (
         <div className="settings-tab-panel" hidden={activeWorkspace !== 'settings'}>
           <SettingsWorkspace
+            active={activeWorkspace === 'settings'}
             appVersion={appVersion}
             cacheStats={cacheStats}
             commandRegistry={commandRegistry}
@@ -384,6 +385,7 @@ export function ReaderWorkspaceSwitch({
               })}
               onJumpToPage={jumpToActiveDocumentPage}
               onOpenSettings={() => openSettingsWorkspace('ai')}
+              onOpenUsage={() => openSettingsWorkspace('ai-usage')}
               onClose={onClose}
             />,
           } : undefined}

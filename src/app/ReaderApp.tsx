@@ -1507,7 +1507,8 @@ export function ReaderApp({
     : research && homeSidebarPage === 'ai' ? (
       <Suspense fallback={<p role="status">正在加载 AI 研究助手…</p>}>
         <AiAssistant library={research.library} ai={research.ai} theme={readerPreferences.theme}
-          onOpenPaper={openResearchPaper} onAddPdfs={() => importPdfs()} onOpenSettings={() => openSettingsWorkspace('ai')} />
+          onOpenPaper={openResearchPaper} onAddPdfs={() => importPdfs()} onOpenSettings={() => openSettingsWorkspace('ai')}
+          onOpenUsage={() => openSettingsWorkspace('ai-usage')} />
       </Suspense>
     )
     : research && homeSidebarPage === 'notes' ? <AnnotationManagerWorkspace title="笔记管理"

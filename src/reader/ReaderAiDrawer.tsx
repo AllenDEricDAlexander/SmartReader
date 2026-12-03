@@ -27,6 +27,7 @@ type ReaderAiDrawerProps = {
   onClear(): void;
   onJumpToPage(page: number): void;
   onOpenSettings(): void;
+  onOpenUsage?(): void;
   onClose(): void;
 };
 
@@ -38,7 +39,7 @@ const starterQuestions = [
 ] as const;
 
 export function ReaderAiDrawer({
-  ai, library, session, turns, readPageText, onAddTurn, onClear, onJumpToPage, onOpenSettings, onClose,
+  ai, library, session, turns, readPageText, onAddTurn, onClear, onJumpToPage, onOpenSettings, onOpenUsage, onClose,
 }: ReaderAiDrawerProps) {
   const libraryView = useLibraryView(library);
   const activity = useSyncExternalStore(ai.subscribe, ai.getView);
@@ -219,7 +220,9 @@ export function ReaderAiDrawer({
           <ReaderAiModelPicker selected={current} providers={settings.providers} keyProviderIds={activity.keyProviderIds}
             disabled={pending !== null} onSelect={(value) => { setSelection(value); setError(null); }} />
           {usages.length > 0 ? <span className="reader-ai-total" title={tokenLabel} aria-label={tokenLabel}>
-            {estimatedTokens ? '~' : ''}{formatTokenCount(totalTokens)} Token
+            {onOpenUsage ? <button type="button" className="ai-usage-link" onClick={onOpenUsage} aria-label="查看 AI 用量与可观测">
+              {estimatedTokens ? '~' : ''}{formatTokenCount(totalTokens)} Token
+            </button> : <>{estimatedTokens ? '~' : ''}{formatTokenCount(totalTokens)} Token</>}
           </span> : null}
         </div> : null}
       </div>

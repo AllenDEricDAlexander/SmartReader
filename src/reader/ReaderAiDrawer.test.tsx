@@ -46,8 +46,9 @@ function drawerFor(library: LibraryService, ai: AiService) {
   const added = vi.fn<(turn: ReaderAiTurn) => void>();
   const onJumpToPage = vi.fn();
   const onOpenSettings = vi.fn();
+  const onOpenUsage = vi.fn();
   const readPageText = vi.fn(async (page: number) => `Evidence from PDF page ${page}.`);
-  const props = { ai, library, session, readPageText, onJumpToPage, onOpenSettings, onClose: vi.fn() };
+  const props = { ai, library, session, readPageText, onJumpToPage, onOpenSettings, onOpenUsage, onClose: vi.fn() };
   function ConnectedDrawer() {
     const [turns, setTurns] = useState<ReaderAiTurn[]>([]);
     return <ReaderAiDrawer {...props} turns={turns} onAddTurn={(turn) => {
@@ -55,7 +56,7 @@ function drawerFor(library: LibraryService, ai: AiService) {
       setTurns((current) => [...current, turn]);
     }} onClear={() => setTurns([])} />;
   }
-  return { ai, added, onJumpToPage, onOpenSettings, readPageText, ConnectedDrawer };
+  return { ai, added, onJumpToPage, onOpenSettings, onOpenUsage, readPageText, ConnectedDrawer };
 }
 
 const profile = { name: '测试厂商', baseUrl: 'https://example.test/v1', model: 'paper-model' };
@@ -225,7 +226,7 @@ describe('ReaderAiDrawer', () => {
   });
 
   it('streams reasoning, freezes on answer text, and keeps usage, timing and citations with the completed turn', async () => {
-    const { ai, added, onJumpToPage, ConnectedDrawer } = await setup();
+    const { ai, added, onJumpToPage, onOpenUsage, ConnectedDrawer } = await setup();
     const pending = mockRequest(ai);
     vi.useFakeTimers();
     await act(async () => { render(<ConnectedDrawer />); });
@@ -254,6 +255,8 @@ describe('ReaderAiDrawer', () => {
     expect(details.open).toBe(true);
     expect(screen.getByRole('button', { name: '复制回答' })).toBeEnabled();
     expect(screen.getByLabelText('本次对话合计 1,280 Token')).toHaveTextContent('1.3k Token');
+    fireEvent.click(screen.getByRole('button', { name: '查看 AI 用量与可观测' }));
+    expect(onOpenUsage).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'S1 第 2 页' }));
     expect(onJumpToPage).toHaveBeenCalledExactlyOnceWith(2);
     ai.dispose();
