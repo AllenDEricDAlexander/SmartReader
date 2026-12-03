@@ -1,10 +1,14 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { webcrypto } from 'node:crypto';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiService, type ReaderAiAnswer } from '../ai/aiService';
+import type { streamCompletion } from '../ai/openAiClient';
 import type { DocumentSession } from '../documents/documentModels';
 import { createReadingHistory } from '../documents/readingHistory';
+import { emptyLibrary, type AiProviderProfile, type LibrarySnapshot } from '../library/libraryModels';
 import { LibraryService } from '../library/libraryService';
+import type { LibraryStorage, LibraryStorageRecord } from '../library/libraryStorage';
 import { ReaderAiDrawer, type ReaderAiTurn } from './ReaderAiDrawer';
 
 const session: DocumentSession = {
@@ -23,17 +27,27 @@ const session: DocumentSession = {
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
 
-async function setup() {
-  const library = new LibraryService({
-    load: async () => ({ revision: 0, data: null }),
-    commit: async (expected) => expected + 1,
+function memoryStorage(initial?: LibrarySnapshot) {
+  let data = initial ?? null;
+  let revision = 0;
+  const load = vi.fn<LibraryStorage['load']>(async () => ({ revision, data: structuredClone(data) }));
+  return {
+    load,
+    commit: async (expected: number, next: LibrarySnapshot) => {
+      if (expected !== revision) throw new Error('conflict');
+      data = structuredClone(next);
+      return ++revision;
+    },
     readFile: async () => new Uint8Array(),
-  });
-  const ai = new AiService(library);
-  await ai.saveProvider({ name: '测试厂商', baseUrl: 'https://example.test/v1', model: 'paper-model' }, 'fixture-key');
+  };
+}
+
+function drawerFor(library: LibraryService, ai: AiService) {
   const added = vi.fn<(turn: ReaderAiTurn) => void>();
   const onJumpToPage = vi.fn();
-  const props = { ai, library, session, readPageText: vi.fn(), onJumpToPage, onOpenSettings: vi.fn(), onClose: vi.fn() };
+  const onOpenSettings = vi.fn();
+  const readPageText = vi.fn(async (page: number) => `Evidence from PDF page ${page}.`);
+  const props = { ai, library, session, readPageText, onJumpToPage, onOpenSettings, onClose: vi.fn() };
   function ConnectedDrawer() {
     const [turns, setTurns] = useState<ReaderAiTurn[]>([]);
     return <ReaderAiDrawer {...props} turns={turns} onAddTurn={(turn) => {
@@ -41,7 +55,30 @@ async function setup() {
       setTurns((current) => [...current, turn]);
     }} onClear={() => setTurns([])} />;
   }
-  return { ai, added, onJumpToPage, ConnectedDrawer };
+  return { ai, added, onJumpToPage, onOpenSettings, readPageText, ConnectedDrawer };
+}
+
+const profile = { name: '测试厂商', baseUrl: 'https://example.test/v1', model: 'paper-model' };
+
+async function setup() {
+  const library = new LibraryService(memoryStorage());
+  const ai = new AiService(library);
+  await ai.saveProvider(profile, 'fixture-key');
+  return drawerFor(library, ai);
+}
+
+function openFromDisk(storage: LibraryStorage) {
+  const library = new LibraryService(storage);
+  const streaming = vi.fn<typeof streamCompletion>(async (_provider, _key, _messages, options) => {
+    options?.onDelta?.('阅读回答 [S1]');
+    return '阅读回答 [S1]';
+  });
+  const ai = new AiService(library, undefined, undefined, streaming);
+  return { ...drawerFor(library, ai), library, streaming };
+}
+
+function snapshotWithProviders(activeProviderId: string | null, providers: AiProviderProfile[]): LibrarySnapshot {
+  return { ...emptyLibrary(), ai: { providers, activeProviderId, autoEnrich: false } };
 }
 
 function submit(question: string) {
@@ -59,14 +96,133 @@ function mockRequest(ai: AiService) {
   return { request, callbacks: () => callbacks, finish: (answer: ReaderAiAnswer) => finish(answer) };
 }
 
+beforeEach(() => vi.stubGlobal('crypto', webcrypto));
 afterEach(() => vi.useRealTimers());
 
 describe('ReaderAiDrawer', () => {
+  it.each([null, 'missing-key'])('initializes a cold library and uses a remembered key when the active provider is %s', async (activeProviderId) => {
+    const providers: AiProviderProfile[] = [
+      { ...profile, id: 'missing-key', savedKey: null },
+      { ...profile, id: 'remembered', name: '本机厂商', savedKey: null, storedKey: 'remembered-key' },
+    ];
+    let resolveLoad!: (data: LibraryStorageRecord) => void;
+    const storage = memoryStorage(snapshotWithProviders(activeProviderId, providers));
+    storage.load.mockImplementationOnce(() => new Promise((resolve) => { resolveLoad = resolve; }));
+    const { ai, library, ConnectedDrawer, streaming } = openFromDisk(storage);
+    const initialize = vi.spyOn(library, 'initialize');
+    try {
+      render(<ConnectedDrawer />);
+      expect(initialize).toHaveBeenCalledOnce();
+      expect(screen.getByRole('status')).toHaveTextContent('正在加载 AI 设置');
+      expect(screen.getByRole('textbox', { name: '阅读问题' })).toBeDisabled();
+      await act(async () => resolveLoad({ revision: 0, data: snapshotWithProviders(activeProviderId, providers) }));
+      expect(screen.getByRole('button', { name: /切换阅读模型，本机厂商 · paper-model，密钥就绪/ })).toBeEnabled();
+      submit('请解释当前 PDF 页');
+      expect(await screen.findByRole('button', { name: 'S1 第 2 页' })).toBeInTheDocument();
+      expect(streaming.mock.calls[0].slice(0, 2)).toEqual([expect.objectContaining({ id: 'remembered', model: 'paper-model' }), 'remembered-key']);
+    } finally { ai.dispose(); }
+  });
+
+  it('shows a library read error with recovery, and directs an empty library to AI settings', async () => {
+    const storage = memoryStorage();
+    storage.load.mockRejectedValueOnce(new Error('测试库暂不可读取'));
+    const { ai, ConnectedDrawer, onOpenSettings } = openFromDisk(storage);
+    try {
+      render(<ConnectedDrawer />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('测试库暂不可读取');
+      expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
+      fireEvent.click(await screen.findByRole('button', { name: '前往 AI 设置添加厂商' }));
+      expect(onOpenSettings).toHaveBeenCalledOnce();
+      expect(storage.load).toHaveBeenCalledTimes(2);
+    } finally { ai.dispose(); }
+  });
+
+  it('reports the missing session key and links directly to settings', async () => {
+    const storage = memoryStorage(snapshotWithProviders('session-only', [{ ...profile, id: 'session-only', savedKey: null }]));
+    const { ai, ConnectedDrawer, onOpenSettings, streaming } = openFromDisk(storage);
+    try {
+      render(<ConnectedDrawer />);
+      expect(await screen.findByText(/「测试厂商」的会话密钥已失效/)).toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: '阅读问题' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
+      expect(onOpenSettings).toHaveBeenCalledOnce();
+      expect(streaming).not.toHaveBeenCalled();
+    } finally { ai.dispose(); }
+  });
+
+  it('unlocks a saved key in the drawer after a wrong password and sends without visiting settings', async () => {
+    const storage = memoryStorage();
+    const writer = new AiService(new LibraryService(storage));
+    const provider = await writer.saveProvider(profile, 'vault-key', 'drawer-test-password');
+    writer.dispose();
+    const { ai, ConnectedDrawer, streaming } = openFromDisk(storage);
+    const unlockSavedKey = vi.spyOn(ai, 'unlockSavedKey');
+    try {
+      render(<ConnectedDrawer />);
+      const password = await screen.findByLabelText('密钥密码');
+      expect(screen.getByRole('textbox', { name: '阅读问题' })).toBeDisabled();
+      fireEvent.change(password, { target: { value: 'wrong-password' } });
+      fireEvent.click(screen.getByRole('button', { name: '解锁密钥' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(/密码不正确|无法解密/);
+      expect(password).toHaveValue('');
+      expect(screen.getByRole('textbox', { name: '阅读问题' })).toBeDisabled();
+
+      fireEvent.change(password, { target: { value: 'drawer-test-password' } });
+      fireEvent.click(screen.getByRole('button', { name: '解锁密钥' }));
+      await waitFor(() => expect(screen.getByRole('textbox', { name: '阅读问题' })).toBeEnabled());
+      expect(unlockSavedKey).toHaveBeenLastCalledWith(provider.id, 'drawer-test-password');
+      expect(screen.queryByLabelText('密钥密码')).not.toBeInTheDocument();
+      submit('读当前页');
+      expect(await screen.findByRole('button', { name: 'S1 第 2 页' })).toBeInTheDocument();
+      expect(streaming.mock.calls[0][1]).toBe('vault-key');
+    } finally { ai.dispose(); }
+  });
+
+  it('switches provider and model locally and sends the selected pair with a full-document starter', async () => {
+    const storage = memoryStorage(snapshotWithProviders('first-provider', [
+      { ...profile, id: 'first-provider', storedKey: 'first-key', savedKey: null },
+      { ...profile, id: 'second-provider', name: '第二厂商', model: 'default', models: ['default', 'alternate'], storedKey: 'second-key', savedKey: null },
+    ]));
+    const { ai, library, ConnectedDrawer, streaming, readPageText } = openFromDisk(storage);
+    const request = vi.spyOn(ai, 'askAboutDocument');
+    try {
+      render(<ConnectedDrawer />);
+      const picker = await screen.findByRole('button', { name: /切换阅读模型，测试厂商/ });
+      fireEvent.click(picker);
+      fireEvent.change(screen.getByRole('combobox', { name: '阅读厂商' }), { target: { value: 'second-provider' } });
+      fireEvent.change(screen.getByRole('combobox', { name: '阅读模型' }), { target: { value: 'alternate' } });
+      expect(screen.getByRole('button', { name: /切换阅读模型，第二厂商 · alternate/ })).toHaveAttribute('aria-expanded', 'false');
+      expect(library.getView().snapshot.ai.activeProviderId).toBe('first-provider');
+
+      const scope = within(screen.getByRole('group', { name: '提问范围' }));
+      expect(scope.getByRole('button', { name: '当前页 · P.2' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(scope.getByRole('button', { name: '全文' }));
+      expect(scope.getByRole('button', { name: '全文' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: '总结当前页' }));
+      expect(scope.getByRole('button', { name: '当前页 · P.2' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: '提炼核心方法与结论' }));
+      const question = screen.getByRole('textbox', { name: '阅读问题' });
+      expect(question).toHaveValue('请提炼这份文档的核心方法、主要结论及其依据。');
+      expect(question).toHaveFocus();
+      expect(scope.getByRole('button', { name: '全文' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.keyDown(question, { key: 'Enter', shiftKey: true });
+      expect(request).not.toHaveBeenCalled();
+      fireEvent.keyDown(question, { key: 'Enter' });
+      expect(await screen.findByRole('button', { name: 'S1 第 2 页' })).toBeInTheDocument();
+      expect(request).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        providerId: 'second-provider', model: 'alternate', scope: 'document', currentPage: 2,
+      }));
+      expect(streaming.mock.calls[0].slice(0, 2)).toEqual([expect.objectContaining({ id: 'second-provider', model: 'alternate' }), 'second-key']);
+      expect(readPageText.mock.calls.flat()).toEqual([1, 2, 3]);
+    } finally { ai.dispose(); }
+  });
+
   it('streams reasoning, freezes on answer text, and keeps usage, timing and citations with the completed turn', async () => {
     const { ai, added, onJumpToPage, ConnectedDrawer } = await setup();
     const pending = mockRequest(ai);
     vi.useFakeTimers();
-    render(<ConnectedDrawer />);
+    await act(async () => { render(<ConnectedDrawer />); });
     submit('解释第二页');
     expect(screen.getByText('paper-model · PDF 摘录')).toBeInTheDocument();
     act(() => pending.callbacks().onReasoning?.('检查第二页的证据'));
@@ -91,6 +247,7 @@ describe('ReaderAiDrawer', () => {
     expect(screen.getByText('已思考 2.4s').closest('details')).toBe(details);
     expect(details.open).toBe(true);
     expect(screen.getByRole('button', { name: '复制回答' })).toBeEnabled();
+    expect(screen.getByLabelText('本次对话合计 1,280 Token')).toHaveTextContent('1.3k Token');
     fireEvent.click(screen.getByRole('button', { name: 'S1 第 2 页' }));
     expect(onJumpToPage).toHaveBeenCalledExactlyOnceWith(2);
     ai.dispose();
