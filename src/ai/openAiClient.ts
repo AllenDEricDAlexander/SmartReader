@@ -29,6 +29,8 @@ type AiResponseOptions = {
   /** Reasoning supplied by the provider, kept out of the answer. */
   onReasoning?(text: string): void;
   onUsage?(usage: AiTokenUsage): void;
+  /** Accounting metadata, including responses that later fail validation. */
+  onProviderUsage?(usage: AiTokenUsage): void;
 };
 
 export type AiCompletionOptions = AiResponseOptions & {
@@ -90,6 +92,8 @@ export async function requestCompletion(
 ): Promise<string> {
   const { apiKey, url, body } = prepareCompletion(provider, key, messages, false, options.signal);
   const parsed = await requestAiJson(url, apiKey, body, { ...options, timeoutMs: options.timeoutMs ?? CHAT_TIMEOUT_MS });
+  const providerUsage = readUsage(parsed);
+  if (providerUsage) options.onProviderUsage?.(providerUsage);
   const choice = firstChoice(parsed);
   const message = isRecord(choice?.message) ? choice.message : null;
   let content = '';
@@ -104,7 +108,7 @@ export async function requestCompletion(
   }
   if (reasoning) options.onReasoning?.(redact(reasoning, apiKey));
   if (options.signal?.aborted) throw normalizeAiTransportError('AI_HTTP_CANCELLED');
-  options.onUsage?.(readUsage(parsed) ?? estimateTokenUsage(messages, content, reasoning));
+  options.onUsage?.(providerUsage ?? estimateTokenUsage(messages, content, reasoning));
   return redact(content, apiKey);
 }
 
@@ -199,7 +203,11 @@ function createStreamResponse(apiKey: string, options: AiStreamOptions) {
         failure = withProviderDetail(new Error('AI 服务在流式响应中返回了错误。'), payload, apiKey);
         break;
       }
-      usage = readUsage(parsed) ?? usage;
+      const receivedUsage = readUsage(parsed);
+      if (receivedUsage) {
+        usage = receivedUsage;
+        options.onProviderUsage?.(receivedUsage);
+      }
       const choice = firstChoice(parsed);
       const delta = isRecord(choice?.delta) ? choice.delta : isRecord(choice?.message) ? choice.message : null;
       const chunk = typeof delta?.content === 'string' ? delta.content : '';

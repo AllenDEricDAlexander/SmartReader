@@ -1,6 +1,8 @@
 import type { AiProviderProfile } from '../library/libraryModels';
 import type { AiTransport } from './aiTransport';
-import { parseServiceUrl, requestAiJson, servicePath } from './openAiClient';
+import { estimateTokenUsage, parseServiceUrl, requestAiJson, servicePath, type AiTokenUsage } from './openAiClient';
+import { observeAiUsage } from './aiUsageTracker';
+import { readInputUsage } from './aiUsageMetrics';
 
 /** Upper bound this client accepts in one call; callers start lower and back off. */
 export const EMBEDDING_BATCH_LIMIT = 64;
@@ -18,15 +20,30 @@ export function normalizeEmbeddingUrl(value: string): string {
 
 export async function requestEmbeddings(
   provider: AiProviderProfile, key: string, texts: string[],
-  options: { signal?: AbortSignal; transport?: AiTransport } = {},
+  options: { signal?: AbortSignal; transport?: AiTransport; onUsage?(usage: AiTokenUsage): void; trackUsage?: boolean } = {},
 ): Promise<number[][]> {
   const model = provider.embeddingModel?.trim();
   if (!model) throw new Error('请在 AI 设置中填写独立的 embedding 模型名称。');
   if (!texts.length || texts.length > EMBEDDING_BATCH_LIMIT || texts.some((text) => !text.trim() || text.length > 6000)) {
     throw new Error('向量输入为空或超过单次批量限制。');
   }
+  if (options.trackUsage === false) return embeddingVectors(provider, key, texts, options);
+  return observeAiUsage({ scene: 'embedding', provider, model, signal: options.signal,
+    estimate: () => estimateTokenUsage(texts.map((content) => ({ content })), '') },
+  (onUsage) => embeddingVectors(provider, key, texts, { ...options, onUsage: (usage) => {
+    onUsage(usage);
+    options.onUsage?.(usage);
+  } }));
+}
+
+async function embeddingVectors(
+  provider: AiProviderProfile, key: string, texts: string[],
+  options: { signal?: AbortSignal; transport?: AiTransport; onUsage?(usage: AiTokenUsage): void },
+): Promise<number[][]> {
+  const model = provider.embeddingModel!.trim();
   const url = normalizeEmbeddingUrl(provider.embeddingBaseUrl || provider.baseUrl);
   const response = await requestAiJson(url, key, { model, input: texts, encoding_format: 'float' }, options);
+  options.onUsage?.(readInputUsage(response) ?? estimateTokenUsage(texts.map((content) => ({ content })), ''));
   const data = typeof response === 'object' && response !== null && 'data' in response ? response.data : null;
   if (!Array.isArray(data) || data.length !== texts.length) throw new Error('embedding 服务没有返回完整的向量，请检查模型配置。');
   // Some OpenAI-compatible servers omit `index` and rely on response order.

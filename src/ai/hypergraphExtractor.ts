@@ -1,7 +1,8 @@
 import type { AiProviderProfile, KnowledgeEntityType, Paper } from '../library/libraryModels';
 import { normalizeEmbeddingUrl } from './embeddingsClient';
 import { chunkPaper, knowledgeDigest, type IndexedKnowledgeChunk } from './knowledgeChunks';
-import { estimateTokenUsage, normalizeBaseUrl, type AiMessage } from './openAiClient';
+import { estimateTokenUsage, normalizeBaseUrl, requestCompletion, type AiMessage } from './openAiClient';
+import { observeAiUsage } from './aiUsageTracker';
 
 export const hypergraphEntityTypes = ['method', 'dataset', 'metric', 'task', 'concept', 'author', 'other'] as const satisfies readonly KnowledgeEntityType[];
 export type HypergraphEntityType = KnowledgeEntityType;
@@ -33,6 +34,20 @@ export type HypergraphExtractionPlan = {
   outputTokenLimit: number;
   estimate: HypergraphBuildEstimate;
 };
+
+/** One trace per extraction batch; only numeric usage and model metadata leave this closure. */
+export async function extractHypergraphBatch(
+  provider: AiProviderProfile, key: string, batch: HypergraphExtractionPlan['batches'][number],
+  signal: AbortSignal, completion: typeof requestCompletion = requestCompletion,
+): Promise<HypergraphExtraction> {
+  let response = '';
+  return observeAiUsage({ scene: 'hypergraph', provider, signal,
+    estimate: () => estimateTokenUsage(batch.messages, response) }, async (onUsage) => {
+    response = await completion(provider, key, batch.messages, { signal, onUsage, onProviderUsage: onUsage });
+    signal.throwIfAborted();
+    return parseHypergraphResponse(response, batch.passages);
+  });
+}
 
 const EXTRACTOR_VERSION = 'hypergraph-extractor-v1';
 const BATCH_OUTPUT_TOKENS = 2048;

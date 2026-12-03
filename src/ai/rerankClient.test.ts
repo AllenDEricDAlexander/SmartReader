@@ -4,6 +4,7 @@ import type { AiProviderProfile } from '../library/libraryModels';
 import type { AiHttpRequest } from './aiTransport';
 import { providerDetail } from './openAiClient';
 import { normalizeRerankUrl, requestRerank } from './rerankClient';
+import { aiUsageApi } from './aiUsageTracker';
 
 const provider: AiProviderProfile = {
   id: 'provider', name: '任意厂商', baseUrl: 'https://host.example/gateway/v1/chat/completions', model: 'chat-model',
@@ -49,6 +50,25 @@ describe('rerank client', () => {
       url: 'http://localhost:8080/rerank', apiKey: '',
       body: { model: provider.rerankModel, query: '测试问题', documents, return_documents: false },
     }), expect.any(AbortSignal));
+  });
+
+  it.each([
+    { usage: { prompt_tokens: 21 }, tokens: 21, estimated: false },
+    { usage: { input_tokens: 23 }, tokens: 23, estimated: false },
+    { usage: { total_tokens: 25 }, tokens: 25, estimated: false },
+    { usage: undefined, tokens: 10, estimated: true },
+  ])('records $tokens reranking tokens with estimated=$estimated', async ({ usage, tokens, estimated }) => {
+    const record = vi.spyOn(aiUsageApi, 'record').mockResolvedValue(undefined);
+    const onUsage = vi.fn();
+    const transport = async () => ({ status: 200, body: JSON.stringify({ results: [{ index: 1, relevance_score: 0.9 }], usage }) });
+    try {
+      await expect(requestRerank(provider, key, '测试问题', documents, { transport, onUsage })).resolves.toEqual([{ index: 1, score: 0.9 }]);
+      const counts = { promptTokens: tokens, completionTokens: 0, totalTokens: tokens };
+      expect(onUsage).toHaveBeenCalledExactlyOnceWith({ ...counts, ...(estimated ? { estimated: true } : {}) });
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...counts, estimated, scene: 'rerank',
+        providerId: provider.id, model: provider.rerankModel, status: 'success', latencyMs: expect.any(Number) }));
+      expect(JSON.stringify(record.mock.calls)).not.toMatch(/fixture-rerank-secret|测试问题|候选片段/);
+    } finally { record.mockRestore(); }
   });
 
   it('uses the DashScope native request on the original workspace host', async () => {
@@ -101,11 +121,16 @@ describe('rerank client', () => {
   });
 
   it('keeps echoed excerpts out of the visible HTTP error and redacts the key', async () => {
-    const failure = await requestRerank(provider, key, '测试问题', documents, { transport: async () => ({
-      status: 400, body: JSON.stringify({ message: `${documents[0]}: ${key}` }),
-    }) }).catch((error: unknown) => error);
-    expect(failure).toMatchObject({ status: 400, message: expect.not.stringContaining(documents[0]) });
-    expect(providerDetail(failure)).not.toContain(key);
+    const record = vi.spyOn(aiUsageApi, 'record').mockResolvedValue(undefined);
+    try {
+      const failure = await requestRerank(provider, key, '测试问题', documents, { transport: async () => ({
+        status: 400, body: JSON.stringify({ message: `${documents[0]}: ${key}` }),
+      }) }).catch((error: unknown) => error);
+      expect(failure).toMatchObject({ status: 400, message: expect.not.stringContaining(documents[0]) });
+      expect(providerDetail(failure)).not.toContain(key);
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scene: 'rerank', status: 'error', errorSummary: 'invalid_request', estimated: true }));
+      expect(JSON.stringify(record.mock.calls)).not.toMatch(/fixture-rerank-secret|测试问题|候选片段/);
+    } finally { record.mockRestore(); }
   });
 
   it('propagates abort even if the transport does not resolve', async () => {

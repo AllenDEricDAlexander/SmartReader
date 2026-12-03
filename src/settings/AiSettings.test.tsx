@@ -164,7 +164,8 @@ describe('AI settings', () => {
     expect(completion).toHaveBeenCalledWith(expect.objectContaining({ id: provider.id }), '', expect.any(Array), expect.any(Object));
     fireEvent.click(screen.getByRole('button', { name: '验证向量模型' }));
     await screen.findByText('向量模型验证成功，维度 3。');
-    expect(embeddings).toHaveBeenCalledWith(expect.objectContaining({ embeddingModel: 'local-embedding' }), '', ['知识库向量连接验证。']);
+    expect(embeddings).toHaveBeenCalledWith(expect.objectContaining({ embeddingModel: 'local-embedding' }), '', ['知识库向量连接验证。'],
+      expect.objectContaining({ trackUsage: false, onUsage: expect.any(Function) }));
     fireEvent.click(screen.getByLabelText('导入后自动 AI 补全与分类'));
     await screen.findByText('自动补全设置已保存。');
     expect(library.getView().snapshot.ai.autoEnrich).toBe(true);

@@ -4,6 +4,7 @@ import type { AiHttpRequest, AiHttpResponse, AiStreamTransport } from './aiTrans
 import {
   estimateTokenUsage, failureStatus, normalizeBaseUrl, providerDetail, readSseEvents, requestAiJson, requestCompletion, streamCompletion, type AiMessage,
 } from './openAiClient';
+import { aiUsageApi, observeAiUsage } from './aiUsageTracker';
 
 afterEach(() => vi.useRealTimers());
 
@@ -388,6 +389,39 @@ describe('streaming chat completions', () => {
     await expect(streamCompletion(provider, apiKey, messages, { transport, onUsage })).rejects.toMatchObject({ code: 'AI_HTTP_NETWORK' });
     expect(transport).toHaveBeenCalledTimes(2);
     expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { cancelled: false, status: 'error', errorSummary: 'network' },
+    { cancelled: true, status: 'cancelled', errorSummary: 'cancelled' },
+  ])('keeps actual usage for a $status stream without notifying the conversation', async ({ cancelled, status, errorSummary }) => {
+    const record = vi.spyOn(aiUsageApi, 'record').mockResolvedValue(undefined);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const onUsage = vi.fn();
+    const counts = { promptTokens: 42, completionTokens: 7, totalTokens: 49, reasoningTokens: 5, cachedTokens: 11 };
+    const transport = vi.fn<AiStreamTransport>(async (_request, onEvent) => {
+      onEvent({ kind: 'status', status: 200 });
+      onEvent({ kind: 'chunk', data: frames(delta(`Private excerpt and ${apiKey}.`), JSON.stringify({ usage: {
+        prompt_tokens: 42, completion_tokens: 7, total_tokens: 49,
+        completion_tokens_details: { reasoning_tokens: 5 }, prompt_tokens_details: { cached_tokens: 11 },
+      } })) });
+      if (cancelled) {
+        controller.abort(new Error(`Cancelled question: ${messages[1].content}`));
+        onEvent({ kind: 'chunk', data: frames(JSON.stringify({ usage: { prompt_tokens: 8000, completion_tokens: 1, total_tokens: 8001 } })) });
+      } else {
+        throw new Error(`AI_HTTP_NETWORK Lost connection with ${apiKey} and ${messages[1].content}`);
+      }
+    });
+    try {
+      await expect(observeAiUsage({ scene: 'reader_chat', provider, signal }, (onProviderUsage) =>
+        streamCompletion(provider, apiKey, messages, { signal, transport, onUsage, onProviderUsage })))
+        .rejects.toMatchObject({ code: cancelled ? 'AI_HTTP_CANCELLED' : 'AI_HTTP_NETWORK' });
+      expect(transport).toHaveBeenCalledOnce();
+      expect(onUsage).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...counts, status, errorSummary, estimated: false, scene: 'reader_chat' }));
+      expect(JSON.stringify(record.mock.calls)).not.toMatch(/test-secret-key|Private excerpt|Scientific document excerpt/);
+    } finally { record.mockRestore(); }
   });
 
   it('ignores late deltas from the rejected transport attempt', async () => {

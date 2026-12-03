@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { streamCompletion } from './openAiClient';
 import type { AiCompletionOptions, AiStreamOptions, AiTokenUsage } from './openAiClient';
 import { AiService, boundedHistory, parseMetadataResponse, verifyCitations } from './aiService';
+import { aiUsageApi } from './aiUsageTracker';
 import { defaultAiPrompts, maxAiPromptLength } from './aiPrompts';
 import { KnowledgeService } from './knowledgeService';
 import type { requestEmbeddings } from './embeddingsClient';
@@ -51,6 +52,74 @@ function readerRequest() {
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 
 describe('research AI service', () => {
+  it('records successful direct chat, library chat, reader chat and enrichment with actual usage and per-call latency', async () => {
+    const { ai, library, completion } = setup();
+    const record = vi.spyOn(aiUsageApi, 'record');
+    const clock = vi.spyOn(performance, 'now');
+    const usage: AiTokenUsage = { promptTokens: 300, completionTokens: 40, reasoningTokens: 8, cachedTokens: 100, totalTokens: 340 };
+    let elapsed = 500;
+    clock.mockImplementation(() => elapsed);
+    completion.mockImplementation(async (_provider, _key, _messages, options: AiCompletionOptions) => {
+      elapsed += 17;
+      options.onUsage?.(usage);
+      return '{"researchFields":["Cognitive science"]}';
+    });
+    try {
+      const provider = await ai.saveProvider(profile, 'fixture-secret');
+      await ai.ask('First question has no library context');
+      const paper = await library.importPdf(pdf, 'private-usage-fixture.pdf');
+      await ai.ask('What does the paper say about attention?', { paperIds: [paper.id] });
+      await ai.askAboutDocument('Summarize the current page', readerRequest());
+      await ai.enrich(paper.id);
+
+      expect(record.mock.calls.map(([entry]) => entry.scene)).toEqual(['direct_chat', 'library_chat', 'reader_chat', 'enrich']);
+      for (const [entry] of record.mock.calls) {
+        expect(entry).toMatchObject({ ...usage, providerId: provider.id, providerName: provider.name, model: provider.model,
+          estimated: false, latencyMs: 17, status: 'success' });
+        expect(entry.errorSummary).toBeUndefined();
+      }
+      expect(JSON.stringify(record.mock.calls)).not.toMatch(/fixture-secret|private-usage-fixture|First question|Evidence on the current page|Cognitive science/);
+    } finally { clock.mockRestore(); record.mockRestore(); ai.dispose(); }
+  });
+
+  it('records chat and embedding probes once each under the models they actually call', async () => {
+    const usage: AiTokenUsage = { promptTokens: 22, completionTokens: 0, totalTokens: 22 };
+    const embeddings = vi.fn<typeof requestEmbeddings>().mockImplementation(async (_provider, _key, _texts, options) => {
+      options?.onUsage?.(usage);
+      return [[0, 1]];
+    });
+    const { ai, completion } = setup(undefined, embeddings);
+    const record = vi.spyOn(aiUsageApi, 'record');
+    try {
+      await ai.saveProvider({ ...profile, embeddingModel: 'local-embedding' });
+      completion.mockResolvedValueOnce('OK');
+      await ai.testConnection();
+      await expect(ai.testEmbeddingConnection()).resolves.toBe(2);
+      expect(embeddings).toHaveBeenCalledExactlyOnceWith(expect.any(Object), '', ['知识库向量连接验证。'],
+        expect.objectContaining({ trackUsage: false, onUsage: expect.any(Function) }));
+      expect(record.mock.calls.map(([entry]) => entry)).toEqual([
+        expect.objectContaining({ scene: 'probe', model: profile.model, estimated: true, status: 'success', latencyMs: expect.any(Number) }),
+        expect.objectContaining({ ...usage, scene: 'probe', model: 'local-embedding', estimated: false, status: 'success', latencyMs: expect.any(Number) }),
+      ]);
+    } finally { record.mockRestore(); ai.dispose(); }
+  });
+
+  it('returns an answer while usage persistence is pending and tolerates a failed write', async () => {
+    const { ai, completion } = setup();
+    let fail!: (error: Error) => void;
+    const record = vi.spyOn(aiUsageApi, 'record').mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockRejectedValueOnce(new Error('账本不可写'));
+    try {
+      await ai.saveProvider(profile);
+      completion.mockResolvedValue('Readable answer');
+      await expect(ai.ask('First question')).resolves.toMatchObject({ text: 'Readable answer' });
+      expect(record).toHaveBeenCalledOnce();
+      fail(new Error('账本不可写'));
+      await expect(ai.askAboutDocument('Another question', readerRequest())).resolves.toMatchObject({ text: 'Readable answer' });
+      expect(record).toHaveBeenCalledTimes(2);
+    } finally { record.mockRestore(); ai.dispose(); }
+  });
+
   it('uses a keyless provider for chat, reader questions, connection probes and automatic vector indexing', async () => {
     const embeddings = vi.fn<typeof requestEmbeddings>().mockImplementation(async (_provider, _key, texts) => texts.map(() => [1, 0]));
     const { ai, library, completion } = setup(undefined, embeddings);
@@ -180,16 +249,19 @@ describe('research AI service', () => {
     });
     const streaming = vi.fn().mockRejectedValue(Object.assign(new Error('No streaming'), { status: 405 }));
     const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming);
-    const onReasoning = vi.fn();
-    const onUsage = vi.fn();
-    const answer = await ai.ask('问题', { grounding: 'direct', onDelta: vi.fn(), onReasoning, onUsage });
-    expect(answer).toMatchObject({ text: '最终回答', reasoning: '先核对证据。', usage });
-    expect(answer.thinkingDurationMs).toBeUndefined();
-    expect(onReasoning).toHaveBeenCalledExactlyOnceWith('先核对证据。');
-    expect(onUsage).toHaveBeenCalledExactlyOnceWith(usage);
-    expect(streaming).toHaveBeenCalledOnce();
-    expect(completion).toHaveBeenCalledOnce();
-    ai.dispose();
+    const record = vi.spyOn(aiUsageApi, 'record');
+    try {
+      const onReasoning = vi.fn();
+      const onUsage = vi.fn();
+      const answer = await ai.ask('问题', { grounding: 'direct', onDelta: vi.fn(), onReasoning, onUsage });
+      expect(answer).toMatchObject({ text: '最终回答', reasoning: '先核对证据。', usage });
+      expect(answer.thinkingDurationMs).toBeUndefined();
+      expect(onReasoning).toHaveBeenCalledExactlyOnceWith('先核对证据。');
+      expect(onUsage).toHaveBeenCalledExactlyOnceWith(usage);
+      expect(streaming).toHaveBeenCalledOnce();
+      expect(completion).toHaveBeenCalledOnce();
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...usage, scene: 'direct_chat', status: 'success', estimated: false }));
+    } finally { record.mockRestore(); ai.dispose(); }
   });
 
   it('stops the thinking clock at the first answer delta and retains authoritative usage', async () => {
@@ -289,9 +361,13 @@ describe('research AI service', () => {
       },
     });
     const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming);
-    await expect(ai.ask('问题', { grounding: 'direct', onDelta: vi.fn() })).rejects.toThrow('回答');
-    expect(completion).not.toHaveBeenCalled();
-    ai.dispose();
+    const record = vi.spyOn(aiUsageApi, 'record');
+    try {
+      await expect(ai.ask('问题', { grounding: 'direct', onDelta: vi.fn() })).rejects.toThrow('回答');
+      expect(completion).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scene: 'direct_chat', status: 'error',
+        promptTokens: 10, completionTokens: 0, totalTokens: 10, estimated: false }));
+    } finally { record.mockRestore(); ai.dispose(); }
   });
 
   it('does not retry or publish usage after a stream has produced reasoning and then fails', async () => {
@@ -300,13 +376,20 @@ describe('research AI service', () => {
     previous.dispose();
     const streaming = vi.fn(async (_provider: unknown, _key: unknown, _messages: unknown, options: AiStreamOptions = {}) => {
       options.onReasoning?.('部分思考');
-      throw Object.assign(new Error('流已中断'), { status: 400 });
+      options.onDelta?.('Partial answer');
+      throw Object.assign(new Error('流已中断，包含 fixture-secret 和原文'), { status: 429 });
     });
     const ai = new AiService(library, completion, createKnowledgeTestDependencies(), streaming);
-    const onUsage = vi.fn();
-    await expect(ai.ask('问题', { grounding: 'direct', onReasoning: vi.fn(), onUsage })).rejects.toThrow('流已中断');
-    expect(completion).not.toHaveBeenCalled(); expect(onUsage).not.toHaveBeenCalled();
-    ai.dispose();
+    const record = vi.spyOn(aiUsageApi, 'record');
+    try {
+      const onUsage = vi.fn();
+      await expect(ai.ask('问题', { grounding: 'direct', onReasoning: vi.fn(), onUsage })).rejects.toThrow('流已中断');
+      expect(completion).not.toHaveBeenCalled();
+      expect(onUsage).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scene: 'direct_chat', status: 'error',
+        errorSummary: 'rate_limit', estimated: true, reasoningTokens: 3, completionTokens: 7 }));
+      expect(JSON.stringify(record.mock.calls)).not.toMatch(/fixture-secret|原文|部分思考|Partial answer/);
+    } finally { record.mockRestore(); ai.dispose(); }
   });
 
   it('persists independent prompt overrides and applies them to the corresponding model requests', async () => {
@@ -808,7 +891,7 @@ describe('research AI service', () => {
     await ai.saveProvider({ ...provider, embeddingBaseUrl: 'https://vectors.example.test/v1' });
     expect(ai.hasApiKey(provider.id)).toBe(false);
     await expect(ai.testEmbeddingConnection()).resolves.toBe(2);
-    expect(embeddings).toHaveBeenCalledWith(expect.objectContaining({ embeddingBaseUrl: 'https://vectors.example.test/v1/embeddings' }), '', expect.any(Array));
+    expect(embeddings).toHaveBeenCalledWith(expect.objectContaining({ embeddingBaseUrl: 'https://vectors.example.test/v1/embeddings' }), '', expect.any(Array), expect.objectContaining({ trackUsage: false }));
     ai.dispose();
   });
   it('stores only encrypted keys, supports session-only keys and requires unlock after restart', async () => {
@@ -855,6 +938,27 @@ describe('research AI service', () => {
     await ai.enrich(paper.id);
     expect(library.getPaper(paper.id)?.aiStatus).toBe('ready');
     ai.dispose();
+  });
+
+  it('keeps billed enrichment usage and marks malformed metadata as an error', async () => {
+    const privateText = 'Private passage content';
+    const key = 'fixture-enrich-key';
+    const { ai, library, completion } = setup([{ page: 1, text: privateText }]);
+    const record = vi.spyOn(aiUsageApi, 'record').mockResolvedValue(undefined);
+    const counts = { promptTokens: 80, completionTokens: 15, totalTokens: 95, reasoningTokens: 6, cachedTokens: 8 };
+    completion.mockImplementationOnce(async (_provider, _key, _messages, options: AiCompletionOptions) => {
+      options.onProviderUsage?.(counts);
+      return `Unstructured response echoing ${privateText} and ${key}.`;
+    });
+    try {
+      const provider = await ai.saveProvider(profile, key);
+      const paper = await library.importPdf(pdf, 'private-enrich-fixture.pdf');
+      await expect(ai.enrich(paper.id)).rejects.toThrow('不是有效 JSON');
+      expect(library.getPaper(paper.id)).toMatchObject({ aiStatus: 'error', indexStatus: 'ready' });
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...counts, scene: 'enrich', providerId: provider.id,
+        status: 'error', errorSummary: 'request_failed', estimated: false }));
+      expect(JSON.stringify(record.mock.calls)).not.toMatch(/fixture-enrich-key|Private passage content|private-enrich-fixture|Unstructured response/);
+    } finally { record.mockRestore(); ai.dispose(); }
   });
 
   it('grounds answers in accessible paper pages and drops invented source identifiers', async () => {
@@ -958,17 +1062,25 @@ describe('research AI service', () => {
     const { ai, library, completion } = setup();
     await ai.saveProvider(profile, 'session-key');
     const paper = await library.importPdf(pdf, 'paper.pdf');
-    let finish: (value: string) => void = () => undefined;
-    completion.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-    const first = ai.ask('结论', { paperIds: [paper.id] });
-    const cancelled = expect(first).rejects.toThrow('取消');
-    await expect(ai.ask('另一个问题', { paperIds: [paper.id] })).rejects.toThrow('等待');
-    await vi.waitFor(() => expect(completion).toHaveBeenCalledTimes(1));
-    ai.cancelAnswer();
-    expect(completion.mock.calls[0][3].signal.aborted).toBe(true);
-    finish('答案 [S1]');
-    await cancelled;
-    ai.dispose();
+    const usage: AiTokenUsage = { promptTokens: 40, completionTokens: 12, totalTokens: 52 };
+    const record = vi.spyOn(aiUsageApi, 'record');
+    try {
+      let finish: (value: string) => void = () => undefined;
+      completion.mockImplementationOnce((_provider, _key, _messages, options: AiCompletionOptions) => new Promise((resolve) => {
+        options.onProviderUsage?.(usage);
+        finish = resolve;
+      }));
+      const first = ai.ask('结论', { paperIds: [paper.id] });
+      const cancelled = expect(first).rejects.toThrow('取消');
+      await expect(ai.ask('另一个问题', { paperIds: [paper.id] })).rejects.toThrow('等待');
+      await vi.waitFor(() => expect(completion).toHaveBeenCalledTimes(1));
+      ai.cancelAnswer();
+      expect(completion.mock.calls[0][3].signal.aborted).toBe(true);
+      finish('答案 [S1]');
+      await cancelled;
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...usage, scene: 'library_chat',
+        status: 'cancelled', estimated: false, errorSummary: 'cancelled' }));
+    } finally { record.mockRestore(); ai.dispose(); }
   });
 
   it('retrieves natural-language question evidence late in a page despite line breaks', async () => {

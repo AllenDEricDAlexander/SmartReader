@@ -1,7 +1,8 @@
 import { createVaultKey, decryptJson, deriveVaultKey, encryptJson } from '../library/libraryCrypto';
 import { aiConversationTitle, compareAiConversations, emptyMetadata, MAX_AI_TOKEN_LIMIT, providerModels, type AiAssistantSession, type AiChatTurn, type AiConversationGroup, type AiConversationSummary, type AiGraphContext, type AiModelSelection, type AiPromptOverrides, type AiProviderProfile, type AiRagMode, type AiRetrieval, type AiSource, type MetadataField, type Paper, type PaperMetadata } from '../library/libraryModels';
 import { errorMessage, LibraryService } from '../library/libraryService';
-import { estimateTokenUsage, failureStatus, normalizeBaseUrl, providerDetail, requestCompletion, streamCompletion, type AiMessage, type AiTokenUsage } from './openAiClient';
+import { estimateTokenUsage, failureStatus, normalizeBaseUrl, providerDetail, requestCompletion, streamCompletion, type AiCompletionOptions, type AiMessage, type AiTokenUsage } from './openAiClient';
+import { observeAiUsage } from './aiUsageTracker';
 import { KnowledgeService, type KnowledgeDependencies } from './knowledgeService';
 import { normalizeMilvusUrl, type KnowledgeSearchOptions } from './knowledgeVectors';
 import { normalizeEmbeddingUrl, requestEmbeddings } from './embeddingsClient';
@@ -589,7 +590,8 @@ export class AiService {
   async testConnection(providerId?: string): Promise<void> {
     const { provider, key } = this.activeProvider(providerId);
     try {
-      await this.completion(provider, key, [{ role: 'user', content: 'Reply with exactly OK.' }], { timeoutMs: 20_000 });
+      await this.completeObserved('probe', provider, key, [{ role: 'user', content: 'Reply with exactly OK.' }],
+        { timeoutMs: 20_000 }, () => undefined);
     } catch (error) {
       throw explainProbeFailure(error);
     }
@@ -597,12 +599,35 @@ export class AiService {
 
   async testEmbeddingConnection(providerId?: string): Promise<number> {
     const { provider, key } = this.activeProvider(providerId);
+    const model = provider.embeddingModel?.trim();
+    if (!model) throw new Error('请在 AI 设置中填写独立的 embedding 模型名称。');
+    const content = '知识库向量连接验证。';
     try {
-      const [vector] = await this.embeddingRequest(provider, key, ['知识库向量连接验证。']);
-      return vector.length;
+      return await observeAiUsage({ scene: 'probe', provider, model, estimate: () => estimateTokenUsage([{ content }], '') }, async (onUsage) => {
+        const [vector] = await this.embeddingRequest(provider, key, [content], { onUsage, trackUsage: false });
+        return vector.length;
+      });
     } catch (error) {
       throw explainProbeFailure(error);
     }
+  }
+
+  private completeObserved<T>(
+    scene: 'probe' | 'enrich', provider: AiProviderProfile, key: string, messages: AiMessage[],
+    options: Pick<AiCompletionOptions, 'signal' | 'timeoutMs'>, decode: (answer: string) => T,
+  ): Promise<T> {
+    const { signal } = options;
+    signal?.throwIfAborted();
+    let answer = '';
+    let reasoning = '';
+    return observeAiUsage({ scene, provider, signal, estimate: () => estimateTokenUsage(messages, answer, reasoning) }, async (onUsage) => {
+      answer = await this.completion(provider, key, messages, {
+        ...options, onUsage, onProviderUsage: onUsage,
+        onReasoning: (chunk) => { if (!signal?.aborted) reasoning += chunk; },
+      });
+      signal?.throwIfAborted();
+      return decode(answer);
+    });
   }
 
   async saveKnowledgeSettings(backend: 'local' | 'milvus', address: string, token?: string): Promise<void> {
@@ -921,10 +946,10 @@ export class AiService {
         { role: 'system', content: enrichmentPrompt },
         { role: 'user', content: JSON.stringify({ fileName: paper.fileName, existingMetadata: paper.metadata, excerpts: excerptPages(paper, 24_000) }) },
       ];
-      const result = await this.completion(provider, key, messages, { signal });
+      const result = await this.completeObserved('enrich', provider, key, messages, { signal }, parseMetadataResponse);
       signal.throwIfAborted();
       if (!this.library.canAccess(paperId, access)) throw new Error('文献访问状态已变化，AI 结果未保存。');
-      await this.library.applyAiMetadata(paperId, parseMetadataResponse(result));
+      await this.library.applyAiMetadata(paperId, result);
     } catch (error) {
       if (this.library.canAccess(paperId, access)) {
         await this.library.updatePaper(paperId, {
@@ -1047,7 +1072,7 @@ export class AiService {
         ...(options.onReasoning ? { onReasoning: (text: string) => { assertAccess(); options.onReasoning!(text); } } : {}),
         ...(options.onUsage ? { onUsage: (usage: AiTokenUsage) => { assertAccess(); options.onUsage!(usage); } } : {}),
       } : options;
-      const response = await this.respond(provider, key, messages, controller.signal, deliveryOptions);
+      const response = await this.respond(grounded ? 'library_chat' : 'direct_chat', provider, key, messages, controller.signal, deliveryOptions);
       assertAccess();
       if (sources.some((source) => !this.library.canAccess(source.paperId, access))) throw new Error('文献已锁定或移除，回答已丢弃。');
       return { ...response, text: verifyCitations(response.text, sources), sources, providerName: provider.name, model: provider.model, retrieval,
@@ -1112,7 +1137,7 @@ export class AiService {
       ];
       checkAccess();
       signal.throwIfAborted();
-      const response = await this.respond(provider, key, messages, signal, options);
+      const response = await this.respond('reader_chat', provider, key, messages, signal, options);
       checkAccess();
       signal.throwIfAborted();
       return { ...response, text: verifyCitations(response.text, sources), sources, providerName: provider.name, model: provider.model };
@@ -1130,10 +1155,11 @@ export class AiService {
    * network or quota error never costs a second request.
    */
   private async respond(
+    scene: 'library_chat' | 'direct_chat' | 'reader_chat',
     provider: AiProviderProfile, key: string, messages: AiMessage[], signal: AbortSignal, options: AiAskOptions,
   ): Promise<{ text: string; reasoning?: string; usage: AiTokenUsage; thinkingDurationMs?: number }> {
+    let answer = '';
     let reasoning = '';
-    let usage: AiTokenUsage | undefined;
     const thinking = createThinkingTimer();
     let streamed = false;
     let measureThinking = Boolean(options.onDelta || options.onReasoning);
@@ -1147,32 +1173,47 @@ export class AiService {
     const onDelta = (text: string) => {
       if (signal.aborted || !text) return;
       streamed = true;
+      answer += text;
       if (text.trim()) thinking.finish();
       options.onDelta?.(text);
     };
-    const onUsage = (next: AiTokenUsage) => { if (!signal.aborted) usage = next; };
-    const complete = () => this.completion(provider, key, messages, { signal, onReasoning, onUsage });
-    let text: string;
-    if (!options.onDelta && !options.onReasoning) {
-      text = await complete();
-    } else {
-      try {
-        text = await this.streaming(provider, key, messages, { signal, onDelta, onReasoning, onUsage });
-      } catch (error) {
-        const unsupported = [400, 404, 405, 406, 422, 501].includes(failureStatus(error))
-          || (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'AI_STREAM_EMPTY');
-        if (streamed || !unsupported || signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
-        usage = undefined;
-        measureThinking = false;
-        text = await complete();
+    const estimate = () => estimateTokenUsage(messages, answer, reasoning);
+    return observeAiUsage({ scene, provider, signal, estimate }, async (reportUsage) => {
+      let providerUsage: AiTokenUsage | undefined;
+      let adapterEstimate: AiTokenUsage | undefined;
+      const onProviderUsage = (next: AiTokenUsage) => {
+        if (signal.aborted) return;
+        providerUsage = next;
+        reportUsage(next);
+      };
+      const onUsage = (next: AiTokenUsage) => {
+        if (signal.aborted) return;
+        if (next.estimated) adapterEstimate = next;
+        else onProviderUsage(next);
+      };
+      const complete = () => this.completion(provider, key, messages, { signal, onReasoning, onUsage, onProviderUsage });
+      if (!options.onDelta && !options.onReasoning) {
+        answer = await complete();
+      } else {
+        try {
+          answer = await this.streaming(provider, key, messages, { signal, onDelta, onReasoning, onUsage, onProviderUsage });
+        } catch (error) {
+          const unsupported = [400, 404, 405, 406, 422, 501].includes(failureStatus(error))
+            || (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'AI_STREAM_EMPTY');
+          if (streamed || providerUsage || !unsupported || signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+          adapterEstimate = undefined;
+          measureThinking = false;
+          answer = await complete();
+        }
       }
-    }
-    signal.throwIfAborted();
-    thinking.finish();
-    usage ??= estimateTokenUsage(messages, text, reasoning);
-    options.onUsage?.(usage);
-    return { text, ...(reasoning ? { reasoning } : {}), usage,
-      ...(thinking.durationMs !== undefined ? { thinkingDurationMs: thinking.durationMs } : {}) };
+      signal.throwIfAborted();
+      thinking.finish();
+      const usage = providerUsage ?? adapterEstimate ?? estimate();
+      if (!providerUsage) reportUsage(usage);
+      options.onUsage?.(usage);
+      return { text: answer, ...(reasoning ? { reasoning } : {}), usage,
+        ...(thinking.durationMs !== undefined ? { thinkingDurationMs: thinking.durationMs } : {}) };
+    });
   }
 
   cancelAnswer(): void { this.answerController?.abort(new Error('回答已取消。')); }

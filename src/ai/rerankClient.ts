@@ -1,6 +1,8 @@
 import type { AiProviderProfile } from '../library/libraryModels';
 import type { AiTransport } from './aiTransport';
-import { parseServiceUrl, requestAiJson, servicePath } from './openAiClient';
+import { estimateTokenUsage, parseServiceUrl, requestAiJson, servicePath, type AiTokenUsage } from './openAiClient';
+import { observeAiUsage } from './aiUsageTracker';
+import { readInputUsage } from './aiUsageMetrics';
 
 export type RerankResult = { index: number; score: number };
 
@@ -28,12 +30,26 @@ export function normalizeRerankUrl(value: string): string {
 
 export async function requestRerank(
   provider: AiProviderProfile, key: string, question: string, documents: string[],
-  options: { signal?: AbortSignal; transport?: AiTransport; timeoutMs?: number } = {},
+  options: { signal?: AbortSignal; transport?: AiTransport; timeoutMs?: number; onUsage?(usage: AiTokenUsage): void } = {},
 ): Promise<RerankResult[]> {
   const model = provider.rerankModel?.trim();
   if (!model || !documents.length) return [];
   const query = question.trim();
   if (!query || documents.some((document) => !document.trim())) throw new Error('重排序需要问题和有效的候选片段。');
+
+  return observeAiUsage({ scene: 'rerank', provider, model, signal: options.signal,
+    estimate: () => estimateTokenUsage([query, ...documents].map((content) => ({ content })), '') },
+  (onUsage) => rerankDocuments(provider, key, query, documents, { ...options, onUsage: (usage) => {
+    onUsage(usage);
+    options.onUsage?.(usage);
+  } }));
+}
+
+async function rerankDocuments(
+  provider: AiProviderProfile, key: string, query: string, documents: string[],
+  options: { signal?: AbortSignal; transport?: AiTransport; timeoutMs?: number; onUsage?(usage: AiTokenUsage): void },
+): Promise<RerankResult[]> {
+  const model = provider.rerankModel!.trim();
 
   const url = normalizeRerankUrl(provider.rerankBaseUrl?.trim() || provider.baseUrl);
   const native = new URL(url).pathname.endsWith(DASHSCOPE_NATIVE_PATH);
@@ -41,6 +57,7 @@ export async function requestRerank(
     ? { model, input: { query, documents }, parameters: { return_documents: false } }
     : { model, query, documents, return_documents: false };
   const response = await requestAiJson(url, key, body, { ...options, timeoutMs: options.timeoutMs ?? RERANK_TIMEOUT_MS });
+  options.onUsage?.(readInputUsage(response) ?? estimateTokenUsage([query, ...documents].map((content) => ({ content })), ''));
   const output = native && isRecord(response) ? response.output : response;
   const results = isRecord(output) ? output.results : undefined;
   if (!Array.isArray(results)) throw new Error('重排序服务未返回有效结果，请检查模型和地址。');

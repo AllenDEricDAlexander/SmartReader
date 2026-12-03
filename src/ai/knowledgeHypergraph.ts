@@ -5,7 +5,7 @@ import type { Invoke } from '../persistence/persistenceApi';
 import { requestEmbeddings, validEmbedding } from './embeddingsClient';
 import {
   HYPERGRAPH_EMBEDDING_BATCH_SIZE, hypergraphEmbeddingKey, hypergraphEntityTypes, hypergraphModelKey,
-  mergeHypergraphExtractions, parseHypergraphResponse,
+  extractHypergraphBatch, mergeHypergraphExtractions,
   type HypergraphEdgeKind, type HypergraphEntityType, type HypergraphExtraction, type HypergraphExtractionPlan,
 } from './hypergraphExtractor';
 import { requestCompletion } from './openAiClient';
@@ -222,9 +222,9 @@ export class HypergraphService {
       onPhase?.('extracting');
       for (const batch of plan.batches) {
         guard(options);
-        const response = await this.completion({ ...provider, maxTokens: plan.outputTokenLimit }, key, batch.messages, { signal });
+        const extraction = await extractHypergraphBatch({ ...provider, maxTokens: plan.outputTokenLimit }, key, batch, signal, this.completion);
         guard(options);
-        extracted.push(parseHypergraphResponse(response, batch.passages));
+        extracted.push(extraction);
       }
       const graph = mergeHypergraphExtractions(extracted);
       if (!graph.hyperedges.length) throw new Error('模型未返回可追溯到原文的有效论断，可调整模型或抽取模式后重试。');

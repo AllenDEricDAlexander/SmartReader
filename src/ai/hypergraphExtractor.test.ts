@@ -3,9 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyMetadata, type AiProviderProfile, type Paper } from '../library/libraryModels';
 import { chunkPaper, knowledgeContentKey } from './knowledgeChunks';
 import {
-  hypergraphEmbeddingKey, hypergraphModelKey, mergeHypergraphExtractions,
+  extractHypergraphBatch, hypergraphEmbeddingKey, hypergraphModelKey, mergeHypergraphExtractions,
   parseHypergraphResponse, planHypergraphExtraction,
 } from './hypergraphExtractor';
+import { aiUsageApi } from './aiUsageTracker';
+import { requestCompletion } from './openAiClient';
 
 const paperId = 'a'.repeat(64);
 const otherPaperId = 'b'.repeat(64);
@@ -79,6 +81,27 @@ describe('hypergraph extraction planning', () => {
 });
 
 describe('validated graph rows', () => {
+  it('retains billed usage when the extraction response has invalid JSON', async () => {
+    const record = vi.spyOn(aiUsageApi, 'record').mockResolvedValue(undefined);
+    const responseText = 'Unstructured content contains the original paper excerpt and fixture-extraction-key.';
+    const document = paper([{ page: 10, text: sources[0].text }]);
+    const batch = planHypergraphExtraction(document, 'light', provider).batches[0];
+    const usage = { promptTokens: 55, completionTokens: 19, totalTokens: 74, reasoningTokens: 6, cachedTokens: 4 };
+    const completion: typeof requestCompletion = (profile, key, messages, options) => requestCompletion(profile, key, messages, {
+      ...options, transport: async () => ({ status: 200, body: JSON.stringify({
+        choices: [{ message: { content: responseText } }],
+        usage: { prompt_tokens: 55, completion_tokens: 19, total_tokens: 74,
+          completion_tokens_details: { reasoning_tokens: 6 }, prompt_tokens_details: { cached_tokens: 4 } },
+      }) }),
+    });
+    try {
+      await expect(extractHypergraphBatch(provider, 'fixture-extraction-key', batch, new AbortController().signal, completion)).rejects.toThrow('知识图谱 JSON');
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...usage, scene: 'hypergraph', providerId: provider.id, model: provider.model,
+        status: 'error', estimated: false, errorSummary: 'request_failed', latencyMs: expect.any(Number) }));
+      expect(JSON.stringify(record.mock.calls)).not.toMatch(/fixture-extraction-key|Unstructured content|Method A scored/);
+    } finally { record.mockRestore(); }
+  });
+
   it('unwraps fenced JSON and drops fabricated citations, invalid types and bad member sets', () => {
     const data = JSON.stringify({
       entities: [...entities, entity('Ignored entity', 'invalid-type'), entity('Ｍｅｔｈｏｄ A', 'method'), null],
