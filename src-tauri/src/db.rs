@@ -38,6 +38,14 @@ const MIGRATIONS: &[Migration] = &[
         version: "008_knowledge_vectors",
         sql: include_str!("migrations/008_knowledge_vectors.sql"),
     },
+    Migration {
+        version: "009_knowledge_fts",
+        sql: include_str!("migrations/009_knowledge_fts.sql"),
+    },
+    Migration {
+        version: "010_knowledge_hypergraph",
+        sql: include_str!("migrations/010_knowledge_hypergraph.sql"),
+    },
 ];
 const READER_PREFERENCES_KEY: &str = "reader_preferences";
 pub const DEFAULT_CACHE_TOTAL_BYTES: i64 = 5 * 1024 * 1024 * 1024;
@@ -2098,6 +2106,44 @@ mod tests {
         enable_foreign_keys(&connection).expect("enable foreign keys");
         apply_migrations(&connection).expect("schema applies");
         connection
+    }
+
+    #[test]
+    fn upgrades_migration_008_to_fts_without_replaying_or_dropping_vectors() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)").unwrap();
+        for migration in &MIGRATIONS[..8] {
+            apply_migration(&connection, migration).unwrap();
+        }
+        connection.execute(
+            "INSERT INTO knowledge_vector_cache (paper_id, model_key, content_key, dimension, chunk_count, vectors)
+             VALUES ('old-paper', 'old-model', 'old-chunks', 1, 1, ?1)",
+            [1.0f32.to_le_bytes()],
+        ).unwrap();
+
+        apply_migrations(&connection).unwrap();
+        apply_migrations(&connection).unwrap();
+        let count: i64 = connection
+            .query_row("SELECT count(*) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let vectors: Vec<u8> = connection
+            .query_row("SELECT vectors FROM knowledge_vector_cache", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let secure: i64 = connection
+            .query_row(
+                "SELECT v FROM knowledge_chunks_fts_config WHERE k = 'secure-delete'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 10);
+        assert_eq!(vectors, 1.0f32.to_le_bytes());
+        assert_eq!(secure, 1);
+        assert!(table_exists(&connection, "knowledge_chunks").unwrap());
     }
 
     #[test]

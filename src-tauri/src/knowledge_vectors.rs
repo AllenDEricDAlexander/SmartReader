@@ -1,8 +1,8 @@
 use crate::db::DatabaseState;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use tauri::State;
 
 /// Vector budget for one paper's durable cache, and for a whole retrieval scope.
@@ -11,14 +11,17 @@ use tauri::State;
 const MAX_VALUES: usize = 8 * 1024 * 1024;
 const MAX_SCOPE_VALUES: usize = 64 * 1024 * 1024;
 const MAX_LIMIT: usize = 64;
+const MAX_CHUNKS: usize = 20_000;
+const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
+const MIN_COSINE: f32 = 0.15;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KnowledgeError {
-    #[error("KNOWLEDGE_INVALID: invalid vector dimensions, values or document identity")]
+    #[error("KNOWLEDGE_INVALID: invalid retrieval parameters, vectors or document identity")]
     Invalid,
     #[error("KNOWLEDGE_STORAGE: local knowledge storage is unavailable")]
     Storage,
-    #[error("KNOWLEDGE_LOCKED: vector caches require an accessible public document")]
+    #[error("KNOWLEDGE_LOCKED: durable indexes require an eligible public document")]
     Locked,
 }
 
@@ -88,6 +91,87 @@ pub struct CacheStatus {
     pub content_key: String,
     pub dimension: usize,
     pub chunk_count: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChunkContent {
+    page: usize,
+    title: String,
+    child_text: String,
+    parent_text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicChunk {
+    chunk_id: String,
+    #[serde(flatten)]
+    content: ChunkContent,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkBatch {
+    paper_id: String,
+    content_key: String,
+    chunks: Vec<PublicChunk>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkCacheKey {
+    paper_id: String,
+    content_key: String,
+    chunk_count: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionChunk {
+    id: String,
+    paper_id: String,
+    #[serde(flatten)]
+    content: ChunkContent,
+    vector: Option<Vec<f32>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HybridScope {
+    question: String,
+    query: Option<Vec<f32>>,
+    limit: usize,
+    model_key: Option<String>,
+    #[serde(default)]
+    paper_ids: Vec<String>,
+    #[serde(default)]
+    content_keys: HashMap<String, String>,
+    #[serde(default)]
+    entries: Vec<SessionChunk>,
+    k: Option<usize>,
+    vector_weight: Option<f64>,
+    bm25_weight: Option<f64>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum HitSource {
+    Vector,
+    Bm25,
+    Hybrid,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HybridHit {
+    id: String,
+    score: f64,
+    source: HitSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vector_score: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bm25_score: Option<f64>,
 }
 
 fn hex_identity(value: &str) -> bool {
@@ -206,7 +290,8 @@ fn validate_key(key: &CacheKey) -> Result<(), KnowledgeError> {
 fn public_paper(connection: &Connection, id: &str) -> Result<bool, KnowledgeError> {
     Ok(connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM research_library_state, json_each(data_json, '$.papers')
-         WHERE json_extract(value, '$.id') = ?1 AND json_extract(value, '$.kind') = 'plain')",
+         WHERE json_extract(value, '$.id') = ?1 AND json_extract(value, '$.kind') = 'plain'
+           AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0)",
         [id],
         |row| row.get(0),
     )?)
@@ -301,6 +386,14 @@ pub(crate) fn search_scope(
     connection: &Connection,
     scope: VectorScope,
 ) -> Result<Vec<VectorHit>, KnowledgeError> {
+    search_vectors(connection, scope, None)
+}
+
+fn search_vectors(
+    connection: &Connection,
+    scope: VectorScope,
+    fingerprints: Option<&HashMap<String, (String, usize)>>,
+) -> Result<Vec<VectorHit>, KnowledgeError> {
     let dimension = scope.query.len();
     let mut requested = HashSet::new();
     if !(1..=4096).contains(&dimension)
@@ -331,7 +424,7 @@ pub(crate) fn search_scope(
                 .collect::<Vec<_>>()
                 .join(", ");
             let mut statement = connection.prepare(&format!(
-                "SELECT paper_id, dimension, chunk_count, vectors FROM knowledge_vector_cache
+                "SELECT paper_id, dimension, chunk_count, content_key, vectors FROM knowledge_vector_cache
                  WHERE model_key = ?1 AND paper_id IN ({placeholders}) ORDER BY paper_id"
             ))?;
             let bound: Vec<&dyn rusqlite::ToSql> =
@@ -346,12 +439,23 @@ pub(crate) fn search_scope(
                 }
                 let stored: usize = row.get(1)?;
                 let count: usize = row.get(2)?;
+                if let Some(fingerprints) = fingerprints {
+                    let content_key: String = row.get(3)?;
+                    if !fingerprints
+                        .get(&paper_id)
+                        .is_some_and(|(expected, expected_count)| {
+                            *expected == content_key && *expected_count == count
+                        })
+                    {
+                        continue;
+                    }
+                }
                 // A cache written by another embedding dimension is stale, not
                 // corrupt; the webview re-indexes it after `cache_status` reports it.
                 if stored != dimension {
                     continue;
                 }
-                let payload: Vec<u8> = row.get(3)?;
+                let payload: Vec<u8> = row.get(4)?;
                 if count == 0 || count > 20000 || payload.len() != count * dimension * 4 {
                     return Err(KnowledgeError::Invalid);
                 }
@@ -460,10 +564,637 @@ pub(crate) fn cache_status(
 fn public_papers(connection: &Connection) -> Result<HashSet<String>, KnowledgeError> {
     let mut statement = connection.prepare(
         "SELECT json_extract(value, '$.id') FROM research_library_state, json_each(data_json, '$.papers')
-         WHERE json_extract(value, '$.kind') = 'plain'",
+         WHERE json_extract(value, '$.kind') = 'plain'
+           AND json_type(value, '$.id') = 'text'
+           AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0",
     )?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
     Ok(rows.collect::<Result<HashSet<_>, _>>()?)
+}
+
+fn valid_chunk_content(content: &ChunkContent) -> bool {
+    (1..=1_000_000).contains(&content.page)
+        && content.title.len() <= 4096
+        && content.child_text.len() <= 8192
+        && content.parent_text.len() <= 24 * 1024
+        && !content.child_text.trim().is_empty()
+        && !content.parent_text.trim().is_empty()
+        && [&content.title, &content.child_text, &content.parent_text]
+            .iter()
+            .all(|field| !field.contains('\0'))
+}
+
+fn text_size(content: &ChunkContent) -> usize {
+    content.title.len() + content.child_text.len() + content.parent_text.len()
+}
+
+fn chunk_ordinal(id: &str, paper_id: &str) -> Option<usize> {
+    let (paper, ordinal) = id.split_once(':')?;
+    if paper != paper_id
+        || ordinal.is_empty()
+        || (ordinal.len() > 1 && ordinal.starts_with('0'))
+        || !ordinal.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    ordinal
+        .parse::<usize>()
+        .ok()
+        .filter(|value| *value < MAX_CHUNKS)
+}
+
+pub(crate) fn save_chunks(
+    connection: &mut Connection,
+    batch: ChunkBatch,
+) -> Result<(), KnowledgeError> {
+    if !hex_identity(&batch.paper_id)
+        || !hex_identity(&batch.content_key)
+        || batch.chunks.is_empty()
+        || batch.chunks.len() > MAX_CHUNKS
+        || batch.chunks.iter().enumerate().any(|(ordinal, chunk)| {
+            chunk_ordinal(&chunk.chunk_id, &batch.paper_id) != Some(ordinal)
+                || !valid_chunk_content(&chunk.content)
+        })
+        || batch
+            .chunks
+            .iter()
+            .map(|chunk| text_size(&chunk.content))
+            .sum::<usize>()
+            > MAX_TEXT_BYTES
+    {
+        return Err(KnowledgeError::Invalid);
+    }
+    connection.execute_batch("PRAGMA secure_delete = ON")?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !public_paper(&transaction, &batch.paper_id)? {
+        return Err(KnowledgeError::Locked);
+    }
+    transaction.execute(
+        "DELETE FROM knowledge_chunks WHERE paper_id = ?1",
+        [&batch.paper_id],
+    )?;
+    {
+        let mut insert = transaction.prepare(
+            "INSERT INTO knowledge_chunks (paper_id, chunk_id, page, title, content_key, child_text, parent_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for chunk in batch.chunks {
+            let content = chunk.content;
+            insert.execute(params![
+                batch.paper_id,
+                chunk.chunk_id,
+                content.page,
+                content.title,
+                batch.content_key,
+                content.child_text,
+                content.parent_text
+            ])?;
+        }
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+pub(crate) fn delete_chunks(
+    connection: &mut Connection,
+    paper_ids: Vec<String>,
+) -> Result<(), KnowledgeError> {
+    let mut requested = HashSet::new();
+    if paper_ids.len() > MAX_CHUNKS
+        || paper_ids
+            .iter()
+            .any(|id| !hex_identity(id) || !requested.insert(id))
+    {
+        return Err(KnowledgeError::Invalid);
+    }
+    if paper_ids.is_empty() {
+        return Ok(());
+    }
+    connection.execute_batch("PRAGMA secure_delete = ON")?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    {
+        let mut delete = transaction.prepare("DELETE FROM knowledge_chunks WHERE paper_id = ?1")?;
+        for id in paper_ids {
+            delete.execute([id])?;
+        }
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+pub(crate) fn chunk_cache_status(
+    connection: &Connection,
+    keys: Vec<ChunkCacheKey>,
+) -> Result<Vec<String>, KnowledgeError> {
+    let mut requested = HashSet::new();
+    if keys.len() > MAX_CHUNKS
+        || keys.iter().any(|key| {
+            !hex_identity(&key.paper_id)
+                || !hex_identity(&key.content_key)
+                || !(1..=MAX_CHUNKS).contains(&key.chunk_count)
+                || !requested.insert(&key.paper_id)
+        })
+    {
+        return Err(KnowledgeError::Invalid);
+    }
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let public = public_papers(connection)?;
+    let mut count = connection.prepare(
+        "SELECT count(*) FROM knowledge_chunks WHERE paper_id = ?1 AND content_key = ?2",
+    )?;
+    let mut matches = Vec::new();
+    for key in keys {
+        if public.contains(&key.paper_id)
+            && count.query_row(params![key.paper_id, key.content_key], |row| {
+                row.get::<_, usize>(0)
+            })? == key.chunk_count
+        {
+            matches.push(key.paper_id);
+        }
+    }
+    Ok(matches)
+}
+
+#[derive(Default)]
+struct SearchTerms {
+    indexed: Vec<String>,
+    short: Vec<String>,
+    fallback: Vec<String>,
+}
+
+fn cjk(character: char) -> bool {
+    matches!(character, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
+}
+
+fn collect_term(terms: &mut SearchTerms, chars: &[char], is_cjk: bool) {
+    fn push_unique(list: &mut Vec<String>, value: String, limit: usize) {
+        if list.len() < limit && !list.contains(&value) {
+            list.push(value);
+        }
+    }
+    if chars.is_empty() {
+        return;
+    }
+    if is_cjk {
+        if chars.len() <= 2 {
+            push_unique(&mut terms.short, chars.iter().collect(), 12);
+        }
+        // FTS5 trigram cannot match a two-character word. Keep a bounded set
+        // of pairs for a scoped fallback when a longer question has no match.
+        for pair in chars.windows(2).take(16) {
+            push_unique(&mut terms.fallback, pair.iter().collect(), 16);
+        }
+        if (3..=20).contains(&chars.len()) {
+            push_unique(&mut terms.indexed, chars.iter().collect(), 32);
+        }
+        for triple in chars.windows(3).take(32) {
+            push_unique(&mut terms.indexed, triple.iter().collect(), 32);
+        }
+    } else if (2..=128).contains(&chars.len()) {
+        let word: String = chars.iter().collect();
+        if matches!(
+            word.as_str(),
+            "the"
+                | "are"
+                | "for"
+                | "and"
+                | "what"
+                | "where"
+                | "which"
+                | "how"
+                | "please"
+                | "about"
+                | "is"
+                | "to"
+                | "of"
+                | "on"
+                | "be"
+                | "do"
+                | "in"
+                | "an"
+                | "or"
+                | "as"
+                | "at"
+                | "by"
+        ) {
+            return;
+        }
+        if chars.len() == 2 {
+            push_unique(&mut terms.short, word, 12);
+        } else {
+            push_unique(&mut terms.indexed, word, 32);
+        }
+    }
+}
+
+fn search_terms(question: &str) -> SearchTerms {
+    let mut terms = SearchTerms::default();
+    let mut run = Vec::new();
+    let mut was_cjk = false;
+    for character in question.to_lowercase().chars() {
+        let is_cjk = cjk(character);
+        let is_word = is_cjk || character.is_alphanumeric();
+        if !is_word || (is_cjk != was_cjk && !run.is_empty()) {
+            collect_term(&mut terms, &run, was_cjk);
+            run.clear();
+        }
+        if is_word {
+            run.push(character);
+            was_cjk = is_cjk;
+        }
+    }
+    collect_term(&mut terms, &run, was_cjk);
+    terms
+}
+
+struct LexicalHit {
+    id: String,
+    score: f64,
+}
+
+fn public_lexical(
+    connection: &Connection,
+    scope: &str,
+    terms: &SearchTerms,
+    limit: usize,
+) -> Result<Vec<LexicalHit>, KnowledgeError> {
+    let mut lexical = Vec::new();
+    if !terms.indexed.is_empty() {
+        // Quote each app-generated term and bind the complete expression; the
+        // question cannot inject FTS operators, column names, or SQL.
+        let expression = terms
+            .indexed
+            .iter()
+            .map(|term| format!("\"{term}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let mut statement = connection.prepare(
+            "SELECT c.chunk_id, -bm25(knowledge_chunks_fts, 1.5, 1.0) AS score
+             FROM knowledge_chunks_fts JOIN knowledge_chunks c ON c.rowid = knowledge_chunks_fts.rowid
+             JOIN json_each(?2) s ON s.key = c.paper_id AND s.value = c.content_key
+             WHERE knowledge_chunks_fts MATCH ?1
+             ORDER BY score DESC, c.chunk_id LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![expression, scope, limit], |row| {
+            Ok(LexicalHit {
+                id: row.get(0)?,
+                score: row.get(1)?,
+            })
+        })?;
+        lexical = rows.collect::<Result<Vec<_>, _>>()?;
+    }
+
+    let short = if !terms.short.is_empty() {
+        &terms.short
+    } else if lexical.is_empty() {
+        &terms.fallback
+    } else {
+        &terms.short
+    };
+    if !short.is_empty() && lexical.len() < limit {
+        let mut statement = connection.prepare(
+            "SELECT c.chunk_id, SUM(1.5 * (instr(lower(c.title), term.value) > 0)
+                    + (instr(lower(c.child_text), term.value) > 0)) AS score
+             FROM json_each(?1) s JOIN knowledge_chunks c ON c.paper_id = s.key AND c.content_key = s.value
+             CROSS JOIN json_each(?2) term
+             GROUP BY c.chunk_id HAVING score > 0
+             ORDER BY score DESC, c.chunk_id LIMIT ?3",
+        )?;
+        let terms_json = serde_json::to_string(short).map_err(|_| KnowledgeError::Invalid)?;
+        let rows = statement.query_map(params![scope, terms_json, limit], |row| {
+            Ok(LexicalHit {
+                id: row.get(0)?,
+                score: row.get(1)?,
+            })
+        })?;
+        let mut seen: HashSet<String> = lexical.iter().map(|hit| hit.id.clone()).collect();
+        for row in rows {
+            let hit = row?;
+            if seen.insert(hit.id.clone()) {
+                lexical.push(hit);
+            }
+            if lexical.len() == limit {
+                break;
+            }
+        }
+    }
+    Ok(lexical)
+}
+
+fn session_lexical(entries: &[SessionChunk], terms: &SearchTerms, limit: usize) -> Vec<LexicalHit> {
+    let mut ranked = Vec::new();
+    for entry in entries {
+        let title = entry.content.title.to_lowercase();
+        let prose = entry.content.child_text.to_lowercase();
+        let score = |query: &[String]| -> f64 {
+            query
+                .iter()
+                .map(|term| {
+                    f64::from(u8::from(title.contains(term))) * 1.5
+                        + f64::from(u8::from(prose.contains(term)))
+                })
+                .sum()
+        };
+        let primary = score(&terms.indexed) + score(&terms.short);
+        let score = if primary > 0.0 {
+            primary
+        } else {
+            0.25 * score(&terms.fallback)
+        };
+        if score > 0.0 {
+            ranked.push(LexicalHit {
+                id: entry.id.clone(),
+                score,
+            });
+        }
+    }
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    ranked.truncate(limit);
+    ranked
+}
+
+fn encrypted_papers(connection: &Connection) -> Result<HashSet<String>, KnowledgeError> {
+    let mut statement = connection.prepare(
+        "SELECT json_extract(value, '$.id') FROM research_library_state, json_each(data_json, '$.papers')
+         WHERE json_extract(value, '$.kind') = 'encrypted' AND json_type(value, '$.id') = 'text'",
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<HashSet<_>, _>>()?)
+}
+
+/// Merge native BM25 and transient lexical rankings by position, since they
+/// score different corpora. The merged order is the lexical input to RRF.
+fn merge_lexical(
+    durable: Vec<LexicalHit>,
+    session: Vec<LexicalHit>,
+    limit: usize,
+) -> Vec<LexicalHit> {
+    let mut durable = durable.into_iter();
+    let mut session = session.into_iter();
+    let mut combined = Vec::with_capacity(limit);
+    while combined.len() < limit {
+        let public = durable.next();
+        let private = session.next();
+        if public.is_none() && private.is_none() {
+            break;
+        }
+        combined.extend(public);
+        if combined.len() < limit {
+            combined.extend(private);
+        }
+    }
+    combined
+}
+
+fn fuse_hits(
+    vectors: Vec<VectorHit>,
+    lexical: Vec<LexicalHit>,
+    limit: usize,
+    k: usize,
+    vector_weight: f64,
+    bm25_weight: f64,
+) -> Vec<HybridHit> {
+    let mut fused = HashMap::new();
+    for (rank, hit) in vectors
+        .into_iter()
+        .filter(|hit| hit.score >= MIN_COSINE)
+        .enumerate()
+    {
+        let score = vector_weight / (k + rank + 1) as f64;
+        fused.insert(
+            hit.id.clone(),
+            HybridHit {
+                id: hit.id,
+                score,
+                source: HitSource::Vector,
+                vector_score: Some(hit.score),
+                bm25_score: None,
+            },
+        );
+    }
+    for (rank, hit) in lexical.into_iter().enumerate() {
+        let score = bm25_weight / (k + rank + 1) as f64;
+        fused
+            .entry(hit.id.clone())
+            .and_modify(|value| {
+                value.score += score;
+                value.source = HitSource::Hybrid;
+                value.bm25_score = Some(hit.score);
+            })
+            .or_insert(HybridHit {
+                id: hit.id,
+                score,
+                source: HitSource::Bm25,
+                vector_score: None,
+                bm25_score: Some(hit.score),
+            });
+    }
+    let mut hits: Vec<_> = fused.into_values().collect();
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    hits.truncate(limit);
+    hits
+}
+
+pub(crate) fn search_hybrid(
+    connection: &Connection,
+    scope: HybridScope,
+) -> Result<Vec<HybridHit>, KnowledgeError> {
+    let k = scope.k.unwrap_or(60);
+    let vector_weight = scope.vector_weight.unwrap_or(1.0);
+    let bm25_weight = scope.bm25_weight.unwrap_or(1.0);
+    let mut requested = HashSet::new();
+    let mut session_ids = HashSet::new();
+    let dimension = scope.query.as_ref().map_or(0, Vec::len);
+    if !(1..=MAX_LIMIT).contains(&scope.limit)
+        || !(1..=1000).contains(&k)
+        || !(0.0..=100.0).contains(&vector_weight)
+        || !(0.0..=100.0).contains(&bm25_weight)
+        || vector_weight + bm25_weight == 0.0
+        || scope.question.trim().is_empty()
+        || scope.question.chars().count() > 4000
+        || scope.question.contains('\0')
+        || scope.paper_ids.len() > MAX_CHUNKS
+        || scope.content_keys.len() != scope.paper_ids.len()
+        || scope.paper_ids.iter().any(|id| {
+            !hex_identity(id)
+                || !requested.insert(id)
+                || !scope
+                    .content_keys
+                    .get(id)
+                    .is_some_and(|key| hex_identity(key))
+        })
+        || scope
+            .model_key
+            .as_ref()
+            .is_some_and(|key| !hex_identity(key))
+        || scope.query.as_ref().is_some_and(|query| {
+            !(1..=4096).contains(&dimension)
+                || scope.model_key.is_none()
+                || !valid_vector(query, dimension)
+        })
+        || scope.entries.len() > MAX_CHUNKS
+        || scope.entries.iter().any(|entry| {
+            !hex_identity(&entry.paper_id)
+                || requested.contains(&entry.paper_id)
+                || chunk_ordinal(&entry.id, &entry.paper_id).is_none()
+                || !session_ids.insert(&entry.id)
+                || !valid_chunk_content(&entry.content)
+                || entry
+                    .vector
+                    .as_ref()
+                    .is_some_and(|vector| !valid_vector(vector, dimension))
+        })
+        || scope
+            .entries
+            .iter()
+            .map(|entry| text_size(&entry.content))
+            .sum::<usize>()
+            > MAX_TEXT_BYTES
+        || scope
+            .entries
+            .iter()
+            .filter_map(|entry| entry.vector.as_ref().map(Vec::len))
+            .sum::<usize>()
+            > MAX_VALUES
+    {
+        return Err(KnowledgeError::Invalid);
+    }
+
+    // Keep native membership state and both index reads in a single snapshot.
+    let transaction = connection.unchecked_transaction()?;
+    let public = public_papers(&transaction)?;
+    let private = if scope.entries.is_empty() {
+        HashSet::new()
+    } else {
+        encrypted_papers(&transaction)?
+    };
+    let public_scope: HashMap<_, _> = scope
+        .content_keys
+        .into_iter()
+        .filter(|(id, _)| public.contains(id))
+        .collect();
+    // The webview owns unlock state and supplies only accessible session text.
+    // Check the durable record type again here and never pass it to SQLite.
+    let session: Vec<SessionChunk> = scope
+        .entries
+        .into_iter()
+        .filter(|entry| private.contains(&entry.paper_id) && !public.contains(&entry.paper_id))
+        .collect();
+    let scope_json = serde_json::to_string(&public_scope).map_err(|_| KnowledgeError::Invalid)?;
+    let lexical = if bm25_weight > 0.0 {
+        let terms = search_terms(&scope.question);
+        let durable = if public_scope.is_empty() {
+            Vec::new()
+        } else {
+            public_lexical(&transaction, &scope_json, &terms, scope.limit)?
+        };
+        merge_lexical(
+            durable,
+            session_lexical(&session, &terms, scope.limit),
+            scope.limit,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let vectors = match (scope.query, scope.model_key) {
+        (Some(query), Some(model_key)) if vector_weight > 0.0 => {
+            let fingerprints = {
+                let mut statement = transaction.prepare(
+                    "SELECT c.paper_id, c.content_key, count(*)
+                     FROM json_each(?1) s JOIN knowledge_chunks c ON c.paper_id = s.key AND c.content_key = s.value
+                     GROUP BY c.paper_id, c.content_key",
+                )?;
+                let rows = statement.query_map([scope_json], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get::<_, String>(1)?, row.get::<_, usize>(2)?),
+                    ))
+                })?;
+                rows.collect::<Result<HashMap<_, _>, _>>()?
+            };
+            search_vectors(
+                &transaction,
+                VectorScope {
+                    query,
+                    model_key,
+                    limit: scope.limit,
+                    paper_ids: fingerprints.keys().cloned().collect(),
+                    entries: session
+                        .into_iter()
+                        .filter_map(|entry| {
+                            entry.vector.map(|vector| VectorEntry {
+                                id: entry.id,
+                                vector,
+                            })
+                        })
+                        .collect(),
+                },
+                Some(&fingerprints),
+            )?
+        }
+        _ => Vec::new(),
+    };
+    transaction.commit()?;
+    Ok(fuse_hits(
+        vectors,
+        lexical,
+        scope.limit,
+        k,
+        vector_weight,
+        bm25_weight,
+    ))
+}
+
+#[tauri::command]
+pub fn knowledge_chunk_cache_status(
+    keys: Vec<ChunkCacheKey>,
+    database: State<'_, DatabaseState>,
+) -> Result<Vec<String>, KnowledgeError> {
+    let connection = database
+        .connection
+        .lock()
+        .map_err(|_| KnowledgeError::Storage)?;
+    chunk_cache_status(&connection, keys)
+}
+
+#[tauri::command]
+pub fn save_knowledge_chunks(
+    batch: ChunkBatch,
+    database: State<'_, DatabaseState>,
+) -> Result<(), KnowledgeError> {
+    let mut connection = database
+        .connection
+        .lock()
+        .map_err(|_| KnowledgeError::Storage)?;
+    save_chunks(&mut connection, batch)
+}
+
+#[tauri::command]
+pub fn delete_knowledge_chunks(
+    paper_ids: Vec<String>,
+    database: State<'_, DatabaseState>,
+) -> Result<(), KnowledgeError> {
+    let mut connection = database
+        .connection
+        .lock()
+        .map_err(|_| KnowledgeError::Storage)?;
+    delete_chunks(&mut connection, paper_ids)
+}
+
+#[tauri::command]
+pub fn search_knowledge_hybrid(
+    scope: HybridScope,
+    database: State<'_, DatabaseState>,
+) -> Result<Vec<HybridHit>, KnowledgeError> {
+    let connection = database
+        .connection
+        .lock()
+        .map_err(|_| KnowledgeError::Storage)?;
+    search_hybrid(&connection, scope)
 }
 
 #[tauri::command]
@@ -542,6 +1273,247 @@ mod tests {
             },
             vectors: vec![vec![1.0, 0.5, -0.5], vec![0.0, 1.0, 0.0]],
         }
+    }
+
+    fn chunks(paper: &str, content_key: &str, children: &[&str]) -> ChunkBatch {
+        ChunkBatch {
+            paper_id: paper.to_owned(),
+            content_key: content_key.to_owned(),
+            chunks: children
+                .iter()
+                .enumerate()
+                .map(|(index, text)| PublicChunk {
+                    chunk_id: format!("{paper}:{index}"),
+                    content: ChunkContent {
+                        page: index + 1,
+                        title: "研究资料".into(),
+                        child_text: (*text).into(),
+                        parent_text: format!("前文。{text}后文。"),
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    fn hybrid_scope(question: &str, papers: &[(&str, &str)]) -> HybridScope {
+        HybridScope {
+            question: question.into(),
+            limit: 12,
+            model_key: None,
+            query: None,
+            paper_ids: papers.iter().map(|(id, _)| (*id).into()).collect(),
+            content_keys: papers
+                .iter()
+                .map(|(id, fingerprint)| ((*id).into(), (*fingerprint).into()))
+                .collect(),
+            entries: Vec::new(),
+            k: None,
+            vector_weight: None,
+            bm25_weight: None,
+        }
+    }
+
+    #[test]
+    fn searches_scoped_english_and_chinese_in_sqlite_without_embeddings() {
+        let mut db = connection();
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let key = "c".repeat(64);
+        db.execute(
+            "UPDATE research_library_state SET data_json = ?1",
+            [json!({"papers":[
+                {"id":a,"kind":"plain"}, {"id":b,"kind":"plain"}
+            ]})
+            .to_string()],
+        )
+        .unwrap();
+        save_chunks(
+            &mut db,
+            chunks(
+                &a,
+                &key,
+                &[
+                    "量子纠缠改变系统相互作用。大脑感知。",
+                    "ReRank improves precision in AI.",
+                ],
+            ),
+        )
+        .unwrap();
+        save_chunks(
+            &mut db,
+            chunks(&b, &key, &["量子纠缠 ReRank ReRank ReRank"]),
+        )
+        .unwrap();
+
+        for (question, ordinal) in [
+            ("脑", 0),
+            ("量子", 0),
+            ("AI", 1),
+            ("量子纠缠有什么用途？", 0),
+            (r#"how does "ReRank" work?"#, 1),
+        ] {
+            let hits = search_hybrid(&db, hybrid_scope(question, &[(&a, &key)])).unwrap();
+            assert_eq!(hits.len(), 1, "{question}");
+            assert_eq!(hits[0].id, format!("{a}:{ordinal}"));
+            assert_eq!(hits[0].source, HitSource::Bm25);
+        }
+        let hits = search_hybrid(&db, hybrid_scope("ReRank", &[(&a, &"d".repeat(64))])).unwrap();
+        assert!(hits.is_empty());
+        let status = chunk_cache_status(
+            &db,
+            vec![ChunkCacheKey {
+                paper_id: a.clone(),
+                content_key: key.clone(),
+                chunk_count: 2,
+            }],
+        )
+        .unwrap();
+        assert_eq!(status, vec![a.clone()]);
+        let status = chunk_cache_status(
+            &db,
+            vec![ChunkCacheKey {
+                paper_id: a.clone(),
+                content_key: key.clone(),
+                chunk_count: 1,
+            }],
+        )
+        .unwrap();
+        assert!(status.is_empty());
+
+        save_chunks(
+            &mut db,
+            chunks(&a, &"d".repeat(64), &["替换后的新词 newword"]),
+        )
+        .unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM knowledge_chunks_fts WHERE knowledge_chunks_fts MATCH 'rerank'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        delete_chunks(&mut db, vec![b]).unwrap();
+        let gone: i64 = db.query_row("SELECT count(*) FROM knowledge_chunks_fts WHERE knowledge_chunks_fts MATCH 'rerank'", [], |row| row.get(0)).unwrap();
+        assert_eq!(gone, 0);
+    }
+
+    #[test]
+    fn filters_dense_scores_before_fusion_and_uses_the_matching_chunk_fingerprint() {
+        let mut db = connection();
+        let paper = "a".repeat(64);
+        let key = "c".repeat(64);
+        let stale_key = "d".repeat(64);
+        let model_key = "b".repeat(64);
+        let records = || VectorCache {
+            key: CacheKey {
+                paper_id: paper.clone(),
+                content_key: key.clone(),
+                model_key: model_key.clone(),
+            },
+            vectors: vec![
+                vec![1.0, 0.0],
+                vec![0.0, 1.0],
+                vec![0.9, 0.1],
+                vec![0.0, -1.0],
+            ],
+        };
+        save_chunks(
+            &mut db,
+            chunks(
+                &paper,
+                &key,
+                &[
+                    "relevant photon",
+                    "irrelevant photon",
+                    "dense context",
+                    "unrelated",
+                ],
+            ),
+        )
+        .unwrap();
+        let mut stale = records();
+        stale.key.content_key = stale_key;
+        save_cache(&mut db, stale).unwrap();
+        let scope = || {
+            let mut scope = hybrid_scope("photon", &[(&paper, &key)]);
+            scope.query = Some(vec![1.0, 0.0]);
+            scope.model_key = Some(model_key.clone());
+            scope
+        };
+        assert!(search_hybrid(&db, scope())
+            .unwrap()
+            .iter()
+            .all(|hit| hit.source == HitSource::Bm25));
+        save_cache(&mut db, records()).unwrap();
+        let hits = search_hybrid(&db, scope()).unwrap();
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].id, format!("{paper}:0"));
+        assert_eq!(hits[0].source, HitSource::Hybrid);
+        assert!((hits[0].score - 2.0 / 61.0).abs() < 1e-12);
+        assert_eq!(hits[1].source, HitSource::Bm25);
+        assert_eq!(hits[2].source, HitSource::Vector);
+        assert!(hits[1].vector_score.is_none());
+    }
+
+    #[test]
+    fn private_entries_are_scoped_and_remain_outside_durable_indexes() {
+        let mut db = connection();
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let c = "c".repeat(64);
+        let key = "d".repeat(64);
+        db.execute("UPDATE research_library_state SET data_json = ?1", [json!({"papers":[
+            {"id":a,"kind":"plain"}, {"id":b,"kind":"encrypted"}, {"id":c,"kind":"plain", "paper":{"knowledgeExcluded":true}}
+        ]}).to_string()]).unwrap();
+        for id in [&b, &c] {
+            assert!(matches!(
+                save_chunks(&mut db, chunks(id, &key, &["private marker"])),
+                Err(KnowledgeError::Locked)
+            ));
+        }
+        let mut isolated = hybrid_scope("private", &[]);
+        isolated.query = Some(vec![1.0, 0.0]);
+        isolated.model_key = Some("f".repeat(64));
+        isolated.entries = [&b, &c]
+            .iter()
+            .map(|id| SessionChunk {
+                id: format!("{id}:0"),
+                paper_id: (*id).to_string(),
+                content: ChunkContent {
+                    page: 2,
+                    title: "private".into(),
+                    child_text: "private marker".into(),
+                    parent_text: "longer parent".into(),
+                },
+                vector: Some(vec![1.0, 0.0]),
+            })
+            .collect();
+        let hits = search_hybrid(&db, isolated).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, format!("{b}:0"));
+        assert_eq!(hits[0].source, HitSource::Hybrid);
+        assert!(search_hybrid(&db, hybrid_scope("private", &[]))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM knowledge_chunks", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn rejects_noncanonical_ordinals_and_wrong_fingerprint_scope() {
+        let mut db = connection();
+        let id = "a".repeat(64);
+        let key = "c".repeat(64);
+        let mut batch = chunks(&id, &key, &["可检索文本"]);
+        batch.chunks[0].chunk_id = format!("{id}:00");
+        assert!(matches!(
+            save_chunks(&mut db, batch),
+            Err(KnowledgeError::Invalid)
+        ));
+        let mut wrong_scope = hybrid_scope("可检索", &[(&id, &key)]);
+        wrong_scope.content_keys.clear();
+        assert!(matches!(
+            search_hybrid(&db, wrong_scope),
+            Err(KnowledgeError::Invalid)
+        ));
     }
 
     fn session_scope(entries: Vec<VectorEntry>, query: Vec<f32>) -> VectorScope {

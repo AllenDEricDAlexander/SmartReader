@@ -304,19 +304,28 @@ fn write_snapshot(
         }
     }
     let next_revision = current_revision + 1;
+    crate::knowledge_hypergraph::invalidate_changed_sources(&transaction, &data)?;
     transaction.execute(
         "UPDATE research_library_state SET revision = ?1, data_json = ?2 WHERE id = 1",
         params![next_revision, data_json],
     )?;
-    // Vector caches belong only to public papers. Encryption and deletion remove
-    // their old vectors in the same transaction as the library state transition.
-    transaction.execute(
-        "DELETE FROM knowledge_vector_cache WHERE paper_id NOT IN (
-            SELECT json_extract(value, '$.id') FROM json_each(?1, '$.papers')
-            WHERE json_extract(value, '$.kind') = 'plain'
-        )",
-        [&data_json],
-    )?;
+    // Encryption, deletion and retrieval exclusion remove both durable indexes
+    // in the same transaction as the library state transition. The metadata
+    // delete trigger also removes the FTS5 postings.
+    for table in ["knowledge_vector_cache", "knowledge_chunks"] {
+        transaction.execute(
+            &format!(
+                "DELETE FROM {table} WHERE paper_id NOT IN (
+                SELECT json_extract(value, '$.id') FROM json_each(?1, '$.papers')
+                WHERE json_extract(value, '$.kind') = 'plain'
+                  AND json_type(value, '$.id') = 'text'
+                  AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0
+            )"
+            ),
+            [&data_json],
+        )?;
+    }
+    crate::knowledge_hypergraph::prune_graphs(&transaction)?;
     transaction.commit()?;
     Ok(next_revision)
 }
@@ -499,7 +508,13 @@ mod tests {
     #[ignore = "started only by scripts/qa/verify-knowledge.ts"]
     fn native_knowledge_qa_bridge() {
         use crate::ai_http::AiHttpState;
-        use crate::knowledge_vectors::{cache_status, read_cache, save_cache, search_scope};
+        use crate::knowledge_hypergraph::{
+            delete_graphs, graph_stats, overview_graph, save_graph, search_graph,
+        };
+        use crate::knowledge_vectors::{
+            cache_status, chunk_cache_status, delete_chunks, read_cache, save_cache, save_chunks,
+            search_hybrid, search_scope,
+        };
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::path::PathBuf;
@@ -619,6 +634,82 @@ mod tests {
                         )
                         .map_err(|e| e.to_string())?,
                     ),
+                    "knowledge_chunk_cache_status" => serde_json::to_value(
+                        chunk_cache_status(
+                            &connection,
+                            serde_json::from_value(args["keys"].clone())
+                                .map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    ),
+                    "save_knowledge_chunks" => {
+                        save_chunks(
+                            &mut connection,
+                            serde_json::from_value(args["batch"].clone())
+                                .map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(Value::Null)
+                    }
+                    "delete_knowledge_chunks" => {
+                        delete_chunks(
+                            &mut connection,
+                            serde_json::from_value(args["paperIds"].clone())
+                                .map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(Value::Null)
+                    }
+                    "search_knowledge_hybrid" => serde_json::to_value(
+                        search_hybrid(
+                            &connection,
+                            serde_json::from_value(args["scope"].clone())
+                                .map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    ),
+                    "save_paper_hypergraph" => {
+                        save_graph(
+                            &mut connection,
+                            serde_json::from_value(args["batch"].clone())
+                                .map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(Value::Null)
+                    }
+                    "delete_paper_hypergraph" => {
+                        delete_graphs(
+                            &mut connection,
+                            serde_json::from_value(args["paperIds"].clone())
+                                .map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(Value::Null)
+                    }
+                    "get_hypergraph_stats" => serde_json::to_value(
+                        graph_stats(
+                            &connection,
+                            serde_json::from_value(args["paperIds"].clone())
+                                .map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    ),
+                    "search_hypergraph_scope" => serde_json::to_value(
+                        search_graph(
+                            &connection,
+                            serde_json::from_value(args["scope"].clone())
+                                .map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    ),
+                    "list_hypergraph_overview" => serde_json::to_value(
+                        overview_graph(
+                            &connection,
+                            serde_json::from_value(args["scope"].clone())
+                                .map_err(|e| e.to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    ),
                     "_qa_reopen" => {
                         let previous = std::mem::replace(
                             &mut connection,
@@ -631,6 +722,12 @@ mod tests {
                     }
                     "_qa_counts" => Ok(json!({
                         "caches": connection.query_row("SELECT count(*) FROM knowledge_vector_cache", [], |row| row.get::<_, i64>(0)).unwrap(),
+                        "chunks": connection.query_row("SELECT count(*) FROM knowledge_chunks", [], |row| row.get::<_, i64>(0)).unwrap(),
+                        "kgPapers": connection.query_row("SELECT count(*) FROM kg_paper_status", [], |row| row.get::<_, i64>(0)).unwrap(),
+                        "kgEntities": connection.query_row("SELECT count(*) FROM kg_entities", [], |row| row.get::<_, i64>(0)).unwrap(),
+                        "kgHyperedges": connection.query_row("SELECT count(*) FROM kg_hyperedges", [], |row| row.get::<_, i64>(0)).unwrap(),
+                        "kgMembers": connection.query_row("SELECT count(*) FROM kg_hyperedge_members", [], |row| row.get::<_, i64>(0)).unwrap(),
+                        "kgCommunities": connection.query_row("SELECT count(*) FROM kg_communities", [], |row| row.get::<_, i64>(0)).unwrap(),
                         "migrations": connection.query_row("SELECT count(*) FROM schema_migrations", [], |row| row.get::<_, i64>(0)).unwrap(),
                     })),
                     "_qa_close" => Ok(Value::Null),
@@ -730,6 +827,212 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn snapshot_transition_removes_durable_fts_terms_and_vectors_or_rolls_back_all_changes() {
+        use crate::knowledge_vectors::{
+            save_cache, save_chunks, CacheKey, KnowledgeError, VectorCache,
+        };
+        let mut connection = test_connection();
+        let id = "a".repeat(64);
+        let content_key = "c".repeat(64);
+        let plain = json!({"papers":[{"id":id,"kind":"plain"}]});
+        let encrypted = json!({"papers":[{"id":id,"kind":"encrypted"}]});
+        let batch = || {
+            serde_json::from_value(json!({
+            "paperId":id,"contentKey":content_key,"chunks":[{
+                "chunkId":format!("{id}:0"),"page":1,"title":"public", "childText":"xqz", "parentText":"xqz parent"
+            }]
+        })).unwrap()
+        };
+        let populate = |connection: &mut Connection| {
+            save_chunks(connection, batch()).unwrap();
+            save_cache(
+                connection,
+                VectorCache {
+                    key: CacheKey {
+                        paper_id: id.clone(),
+                        model_key: "b".repeat(64),
+                        content_key: content_key.clone(),
+                    },
+                    vectors: vec![vec![1.0, 0.0]],
+                },
+            )
+            .unwrap();
+        };
+        let cache_rows = |connection: &Connection| -> (i64, i64, i64, i64) {
+            let count = |sql| {
+                connection
+                    .query_row(sql, [], |row| row.get::<_, i64>(0))
+                    .unwrap()
+            };
+            (
+                count("SELECT count(*) FROM knowledge_chunks"),
+                count("SELECT count(*) FROM knowledge_chunks_fts WHERE knowledge_chunks_fts MATCH 'xqz'"),
+                count("SELECT count(*) FROM knowledge_chunks_fts_data WHERE instr(block, CAST('xqz' AS BLOB)) > 0"),
+                count("SELECT count(*) FROM knowledge_vector_cache"),
+            )
+        };
+        write_snapshot(
+            &mut connection,
+            0,
+            plain.clone(),
+            vec![blob(&id, Some(b"PDF"))],
+        )
+        .unwrap();
+        populate(&mut connection);
+        assert_eq!(cache_rows(&connection), (1, 1, 1, 1));
+
+        // Force the last index write to fail, after the file, state and vector
+        // writes have been issued. The existing plaintext remains accessible.
+        connection
+            .execute_batch(
+                "CREATE TRIGGER reject_chunk_delete BEFORE DELETE ON knowledge_chunks
+          BEGIN SELECT RAISE(ABORT, 'fixture deletion failure'); END;",
+            )
+            .unwrap();
+        assert!(write_snapshot(
+            &mut connection,
+            1,
+            encrypted.clone(),
+            vec![blob(&id, Some(b"CIPHER"))]
+        )
+        .is_err());
+        assert_eq!(read_snapshot(&connection).unwrap().revision, 1);
+        assert_eq!(
+            read_snapshot(&connection).unwrap().data,
+            Some(plain.clone())
+        );
+        assert_eq!(read_file(&connection, &id).unwrap(), b"PDF");
+        assert_eq!(cache_rows(&connection), (1, 1, 1, 1));
+        connection
+            .execute_batch("DROP TRIGGER reject_chunk_delete")
+            .unwrap();
+
+        write_snapshot(
+            &mut connection,
+            1,
+            encrypted,
+            vec![blob(&id, Some(b"CIPHER"))],
+        )
+        .unwrap();
+        assert_eq!(cache_rows(&connection), (0, 0, 0, 0));
+        assert!(matches!(
+            save_chunks(&mut connection, batch()),
+            Err(KnowledgeError::Locked)
+        ));
+        assert_eq!(cache_rows(&connection), (0, 0, 0, 0));
+
+        write_snapshot(&mut connection, 2, plain.clone(), vec![]).unwrap();
+        populate(&mut connection);
+        let excluded =
+            json!({"papers":[{"id":id,"kind":"plain","paper":{"knowledgeExcluded":true}}]});
+        write_snapshot(&mut connection, 3, excluded, vec![]).unwrap();
+        assert_eq!(cache_rows(&connection), (0, 0, 0, 0));
+
+        write_snapshot(&mut connection, 4, plain, vec![]).unwrap();
+        populate(&mut connection);
+        write_snapshot(
+            &mut connection,
+            5,
+            json!({"papers":[]}),
+            vec![blob(&id, None)],
+        )
+        .unwrap();
+        assert_eq!(cache_rows(&connection), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn snapshot_edits_and_encryption_clear_graph_sources_before_a_stale_save_can_publish() {
+        use crate::knowledge_hypergraph::{graph_stats, save_graph};
+        use crate::knowledge_vectors::{save_chunks, KnowledgeError};
+        let mut connection = test_connection();
+        let id = "a".repeat(64);
+        let chunk_id = format!("{id}:0");
+        let fingerprint = "b".repeat(64);
+        let snapshot = |text: &str, page: usize| {
+            json!({"papers":[{"id":id,"kind":"plain","paper":{
+                "fileName":"draft.pdf","lastPage":page,"metadata":{"title":"Research"},"pages":[{"page":1,"text":text}]
+            }}]})
+        };
+        let graph_batch = || {
+            json!({"paperId":id,"contentKey":fingerprint,"modelKey":"c".repeat(64),"status":"ready",
+            "entities":[{"name":"concept","entityType":"concept","description":"scoped description"},
+                        {"name":"method","entityType":"method","description":""}],
+            "hyperedges":[{"page":1,"chunkId":chunk_id,"summary":"only old evidence","edgeKind":"binary","weight":0.5,
+                          "members":[{"entity":"concept","role":"source"},{"entity":"method","role":"target"}]}]})
+        };
+        let save_source = |db: &mut Connection| {
+            save_chunks(db, serde_json::from_value(json!({"paperId":id,"contentKey":fingerprint,"chunks":[{
+                "chunkId":chunk_id,"page":1,"title":"Research","childText":"Research","parentText":"Research"}]
+            })).unwrap()).unwrap();
+        };
+        let save_indexes = |db: &mut Connection| {
+            save_source(db);
+            save_graph(db, serde_json::from_value(graph_batch()).unwrap()).unwrap();
+        };
+
+        write_snapshot(&mut connection, 0, snapshot("Old source text", 1), vec![]).unwrap();
+        // The first extraction can be running even before any kg_paper_status
+        // row exists. Its previously stored source chunks become invalid too.
+        save_source(&mut connection);
+        write_snapshot(
+            &mut connection,
+            1,
+            snapshot("Edited before first build", 1),
+            vec![],
+        )
+        .unwrap();
+        assert!(matches!(
+            save_graph(
+                &mut connection,
+                serde_json::from_value(graph_batch()).unwrap()
+            ),
+            Err(KnowledgeError::Invalid)
+        ));
+        save_indexes(&mut connection);
+        write_snapshot(
+            &mut connection,
+            2,
+            snapshot("Edited before first build", 2),
+            vec![],
+        )
+        .unwrap();
+        let total = |db: &Connection| {
+            db.query_row("SELECT count(*) FROM kg_hyperedges", [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(total(&connection), 1);
+        write_snapshot(&mut connection, 3, snapshot("New source text", 1), vec![]).unwrap();
+        assert_eq!(total(&connection), 0);
+        assert!(matches!(
+            save_graph(
+                &mut connection,
+                serde_json::from_value(graph_batch()).unwrap()
+            ),
+            Err(KnowledgeError::Invalid)
+        ));
+        save_indexes(&mut connection);
+        write_snapshot(
+            &mut connection,
+            4,
+            json!({"papers":[{"id":id,"kind":"encrypted"}]}),
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(total(&connection), 0);
+        let stats = serde_json::to_value(graph_stats(&connection, None).unwrap()).unwrap();
+        assert_eq!(stats["entityCount"], 0);
+        assert!(matches!(
+            save_graph(
+                &mut connection,
+                serde_json::from_value(graph_batch()).unwrap()
+            ),
+            Err(KnowledgeError::Locked)
+        ));
     }
 
     fn blob(id: &str, bytes: Option<&[u8]>) -> LibraryBlobMutation {

@@ -2,6 +2,7 @@ mod ai_http;
 mod app_lifecycle;
 mod db;
 mod file_commands;
+mod knowledge_hypergraph;
 mod knowledge_vectors;
 mod library_storage;
 mod notes_export;
@@ -106,6 +107,15 @@ pub fn run() {
             knowledge_vectors::read_knowledge_cache,
             knowledge_vectors::write_knowledge_cache,
             knowledge_vectors::search_knowledge_scope,
+            knowledge_vectors::knowledge_chunk_cache_status,
+            knowledge_vectors::save_knowledge_chunks,
+            knowledge_vectors::delete_knowledge_chunks,
+            knowledge_vectors::search_knowledge_hybrid,
+            knowledge_hypergraph::save_paper_hypergraph,
+            knowledge_hypergraph::delete_paper_hypergraph,
+            knowledge_hypergraph::get_hypergraph_stats,
+            knowledge_hypergraph::search_hypergraph_scope,
+            knowledge_hypergraph::list_hypergraph_overview,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SmartReader")
