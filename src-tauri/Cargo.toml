@@ -1,6 +1,6 @@
 [package]
 name = "smartreader"
-version = "0.2.7"
+version = "0.2.8"
 description = "SmartReader desktop PDF reader"
 authors = ["SmartReader"]
 edition = "2021"
