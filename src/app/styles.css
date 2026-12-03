@@ -1,3 +1,4 @@
+.settings-theme-preview,
 :root {
   color-scheme: light;
   --sr-bg: #f5f6f8;
@@ -53,6 +54,7 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
+.settings-theme-preview[data-theme="dark"],
 :root[data-theme="dark"] {
   color-scheme: dark;
   --sr-bg: #0f172a;
@@ -97,6 +99,7 @@
   --sr-pdf-blend: screen;
 }
 
+.settings-theme-preview[data-theme="eye-care"],
 :root[data-theme="eye-care"] {
   --sr-bg: #C7EDCC;
   --sr-surface: #d4f2d8;

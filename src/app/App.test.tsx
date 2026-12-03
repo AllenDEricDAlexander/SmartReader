@@ -2676,6 +2676,9 @@ describe('App', () => {
 
     expect(screen.getByRole('heading', { name: '快捷键' })).toBeInTheDocument();
 
+    expect(screen.queryByRole('button', { name: '保存设置' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '外观' }));
+    fireEvent.click(screen.getByRole('button', { name: '暗色' }));
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
 
     await waitFor(() => {

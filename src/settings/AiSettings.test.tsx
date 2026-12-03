@@ -1,8 +1,8 @@
 import { webcrypto } from 'node:crypto';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiService } from '../ai/aiService';
-import { defaultAiPrompts } from '../ai/aiPrompts';
+import { defaultAiPrompts, maxAiPromptLength } from '../ai/aiPrompts';
 import { ResearchContext } from '../app/ResearchContext';
 import { CommandRegistry } from '../commands/commandRegistry';
 import { LibraryService } from '../library/libraryService';
@@ -44,18 +44,31 @@ describe('AI settings', () => {
     const mount = mountSettings();
     fireEvent.click(screen.getByRole('button', { name: 'AI 提示词' }));
     expect(screen.getByRole('textbox', { name: '文献问答系统提示词' })).toHaveValue(defaultAiPrompts.library);
-    const mode = screen.getByRole('combobox', { name: '使用场景' });
-    fireEvent.change(mode, { target: { value: 'reader' } });
-    fireEvent.change(screen.getByRole('textbox', { name: '阅读抽屉系统提示词' }), { target: { value: '回答先给出结论。' } });
-    fireEvent.change(mode, { target: { value: 'direct' } });
+    const modes = within(screen.getByRole('tablist', { name: '使用场景' }));
+    const readerTab = modes.getByRole('tab', { name: '阅读抽屉' });
+    const directTab = modes.getByRole('tab', { name: '模型直答' });
+    const prompt = '回答先给出结论。';
+    fireEvent.keyDown(modes.getByRole('tab', { name: '文献问答', selected: true }), { key: 'ArrowLeft' });
+    expect(readerTab).toHaveFocus();
+    expect(readerTab).toHaveAttribute('aria-selected', 'true');
+    fireEvent.change(screen.getByRole('textbox', { name: '阅读抽屉系统提示词' }), { target: { value: prompt } });
+    expect(screen.getByText(`${prompt.length} / ${maxAiPromptLength}`)).toBeInTheDocument();
+    expect(screen.getByText('已自定义')).toBeInTheDocument();
+    fireEvent.click(directTab);
     expect(screen.getByRole('textbox', { name: '模型直答系统提示词' })).toHaveValue(defaultAiPrompts.direct);
+    expect(screen.getByText('内置默认')).toBeInTheDocument();
+    fireEvent.click(readerTab);
+    expect(screen.getByRole('textbox', { name: '阅读抽屉系统提示词' })).toHaveValue(prompt);
+    fireEvent.click(directTab);
     fireEvent.click(screen.getByRole('button', { name: '保存提示词' }));
     await screen.findByText('提示词已保存。');
+    expect(readerTab).toHaveAccessibleDescription('已自定义');
     mount.unmount();
 
     mountSettings();
     fireEvent.click(screen.getByRole('button', { name: 'AI 提示词' }));
-    fireEvent.change(screen.getByRole('combobox', { name: '使用场景' }), { target: { value: 'reader' } });
+    const restoredTab = screen.getByRole('tab', { name: '阅读抽屉' });
+    fireEvent.click(restoredTab);
     const editor = screen.getByRole('textbox', { name: '阅读抽屉系统提示词' });
     expect(editor).toHaveValue('回答先给出结论。');
     fireEvent.click(screen.getByRole('button', { name: '恢复此场景默认' }));
@@ -63,6 +76,7 @@ describe('AI settings', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存提示词' }));
     await screen.findByText('提示词已保存。');
     expect(library.getView().snapshot.ai.prompts?.reader).toBeUndefined();
+    expect(restoredTab).not.toHaveAccessibleDescription();
     ai.dispose();
   });
 
@@ -76,7 +90,9 @@ describe('AI settings', () => {
     await ai.selectConversation(first);
     expect(library.getView().snapshot.ai.activeProviderId).toBe(two.id);
     render(<AiSettings library={library} ai={ai} />);
-    expect(screen.getByLabelText('选择厂商配置')).toHaveValue(one.id);
+    const providers = within(screen.getByRole('group', { name: '选择厂商配置' }));
+    expect(providers.getByRole('button', { name: /厂商甲.*当前使用.*one.*已就绪/, pressed: true })).toBeInTheDocument();
+    expect(providers.getByRole('button', { name: /厂商乙/, pressed: false })).toBeInTheDocument();
     expect(screen.getByLabelText('厂商名称')).toHaveValue('厂商甲');
     expect(screen.queryByRole('button', { name: '设为当前厂商' })).not.toBeInTheDocument();
     ai.dispose();
@@ -135,8 +151,83 @@ describe('AI settings', () => {
     await screen.findByText('厂商配置已保存。');
     const provider = library.getView().snapshot.ai.providers[0];
     expect(provider.models).toEqual(['user-selected-model', 'fast-model']);
+    expect(within(screen.getByRole('group', { name: '选择厂商配置' })).getByRole('button', { name: /我的兼容厂商.*未配置/ })).toBeInTheDocument();
     expect(ai.hasApiKey(provider.id)).toBe(false);
     expect(screen.getByRole('button', { name: '验证连接' })).toBeDisabled();
+    ai.dispose();
+  });
+
+  it('saves generation parameters and restores them when the settings page reopens', async () => {
+    const { library, ai } = await setup();
+    const first = render(<AiSettings library={library} ai={ai} />);
+    fillProvider();
+    fireEvent.change(screen.getByRole('spinbutton', { name: '最大输出 Token' }), { target: { value: '8192' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: '上下文窗口' }), { target: { value: '128000' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: '温度' }), { target: { value: '0' } });
+    fireEvent.change(screen.getByRole('combobox', { name: '思考模式' }), { target: { value: 'enabled' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存厂商配置' }));
+    await screen.findByText('厂商配置已保存。');
+    expect(library.getView().snapshot.ai.providers[0]).toMatchObject({
+      maxTokens: 8192, contextWindow: 128000, temperature: 0, thinkingMode: 'enabled',
+    });
+
+    first.unmount();
+    render(<AiSettings library={library} ai={ai} />);
+    expect(screen.getByRole('spinbutton', { name: '最大输出 Token' })).toHaveValue(8192);
+    expect(screen.getByRole('spinbutton', { name: '上下文窗口' })).toHaveValue(128000);
+    expect(screen.getByRole('spinbutton', { name: '温度' })).toHaveValue(0);
+    expect(screen.getByRole('combobox', { name: '思考模式' })).toHaveValue('enabled');
+    ai.dispose();
+  });
+
+  it('resets the draft on provider switch and clears optional overrides when saved with model defaults', async () => {
+    const { library, ai } = await setup();
+    const configured = await ai.saveProvider({ name: '已配置厂商', baseUrl: 'https://one.example/v1', model: 'one',
+      maxTokens: 4096, contextWindow: 32768, temperature: 0.7, thinkingMode: 'disabled' }, 'first-key');
+    await ai.saveProvider({ name: '默认参数厂商', baseUrl: 'https://two.example/v1', model: 'two' }, 'second-key');
+    render(<AiSettings library={library} ai={ai} />);
+    const providers = within(screen.getByRole('group', { name: '选择厂商配置' }));
+    const temperature = screen.getByRole('spinbutton', { name: '温度' });
+    const thinking = screen.getByRole('combobox', { name: '思考模式' });
+    expect(screen.getByRole('button', { name: '验证连接' })).toBeEnabled();
+    fireEvent.change(temperature, { target: { value: '1.2' } });
+    expect(screen.getByRole('button', { name: '验证连接' })).toBeDisabled();
+
+    fireEvent.click(providers.getByRole('button', { name: /默认参数厂商/ }));
+    expect(temperature).toHaveValue(null);
+    expect(thinking).toHaveValue('auto');
+    fireEvent.click(providers.getByRole('button', { name: /已配置厂商/ }));
+    expect(temperature).toHaveValue(0.7);
+    expect(thinking).toHaveValue('disabled');
+    for (const label of ['最大输出 Token', '上下文窗口', '温度']) {
+      fireEvent.change(screen.getByRole('spinbutton', { name: label }), { target: { value: '' } });
+    }
+    fireEvent.change(thinking, { target: { value: 'auto' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存厂商配置' }));
+    await screen.findByText('厂商配置已保存。');
+    const updated = library.getView().snapshot.ai.providers.find((provider) => provider.id === configured.id);
+    expect(updated).toMatchObject({ name: '已配置厂商', model: 'one' });
+    for (const field of ['maxTokens', 'contextWindow', 'temperature', 'thinkingMode']) {
+      expect(updated).not.toHaveProperty(field);
+    }
+    expect(screen.getByRole('button', { name: '验证连接' })).toBeEnabled();
+    ai.dispose();
+  });
+
+  it.each([
+    ['最大输出 Token', '4096.5', /最大输出 Token\s*必须为 1 至 10000000 的整数/],
+    ['上下文窗口', '10000001', /上下文窗口必须为 1 至 10000000 的整数/],
+    ['温度', '2.1', /温度必须为 0 至 2 之间的数值/],
+  ])('rejects invalid %s without saving the provider', async (label, value, message) => {
+    const { library, ai } = await setup();
+    render(<AiSettings library={library} ai={ai} />);
+    fillProvider();
+    const field = screen.getByRole('spinbutton', { name: label });
+    fireEvent.change(field, { target: { value } });
+    expect(field).toBeInvalid();
+    fireEvent.submit(screen.getByRole('form', { name: 'AI 厂商配置' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(library.getView().snapshot.ai.providers).toEqual([]);
     ai.dispose();
   });
 
@@ -170,10 +261,44 @@ describe('AI settings', () => {
     ai.dispose();
   });
 
+  it('saves and clears optional rerank settings and requires a new key after changing the endpoint', async () => {
+    const { library, ai } = await setup();
+    const saved = await ai.saveProvider({ name: '兼容厂商', baseUrl: 'https://chat.example/v1', model: 'chat-model' }, 'old-key');
+    const first = render(<AiSettings library={library} ai={ai} />);
+    expect(screen.getByLabelText('Rerank 模型')).toHaveValue('');
+    expect(screen.getByLabelText('Rerank Base URL')).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('Rerank 模型'), { target: { value: 'BAAI/bge-reranker-v2-m3' } });
+    fireEvent.change(screen.getByLabelText('Rerank Base URL'), { target: { value: 'https://rank.example/v1/rerank' } });
+    expect(screen.getByRole('button', { name: '验证连接' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '保存厂商配置' }));
+    await screen.findByText('厂商配置已保存。');
+    expect(ai.hasApiKey(saved.id)).toBe(false);
+    expect(library.getView().snapshot.ai.providers[0]).toMatchObject({
+      rerankModel: 'BAAI/bge-reranker-v2-m3', rerankBaseUrl: 'https://rank.example/v1/rerank',
+    });
+
+    first.unmount();
+    render(<AiSettings library={library} ai={ai} />);
+    const model = screen.getByLabelText('Rerank 模型');
+    const baseUrl = screen.getByLabelText('Rerank Base URL');
+    expect(model).toHaveValue('BAAI/bge-reranker-v2-m3');
+    expect(baseUrl).toHaveValue('https://rank.example/v1/rerank');
+    fireEvent.change(model, { target: { value: '' } });
+    fireEvent.change(baseUrl, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存厂商配置' }));
+    await screen.findByText('厂商配置已保存。');
+    expect(library.getView().snapshot.ai.providers[0]).not.toHaveProperty('rerankModel');
+    expect(library.getView().snapshot.ai.providers[0]).not.toHaveProperty('rerankBaseUrl');
+    ai.dispose();
+  });
+
   it('configures cloud vector retrieval without persisting its token and forgets the token on endpoint change', async () => {
     const { library, ai } = await setup();
     render(<AiSettings library={library} ai={ai} />);
-    fireEvent.change(screen.getByLabelText('向量检索位置'), { target: { value: 'milvus' } });
+    const backends = within(screen.getByRole('group', { name: '向量检索位置' }));
+    expect(backends.getByRole('button', { name: /本地 SQLite/, pressed: true })).toBeInTheDocument();
+    fireEvent.click(backends.getByRole('button', { name: /云端 Milvus/ }));
+    expect(backends.getByRole('button', { name: /云端 Milvus/, pressed: true })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Milvus 服务地址'), { target: { value: 'https://milvus.example.test/' } });
     fireEvent.change(screen.getByLabelText('Milvus 访问令牌'), { target: { value: 'private-vector-token' } });
     fireEvent.click(screen.getByRole('button', { name: '保存检索设置' }));
@@ -203,13 +328,22 @@ describe('AI settings', () => {
     ai.dispose();
   });
 
-  it('shows save failures without claiming success or exposing a password', async () => {
+  it('serializes provider saves and redacts trimmed credentials from failures', async () => {
     const { library, ai } = await setup();
-    vi.spyOn(ai, 'saveProvider').mockRejectedValueOnce(new Error('磁盘写入失败，请重试。'));
+    let fail!: (error: Error) => void;
+    const pending = new Promise<never>((_resolve, reject) => { fail = reject; });
+    const save = vi.spyOn(ai, 'saveProvider').mockReturnValueOnce(pending);
     render(<AiSettings library={library} ai={ai} />);
     fillProvider();
-    fireEvent.click(screen.getByRole('button', { name: '保存厂商配置' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('磁盘写入失败');
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: ' private-session-key ' } });
+    const form = screen.getByRole('form', { name: 'AI 厂商配置' });
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(save).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: '新增厂商' })).toBeDisabled();
+    fail(new Error('磁盘写入失败：private-session-key'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('磁盘写入失败：••••');
+    expect(screen.getByRole('button', { name: '新增厂商' })).toBeEnabled();
     expect(screen.queryByText('厂商配置已保存。')).not.toBeInTheDocument();
     expect(screen.queryByText('private-session-key')).not.toBeInTheDocument();
     expect(library.getView().snapshot.ai.providers).toEqual([]);
@@ -240,10 +374,13 @@ describe('AI settings', () => {
     previous.dispose();
     const ai = new AiService(library, completion);
     render(<AiSettings library={library} ai={ai} />);
+    const providers = within(screen.getByRole('group', { name: '选择厂商配置' }));
+    expect(providers.getByRole('button', { name: /兼容服务.*待解锁/ })).toBeInTheDocument();
     expect(screen.getByLabelText('密钥解锁密码')).toHaveAttribute('type', 'password');
     fireEvent.change(screen.getByLabelText('密钥解锁密码'), { target: { value: 'saved password' } });
     fireEvent.click(screen.getByRole('button', { name: '解锁密钥' }));
     await screen.findByText('密钥已解锁，仅在当前会话可用。');
+    expect(providers.getByRole('button', { name: /兼容服务.*已就绪/ })).toBeInTheDocument();
     expect(ai.hasApiKey(provider.id)).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '验证连接' }));
     await screen.findByText('连接验证成功。');
@@ -274,7 +411,8 @@ describe('AI settings', () => {
     const first = await ai.saveProvider({ name: '第一家', baseUrl: 'https://one.example/v1', model: 'first-model' }, 'first-key');
     const second = await ai.saveProvider({ name: '第二家', baseUrl: 'https://two.example/v1', model: 'second-model' }, 'second-key');
     render(<AiSettings library={library} ai={ai} />);
-    fireEvent.change(screen.getByLabelText('选择厂商配置'), { target: { value: second.id } });
+    const providers = within(screen.getByRole('group', { name: '选择厂商配置' }));
+    fireEvent.click(providers.getByRole('button', { name: /第二家/ }));
     expect(screen.getByLabelText('模型名称')).toHaveValue('second-model');
     expect(screen.getByLabelText('API Key')).toHaveValue('');
     fireEvent.click(screen.getByRole('button', { name: '设为当前厂商' }));
@@ -284,6 +422,10 @@ describe('AI settings', () => {
     await screen.findByText('厂商配置已删除。');
     expect(library.getView().snapshot.ai.providers.map((provider) => provider.id)).toEqual([first.id]);
     expect(ai.hasApiKey(second.id)).toBe(false);
+    const add = providers.getByRole('button', { name: '新增厂商', pressed: true });
+    fireEvent.click(add);
+    expect(screen.getByLabelText('厂商名称')).toHaveFocus();
+    expect(screen.getByLabelText('厂商名称')).toHaveValue('');
     ai.dispose();
   });
 });
