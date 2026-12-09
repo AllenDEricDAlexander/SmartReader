@@ -65,7 +65,7 @@ fn fill_macos_backing_layers(
         f64::from(color.2) / 255.0,
         f64::from(color.3) / 255.0,
     )
-    .CGColor();
+        .CGColor();
 
     // AppKit can expose these layers before WKWebView presents its resized page.
     // Fill them before acknowledging the update, without an implicit color fade.

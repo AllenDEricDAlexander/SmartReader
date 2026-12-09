@@ -1,1 +1,2 @@
-ALTER TABLE bookmarks ADD COLUMN note TEXT;
+ALTER TABLE bookmarks
+    ADD COLUMN note TEXT;

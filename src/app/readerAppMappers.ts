@@ -1,72 +1,72 @@
-import type { DocumentSession } from '../documents/documentModels';
-import type { PersistedDocument, PersistedSessionTab } from '../persistence/persistenceApi';
+import type {DocumentSession} from '../documents/documentModels';
+import type {PersistedDocument, PersistedSessionTab} from '../persistence/persistenceApi';
 
 export function mapSessionToPersistedDocument(
-  session: DocumentSession,
-  previousDocument?: PersistedDocument | null,
+    session: DocumentSession,
+    previousDocument?: PersistedDocument | null,
 ): PersistedDocument {
-  return {
-    documentKey: session.documentKey,
-    path: session.source.kind === 'desktop-path' ? session.source.path : null,
-    displayName: session.title,
-    fileSize:
-      session.source.kind === 'browser-file'
-        ? session.source.file.size
-        : previousDocument?.fileSize ?? null,
-    modifiedAt:
-      session.source.kind === 'browser-file'
-        ? new Date(session.source.file.lastModified).toISOString()
-        : previousDocument?.modifiedAt ?? null,
-    pageCount: session.totalPages,
-    lastPage: session.page,
-    progress: session.progress,
-    missing: false,
-    lastOpenedAt: previousDocument?.lastOpenedAt ?? null,
-    tagIds: previousDocument?.tagIds ?? [],
-  };
+    return {
+        documentKey: session.documentKey,
+        path: session.source.kind === 'desktop-path' ? session.source.path : null,
+        displayName: session.title,
+        fileSize:
+            session.source.kind === 'browser-file'
+                ? session.source.file.size
+                : previousDocument?.fileSize ?? null,
+        modifiedAt:
+            session.source.kind === 'browser-file'
+                ? new Date(session.source.file.lastModified).toISOString()
+                : previousDocument?.modifiedAt ?? null,
+        pageCount: session.totalPages,
+        lastPage: session.page,
+        progress: session.progress,
+        missing: false,
+        lastOpenedAt: previousDocument?.lastOpenedAt ?? null,
+        tagIds: previousDocument?.tagIds ?? [],
+    };
 }
 
 export function upsertRecentDocument(
-  documents: PersistedDocument[],
-  document: PersistedDocument,
+    documents: PersistedDocument[],
+    document: PersistedDocument,
 ): PersistedDocument[] {
-  const existingIndex = documents.findIndex(
-    (candidate) => candidate.documentKey === document.documentKey,
-  );
+    const existingIndex = documents.findIndex(
+        (candidate) => candidate.documentKey === document.documentKey,
+    );
 
-  if (existingIndex === -1) {
-    return [document, ...documents];
-  }
+    if (existingIndex === -1) {
+        return [document, ...documents];
+    }
 
-  return [
-    document,
-    ...documents.slice(0, existingIndex),
-    ...documents.slice(existingIndex + 1),
-  ];
+    return [
+        document,
+        ...documents.slice(0, existingIndex),
+        ...documents.slice(existingIndex + 1),
+    ];
 }
 
 export function mergeRecentDocuments(
-  current: PersistedDocument[],
-  restored: PersistedDocument[],
+    current: PersistedDocument[],
+    restored: PersistedDocument[],
 ): PersistedDocument[] {
-  return restored.reduce(
-    (documents, document) => upsertRecentDocument(documents, document),
-    current,
-  );
+    return restored.reduce(
+        (documents, document) => upsertRecentDocument(documents, document),
+        current,
+    );
 }
 
 export function mapSessionsToPersistedTabs(sessions: DocumentSession[]): PersistedSessionTab[] {
-  return sessions
-    .filter((session) => session.source.kind === 'desktop-path' || session.source.kind === 'library')
-    .map((session, tabOrder) => ({
-      documentKey: session.documentKey,
-      tabOrder,
-      page: session.page,
-      zoom: session.zoom,
-      history: session.history,
-    }));
+    return sessions
+        .filter((session) => session.source.kind === 'desktop-path' || session.source.kind === 'library')
+        .map((session, tabOrder) => ({
+            documentKey: session.documentKey,
+            tabOrder,
+            page: session.page,
+            zoom: session.zoom,
+            history: session.history,
+        }));
 }
 
 export function countRestorablePersistedTabs(tabs: PersistedSessionTab[]): number {
-  return tabs.filter((tab) => tab.documentKey.startsWith('desktop:') || tab.documentKey.startsWith('paper:')).length;
+    return tabs.filter((tab) => tab.documentKey.startsWith('desktop:') || tab.documentKey.startsWith('paper:')).length;
 }

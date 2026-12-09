@@ -334,7 +334,7 @@ async fn record(db: &RBatis, entry: NewAiUsageLog) -> Result<(), AiUsageError> {
             error_category(entry.status, entry.error_summary.as_deref())
         ],
     )
-    .await?;
+        .await?;
     Ok(())
 }
 
@@ -439,7 +439,7 @@ async fn summary_in_snapshot(
         ),
         filter.params.clone(),
     )
-    .await?;
+        .await?;
     let daily = sql::query(
         tx,
         &filter.select(
@@ -450,7 +450,7 @@ async fn summary_in_snapshot(
         ),
         filter.params.clone(),
     )
-    .await?;
+        .await?;
     let by_scene = sql::query(
         tx,
         &filter.select(
@@ -461,7 +461,7 @@ async fn summary_in_snapshot(
         ),
         filter.params.clone(),
     )
-    .await?;
+        .await?;
     // The SQLite driver parses JSON-looking TEXT. Project user labels as
     // bytes to preserve names such as "null", "123", and "[local]" verbatim.
     let model_sql = filter.select(
@@ -524,7 +524,7 @@ async fn list_in_snapshot(
         &filter.select("COUNT(*) AS total, COALESCE(MAX(id), 0) AS max_id", ""),
         filter.params.clone(),
     )
-    .await?;
+        .await?;
     let total = aggregate.named("total")?;
     let snapshot_max_id = aggregate.named("max_id")?;
     let statement = filter.select(
@@ -584,7 +584,7 @@ async fn clear(db: &RBatis, before_days: Option<u32>, today: Date) -> Result<u64
             "DELETE FROM ai_usage_logs WHERE day_bucket < ?",
             sql_params![cutoff],
         )
-        .await?
+            .await?
     } else {
         db.exec("DELETE FROM ai_usage_logs", vec![]).await?
     };
@@ -643,11 +643,11 @@ mod tests {
             "SELECT COUNT(*) FROM schema_migrations WHERE version = '011_ai_usage_logs'",
             vec![],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(migrations, 1);
         let indexes: u64 = sql::scalar(&db,
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ai_usage_logs' AND name IN (
+                                       "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ai_usage_logs' AND name IN (
                 'idx_ai_usage_logs_created_at', 'idx_ai_usage_logs_day_scene', 'idx_ai_usage_logs_model'
             )", vec![],
         ).await.unwrap();
@@ -665,7 +665,7 @@ mod tests {
                 "providerName": "Local", "model": "Model", "errorSummary": "cancelled"
             }),
         )
-        .await;
+            .await;
         insert(
             &db,
             json!({
@@ -673,7 +673,7 @@ mod tests {
                 "errorSummary": "request_failed"
             }),
         )
-        .await;
+            .await;
 
         let page = read_page(&db, json!({ "range": "all", "scene": "reader_chat" })).await;
         let log = serde_json::to_value(&page.items[0]).unwrap();
@@ -869,7 +869,7 @@ mod tests {
             &db,
             json!({ "range": "all", "search": "local ai", "limit": 900 }),
         )
-        .await;
+            .await;
         assert_eq!(by_provider.total, 6);
         assert_eq!(by_provider.limit, 200);
         let invalid_search =
@@ -902,17 +902,17 @@ mod tests {
             &db,
             input("2026-12-03T11:00:00Z", "probe", "success", "chat", 1),
         )
-        .await;
+            .await;
         insert(
             &db,
             input("2026-12-03T08:30:00Z", "probe", "success", "chat", 1),
         )
-        .await;
+            .await;
         let remaining = read_page(
             &db,
             json!({ "range": "all", "offset": 1, "maxId": first.snapshot_max_id }),
         )
-        .await;
+            .await;
         assert_eq!(
             remaining
                 .items

@@ -297,7 +297,7 @@ async fn public_paper(db: &dyn Executor, id: &str) -> Result<bool, KnowledgeErro
            AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0)",
         sql_params![id],
     )
-    .await?)
+        .await?)
 }
 
 pub(crate) async fn save_cache(rb: &RBatis, cache: VectorCache) -> Result<(), KnowledgeError> {
@@ -320,7 +320,7 @@ pub(crate) async fn save_cache(rb: &RBatis, cache: VectorCache) -> Result<(), Kn
             "DELETE FROM knowledge_vector_cache WHERE paper_id = ?1",
             sql_params![cache.key.paper_id],
         )
-        .await?;
+            .await?;
         let payload = cache.vectors.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         let mut args = sql_params![cache.key.paper_id, cache.key.model_key, cache.key.content_key, dimension, cache.vectors.len()];
         args.push(Value::Binary(payload));
@@ -329,10 +329,10 @@ pub(crate) async fn save_cache(rb: &RBatis, cache: VectorCache) -> Result<(), Kn
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             args,
         )
-        .await?;
+            .await?;
         Ok(())
     }
-    .await;
+        .await;
     sql::finish(&tx, result).await
 }
 
@@ -353,7 +353,7 @@ pub(crate) async fn read_cache(
                AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0)",
         sql_params![key.paper_id, key.model_key, key.content_key],
     )
-    .await?
+        .await?
     else {
         return Ok(None);
     };
@@ -409,9 +409,9 @@ async fn search_vectors(
         || !hex_identity(&scope.model_key)
         || scope.paper_ids.len() > 20000
         || scope
-            .paper_ids
-            .iter()
-            .any(|id| !hex_identity(id) || !requested.insert(id.clone()))
+        .paper_ids
+        .iter()
+        .any(|id| !hex_identity(id) || !requested.insert(id.clone()))
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -445,7 +445,7 @@ async fn search_vectors(
                 ),
                 args,
             )
-            .await?;
+                .await?;
             for row in metadata {
                 let paper_id: String = row.get(0)?;
                 if !public.contains(&paper_id) {
@@ -483,7 +483,7 @@ async fn search_vectors(
                     "SELECT vectors FROM knowledge_vector_cache WHERE rowid = ?1",
                     sql_params![rowid],
                 )
-                .await?;
+                    .await?;
                 let paper = papers.len();
                 papers.push(paper_id);
                 for (ordinal, chunk) in payload.chunks_exact(dimension * 4).enumerate() {
@@ -509,15 +509,15 @@ async fn search_vectors(
     if session.len() > 20000
         || session.len() * dimension > MAX_VALUES
         || session.iter().any(|entry| {
-            entry.id.is_empty()
-                || entry.id.len() > 160
-                || !entry
-                    .id
-                    .bytes()
-                    .all(|x| x.is_ascii_alphanumeric() || b"_:-".contains(&x))
-                || !ids.insert(entry.id.clone())
-                || !valid_vector(&entry.vector, dimension)
-        })
+        entry.id.is_empty()
+            || entry.id.len() > 160
+            || !entry
+            .id
+            .bytes()
+            .all(|x| x.is_ascii_alphanumeric() || b"_:-".contains(&x))
+            || !ids.insert(entry.id.clone())
+            || !valid_vector(&entry.vector, dimension)
+    })
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -551,8 +551,8 @@ pub(crate) async fn cache_status(
     let mut requested = HashSet::new();
     if paper_ids.len() > 20000
         || paper_ids
-            .iter()
-            .any(|id| !hex_identity(id) || !requested.insert(id.clone()))
+        .iter()
+        .any(|id| !hex_identity(id) || !requested.insert(id.clone()))
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -576,7 +576,7 @@ pub(crate) async fn cache_status(
          ORDER BY c.paper_id",
         sql_params![scope],
     )
-    .await?;
+        .await?;
     let mut status = Vec::new();
     for row in rows {
         status.push(CacheStatus {
@@ -599,7 +599,7 @@ async fn public_papers(db: &dyn Executor) -> Result<HashSet<String>, KnowledgeEr
            AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0",
         vec![],
     )
-    .await?;
+        .await?;
     Ok(rows
         .iter()
         .map(|row| row.get(0))
@@ -614,8 +614,8 @@ fn valid_chunk_content(content: &ChunkContent) -> bool {
         && !content.child_text.trim().is_empty()
         && !content.parent_text.trim().is_empty()
         && [&content.title, &content.child_text, &content.parent_text]
-            .iter()
-            .all(|field| !field.contains('\0'))
+        .iter()
+        .all(|field| !field.contains('\0'))
 }
 
 fn text_size(content: &ChunkContent) -> usize {
@@ -643,15 +643,15 @@ pub(crate) async fn save_chunks(rb: &RBatis, batch: ChunkBatch) -> Result<(), Kn
         || batch.chunks.is_empty()
         || batch.chunks.len() > MAX_CHUNKS
         || batch.chunks.iter().enumerate().any(|(ordinal, chunk)| {
-            chunk_ordinal(&chunk.chunk_id, &batch.paper_id) != Some(ordinal)
-                || !valid_chunk_content(&chunk.content)
-        })
+        chunk_ordinal(&chunk.chunk_id, &batch.paper_id) != Some(ordinal)
+            || !valid_chunk_content(&chunk.content)
+    })
         || batch
-            .chunks
-            .iter()
-            .map(|chunk| text_size(&chunk.content))
-            .sum::<usize>()
-            > MAX_TEXT_BYTES
+        .chunks
+        .iter()
+        .map(|chunk| text_size(&chunk.content))
+        .sum::<usize>()
+        > MAX_TEXT_BYTES
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -665,7 +665,7 @@ pub(crate) async fn save_chunks(rb: &RBatis, batch: ChunkBatch) -> Result<(), Kn
             "DELETE FROM knowledge_chunks WHERE paper_id = ?1",
             sql_params![batch.paper_id],
         )
-        .await?;
+            .await?;
         for chunk in batch.chunks {
             let content = chunk.content;
             tx.exec(
@@ -681,11 +681,11 @@ pub(crate) async fn save_chunks(rb: &RBatis, batch: ChunkBatch) -> Result<(), Kn
                     content.parent_text
                 ],
             )
-            .await?;
+                .await?;
         }
         Ok(())
     }
-    .await;
+        .await;
     sql::finish(&tx, result).await
 }
 
@@ -696,8 +696,8 @@ pub(crate) async fn delete_chunks(
     let mut requested = HashSet::new();
     if paper_ids.len() > MAX_CHUNKS
         || paper_ids
-            .iter()
-            .any(|id| !hex_identity(id) || !requested.insert(id))
+        .iter()
+        .any(|id| !hex_identity(id) || !requested.insert(id))
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -712,10 +712,10 @@ pub(crate) async fn delete_chunks(
             "DELETE FROM knowledge_chunks WHERE paper_id IN (SELECT value FROM json_each(?1))",
             sql_params![ids],
         )
-        .await?;
+            .await?;
         Ok(())
     }
-    .await;
+        .await;
     sql::finish(&tx, result).await
 }
 
@@ -726,11 +726,11 @@ pub(crate) async fn chunk_cache_status(
     let mut requested = HashSet::new();
     if keys.len() > MAX_CHUNKS
         || keys.iter().any(|key| {
-            !hex_identity(&key.paper_id)
-                || !hex_identity(&key.content_key)
-                || !(1..=MAX_CHUNKS).contains(&key.chunk_count)
-                || !requested.insert(&key.paper_id)
-        })
+        !hex_identity(&key.paper_id)
+            || !hex_identity(&key.content_key)
+            || !(1..=MAX_CHUNKS).contains(&key.chunk_count)
+            || !requested.insert(&key.paper_id)
+    })
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -759,7 +759,7 @@ pub(crate) async fn chunk_cache_status(
          ORDER BY r.ordinal",
         sql_params![scope],
     )
-    .await?;
+        .await?;
     Ok(rows
         .iter()
         .map(|row| row.get(0))
@@ -890,7 +890,7 @@ async fn public_lexical(
              ORDER BY score DESC, c.chunk_id LIMIT ?3",
             sql_params![expression, scope, limit],
         )
-        .await?;
+            .await?;
     }
 
     let short = if !terms.short.is_empty() {
@@ -912,7 +912,7 @@ async fn public_lexical(
              ORDER BY score DESC, c.chunk_id LIMIT ?3",
             sql_params![scope, terms_json, limit],
         )
-        .await?;
+            .await?;
         let mut seen: HashSet<String> = lexical.iter().map(|hit| hit.id.clone()).collect();
         for hit in rows {
             if seen.insert(hit.id.clone()) {
@@ -965,7 +965,7 @@ async fn encrypted_papers(db: &dyn Executor) -> Result<HashSet<String>, Knowledg
          WHERE json_extract(value, '$.kind') = 'encrypted' AND json_type(value, '$.id') = 'text'",
         vec![],
     )
-    .await?;
+        .await?;
     Ok(rows
         .iter()
         .map(|row| row.get(0))
@@ -1066,46 +1066,46 @@ pub(crate) async fn search_hybrid(
         || scope.paper_ids.len() > MAX_CHUNKS
         || scope.content_keys.len() != scope.paper_ids.len()
         || scope.paper_ids.iter().any(|id| {
-            !hex_identity(id)
-                || !requested.insert(id)
-                || !scope
-                    .content_keys
-                    .get(id)
-                    .is_some_and(|key| hex_identity(key))
-        })
+        !hex_identity(id)
+            || !requested.insert(id)
+            || !scope
+            .content_keys
+            .get(id)
+            .is_some_and(|key| hex_identity(key))
+    })
         || scope
-            .model_key
-            .as_ref()
-            .is_some_and(|key| !hex_identity(key))
+        .model_key
+        .as_ref()
+        .is_some_and(|key| !hex_identity(key))
         || scope.query.as_ref().is_some_and(|query| {
-            !(1..=4096).contains(&dimension)
-                || scope.model_key.is_none()
-                || !valid_vector(query, dimension)
-        })
+        !(1..=4096).contains(&dimension)
+            || scope.model_key.is_none()
+            || !valid_vector(query, dimension)
+    })
         || scope.entries.len() > MAX_CHUNKS
         || scope.entries.iter().any(|entry| {
-            !hex_identity(&entry.paper_id)
-                || requested.contains(&entry.paper_id)
-                || chunk_ordinal(&entry.id, &entry.paper_id).is_none()
-                || !session_ids.insert(&entry.id)
-                || !valid_chunk_content(&entry.content)
-                || entry
-                    .vector
-                    .as_ref()
-                    .is_some_and(|vector| !valid_vector(vector, dimension))
-        })
+        !hex_identity(&entry.paper_id)
+            || requested.contains(&entry.paper_id)
+            || chunk_ordinal(&entry.id, &entry.paper_id).is_none()
+            || !session_ids.insert(&entry.id)
+            || !valid_chunk_content(&entry.content)
+            || entry
+            .vector
+            .as_ref()
+            .is_some_and(|vector| !valid_vector(vector, dimension))
+    })
         || scope
-            .entries
-            .iter()
-            .map(|entry| text_size(&entry.content))
-            .sum::<usize>()
-            > MAX_TEXT_BYTES
+        .entries
+        .iter()
+        .map(|entry| text_size(&entry.content))
+        .sum::<usize>()
+        > MAX_TEXT_BYTES
         || scope
-            .entries
-            .iter()
-            .filter_map(|entry| entry.vector.as_ref().map(Vec::len))
-            .sum::<usize>()
-            > MAX_VALUES
+        .entries
+        .iter()
+        .filter_map(|entry| entry.vector.as_ref().map(Vec::len))
+        .sum::<usize>()
+        > MAX_VALUES
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -1168,7 +1168,7 @@ async fn search_hybrid_snapshot(
                      GROUP BY c.paper_id, c.content_key",
                     sql_params![scope_json],
                 )
-                .await?;
+                    .await?;
                 rows.iter()
                     .map(|row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
                     .collect::<Result<HashMap<_, _>, rbatis::Error>>()?
@@ -1192,7 +1192,7 @@ async fn search_hybrid_snapshot(
                 },
                 Some(&fingerprints),
             )
-            .await?
+                .await?
         }
         _ => Vec::new(),
     };
@@ -1352,8 +1352,8 @@ mod tests {
             ]})
             .to_string()],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         save_chunks(
             &db,
             chunks(
@@ -1365,8 +1365,8 @@ mod tests {
                 ],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         save_chunks(&db, chunks(&b, &key, &["量子纠缠 ReRank ReRank ReRank"]))
             .await
             .unwrap();
@@ -1397,8 +1397,8 @@ mod tests {
                 chunk_count: 2,
             }],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(status, vec![a.clone()]);
         let status = chunk_cache_status(
             &db,
@@ -1408,8 +1408,8 @@ mod tests {
                 chunk_count: 1,
             }],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert!(status.is_empty());
 
         save_chunks(&db, chunks(&a, &"d".repeat(64), &["替换后的新词 newword"]))
@@ -1459,8 +1459,8 @@ mod tests {
                 ],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let mut stale = records();
         stale.key.content_key = stale_key;
         save_cache(&db, stale).await.unwrap();
@@ -1583,8 +1583,8 @@ mod tests {
                 vec![1.0, 0.0],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(hits[0].id, "paper_a:4");
         assert!((hits[0].score - 1.0).abs() < 0.0001);
         let next = search_scope(
@@ -1597,8 +1597,8 @@ mod tests {
                 vec![1.0, 0.0],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(next.len(), 1);
         assert_eq!(next[0].id, "paper_b:0");
     }
@@ -1632,8 +1632,8 @@ mod tests {
                     vectors,
                 },
             )
-            .await
-            .unwrap();
+                .await
+                .unwrap();
         }
         let hits = search_scope(
             &connection,
@@ -1645,8 +1645,8 @@ mod tests {
                 entries: Vec::new(),
             },
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(
             hits.iter().map(|hit| hit.id.clone()).collect::<Vec<_>>(),
             vec![
@@ -1739,8 +1739,8 @@ mod tests {
                 }],
             },
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         // Equal scores resolve toward the durable scope, so the ordering of a
         // merged result stays stable between requests.
         assert_eq!(hits.len(), 2);
@@ -1798,16 +1798,16 @@ mod tests {
             "SELECT length(vectors) FROM knowledge_vector_cache",
             vec![],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(length, 2 * 3 * 4);
         let row = sql::one(
             &connection,
             "SELECT typeof(vectors), vectors FROM knowledge_vector_cache",
             vec![],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(row.get::<String>(0).unwrap(), "blob");
         assert_eq!(
             row.get::<Vec<u8>>(1).unwrap(),
@@ -1826,8 +1826,8 @@ mod tests {
                 "SELECT count(*) FROM knowledge_vector_cache",
                 vec![]
             )
-            .await
-            .unwrap(),
+                .await
+                .unwrap(),
             1
         );
     }
@@ -1912,8 +1912,8 @@ mod tests {
                 vec![f32::MAX, f32::MAX],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert!((hits[0].score - 1.0).abs() < 0.0001);
     }
 }

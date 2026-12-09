@@ -146,8 +146,8 @@ pub fn begin_notes_export<R: Runtime>(
     let path = Path::new(&path);
     if !path.is_absolute()
         || path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
         || !webview.fs_scope().is_allowed(path)
     {
         return Err(NotesExportError::InvalidPath);

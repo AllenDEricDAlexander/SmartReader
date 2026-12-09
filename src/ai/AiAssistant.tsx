@@ -14,9 +14,9 @@ import {
     Trash2,
     X
 } from 'lucide-react';
-import {useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent} from 'react';
+import {type FormEvent, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {errorMessage, type LibraryService} from '../library/libraryService';
-import {providerModels, type AiRagMode, type Paper} from '../library/libraryModels';
+import {type AiRagMode, type Paper, providerModels} from '../library/libraryModels';
 import {BookList} from '../components/book-list/BookList';
 import {paperBookItem} from '../components/book-list/bookListAdapters';
 import type {ReaderTheme} from '../preferences/preferencesModels';

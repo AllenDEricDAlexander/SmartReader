@@ -1,23 +1,23 @@
-import type { ViewerHighlightArea } from './viewerTypes';
+import type {ViewerHighlightArea} from './viewerTypes';
 
 export type PageSelectionSnapshot = {
-  selectedText: string;
-  page: number;
-  areas: ViewerHighlightArea[];
-  anchor: {
-    /** Percentage coordinates relative to the page container. */
-    left: number;
-    top: number;
-  };
+    selectedText: string;
+    page: number;
+    areas: ViewerHighlightArea[];
+    anchor: {
+        /** Percentage coordinates relative to the page container. */
+        left: number;
+        top: number;
+    };
 };
 
 type RectLike = {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-  width: number;
-  height: number;
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
 };
 
 /**
@@ -26,58 +26,58 @@ type RectLike = {
  * of span fragments.
  */
 export function mergeLineRects(rects: readonly RectLike[], pageRect: RectLike): ViewerHighlightArea[] {
-  if (pageRect.width <= 0 || pageRect.height <= 0 || rects.length === 0) {
-    return [];
-  }
-
-  const normalized = rects
-    .filter((rect) => rect.width > 0.5 && rect.height > 0.5)
-    .map((rect) => {
-      const left = Math.max(0, Math.min(100, ((rect.left - pageRect.left) / pageRect.width) * 100));
-      const top = Math.max(0, Math.min(100, ((rect.top - pageRect.top) / pageRect.height) * 100));
-      const right = Math.max(left, Math.min(100, ((rect.right - pageRect.left) / pageRect.width) * 100));
-      const bottom = Math.max(top, Math.min(100, ((rect.bottom - pageRect.top) / pageRect.height) * 100));
-      return { left, top, right, bottom };
-    })
-    .filter((rect) => rect.right - rect.left > 0.05 && rect.bottom - rect.top > 0.05)
-    .sort((a, b) => (Math.abs(a.top - b.top) < 0.6 ? a.left - b.left : a.top - b.top));
-
-  const merged: Array<{ left: number; top: number; right: number; bottom: number }> = [];
-  for (const rect of normalized) {
-    const prev = merged[merged.length - 1];
-    if (
-      prev &&
-      Math.abs(prev.top - rect.top) <= 0.8 &&
-      Math.abs(prev.bottom - rect.bottom) <= 0.8 &&
-      rect.left <= prev.right + 1.2
-    ) {
-      prev.left = Math.min(prev.left, rect.left);
-      prev.top = Math.min(prev.top, rect.top);
-      prev.right = Math.max(prev.right, rect.right);
-      prev.bottom = Math.max(prev.bottom, rect.bottom);
-    } else {
-      merged.push({ ...rect });
+    if (pageRect.width <= 0 || pageRect.height <= 0 || rects.length === 0) {
+        return [];
     }
-  }
 
-  return merged.map((rect) => ({
-    pageIndex: 0,
-    left: rect.left,
-    top: rect.top,
-    width: rect.right - rect.left,
-    height: rect.bottom - rect.top,
-  }));
+    const normalized = rects
+        .filter((rect) => rect.width > 0.5 && rect.height > 0.5)
+        .map((rect) => {
+            const left = Math.max(0, Math.min(100, ((rect.left - pageRect.left) / pageRect.width) * 100));
+            const top = Math.max(0, Math.min(100, ((rect.top - pageRect.top) / pageRect.height) * 100));
+            const right = Math.max(left, Math.min(100, ((rect.right - pageRect.left) / pageRect.width) * 100));
+            const bottom = Math.max(top, Math.min(100, ((rect.bottom - pageRect.top) / pageRect.height) * 100));
+            return {left, top, right, bottom};
+        })
+        .filter((rect) => rect.right - rect.left > 0.05 && rect.bottom - rect.top > 0.05)
+        .sort((a, b) => (Math.abs(a.top - b.top) < 0.6 ? a.left - b.left : a.top - b.top));
+
+    const merged: Array<{ left: number; top: number; right: number; bottom: number }> = [];
+    for (const rect of normalized) {
+        const prev = merged[merged.length - 1];
+        if (
+            prev &&
+            Math.abs(prev.top - rect.top) <= 0.8 &&
+            Math.abs(prev.bottom - rect.bottom) <= 0.8 &&
+            rect.left <= prev.right + 1.2
+        ) {
+            prev.left = Math.min(prev.left, rect.left);
+            prev.top = Math.min(prev.top, rect.top);
+            prev.right = Math.max(prev.right, rect.right);
+            prev.bottom = Math.max(prev.bottom, rect.bottom);
+        } else {
+            merged.push({...rect});
+        }
+    }
+
+    return merged.map((rect) => ({
+        pageIndex: 0,
+        left: rect.left,
+        top: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+    }));
 }
 
 function findPageElement(node: Node | null, viewerRoot: HTMLElement): HTMLElement | null {
-  let current: Node | null = node;
-  while (current && current !== viewerRoot) {
-    if (current instanceof HTMLElement && current.classList.contains('page') && current.dataset.pageNumber) {
-      return current;
+    let current: Node | null = node;
+    while (current && current !== viewerRoot) {
+        if (current instanceof HTMLElement && current.classList.contains('page') && current.dataset.pageNumber) {
+            return current;
+        }
+        current = current.parentNode;
     }
-    current = current.parentNode;
-  }
-  return null;
+    return null;
 }
 
 /**
@@ -85,56 +85,56 @@ function findPageElement(node: Node | null, viewerRoot: HTMLElement): HTMLElemen
  * page inside `viewerRoot`, returning page-relative percentage areas.
  */
 export function readViewerSelection(viewerRoot: HTMLElement): PageSelectionSnapshot | null {
-  const selection = window.getSelection();
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
-    return null;
-  }
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+        return null;
+    }
 
-  const selectedText = selection.toString().trim();
-  if (!selectedText) {
-    return null;
-  }
+    const selectedText = selection.toString().trim();
+    if (!selectedText) {
+        return null;
+    }
 
-  const range = selection.getRangeAt(0);
-  const startPage = findPageElement(range.startContainer, viewerRoot);
-  const endPage = findPageElement(range.endContainer, viewerRoot);
-  const pageElement = startPage ?? endPage;
-  if (!pageElement) {
-    return null;
-  }
+    const range = selection.getRangeAt(0);
+    const startPage = findPageElement(range.startContainer, viewerRoot);
+    const endPage = findPageElement(range.endContainer, viewerRoot);
+    const pageElement = startPage ?? endPage;
+    if (!pageElement) {
+        return null;
+    }
 
-  const pageNumber = Number.parseInt(pageElement.dataset.pageNumber ?? '', 10);
-  if (!Number.isInteger(pageNumber) || pageNumber < 1) {
-    return null;
-  }
+    const pageNumber = Number.parseInt(pageElement.dataset.pageNumber ?? '', 10);
+    if (!Number.isInteger(pageNumber) || pageNumber < 1) {
+        return null;
+    }
 
-  const pageRect = pageElement.getBoundingClientRect();
-  const rawRects = Array.from(range.getClientRects()).filter(
-    (rect) =>
-      rect.right > pageRect.left &&
-      rect.left < pageRect.right &&
-      rect.bottom > pageRect.top &&
-      rect.top < pageRect.bottom,
-  );
+    const pageRect = pageElement.getBoundingClientRect();
+    const rawRects = Array.from(range.getClientRects()).filter(
+        (rect) =>
+            rect.right > pageRect.left &&
+            rect.left < pageRect.right &&
+            rect.bottom > pageRect.top &&
+            rect.top < pageRect.bottom,
+    );
 
-  const areas = mergeLineRects(rawRects, pageRect).map((area) => ({
-    ...area,
-    pageIndex: pageNumber - 1,
-  }));
+    const areas = mergeLineRects(rawRects, pageRect).map((area) => ({
+        ...area,
+        pageIndex: pageNumber - 1,
+    }));
 
-  if (areas.length === 0) {
-    return null;
-  }
+    if (areas.length === 0) {
+        return null;
+    }
 
-  const lastArea = areas[areas.length - 1];
-  const firstArea = areas[0];
-  return {
-    selectedText,
-    page: pageNumber,
-    areas,
-    anchor: {
-      left: Math.min(82, Math.max(4, firstArea.left)),
-      top: Math.min(92, lastArea.top + lastArea.height),
-    },
-  };
+    const lastArea = areas[areas.length - 1];
+    const firstArea = areas[0];
+    return {
+        selectedText,
+        page: pageNumber,
+        areas,
+        anchor: {
+            left: Math.min(82, Math.max(4, firstArea.left)),
+            top: Math.min(92, lastArea.top + lastArea.height),
+        },
+    };
 }

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef } from 'react';
+import {useCallback, useLayoutEffect, useRef} from 'react';
 
 /**
  * Returns a callback whose identity never changes while always invoking the
@@ -15,16 +15,16 @@ import { useCallback, useLayoutEffect, useRef } from 'react';
  * stored closure is swapped after commit.
  */
 export function useStableCallback<Args extends unknown[], Result>(
-  callback: (...args: Args) => Result,
+    callback: (...args: Args) => Result,
 ): (...args: Args) => Result {
-  const callbackRef = useRef(callback);
+    const callbackRef = useRef(callback);
 
-  // A layout effect, not a passive one: child effects run before parent passive
-  // effects, so the viewer can report its first page before a passive update
-  // lands and would otherwise invoke a stale closure.
-  useLayoutEffect(() => {
-    callbackRef.current = callback;
-  });
+    // A layout effect, not a passive one: child effects run before parent passive
+    // effects, so the viewer can report its first page before a passive update
+    // lands and would otherwise invoke a stale closure.
+    useLayoutEffect(() => {
+        callbackRef.current = callback;
+    });
 
-  return useCallback((...args: Args) => callbackRef.current(...args), []);
+    return useCallback((...args: Args) => callbackRef.current(...args), []);
 }

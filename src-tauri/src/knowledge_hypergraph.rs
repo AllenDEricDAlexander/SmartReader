@@ -262,12 +262,12 @@ fn validate_batch(batch: &PaperGraph) -> Result<BTreeMap<String, &EntityInput>, 
                 ("binary", 2) | ("hyper", 3..=MAX_MEMBERS)
             )
             || edge.members.iter().any(|member| {
-                let normalized = normalize(&member.entity);
-                !bounded_text(&member.entity, 240, false)
-                    || !bounded_text(&member.role, 120, true)
-                    || !entities.contains_key(&normalized)
-                    || !members.insert(normalized)
-            })
+            let normalized = normalize(&member.entity);
+            !bounded_text(&member.entity, 240, false)
+                || !bounded_text(&member.role, 120, true)
+                || !entities.contains_key(&normalized)
+                || !members.insert(normalized)
+        })
         {
             return Err(KnowledgeError::Invalid);
         }
@@ -307,17 +307,17 @@ async fn remove_papers(db: &dyn Executor, ids: &str) -> rbatis::Result<()> {
         SELECT id FROM kg_hyperedges WHERE paper_id IN (SELECT value FROM json_each(?1)))",
         sql_params![ids],
     )
-    .await?;
+        .await?;
     db.exec(
         "DELETE FROM kg_hyperedges WHERE paper_id IN (SELECT value FROM json_each(?1))",
         sql_params![ids],
     )
-    .await?;
+        .await?;
     db.exec(
         "DELETE FROM kg_paper_status WHERE paper_id IN (SELECT value FROM json_each(?1))",
         sql_params![ids],
     )
-    .await?;
+        .await?;
     Ok(())
 }
 
@@ -330,7 +330,7 @@ async fn public_paper(db: &dyn Executor, id: &str) -> Result<bool, KnowledgeErro
           AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0)",
         sql_params![id],
     )
-    .await?)
+        .await?)
 }
 
 pub(crate) async fn save_graph(db: &RBatis, batch: PaperGraph) -> Result<(), KnowledgeError> {
@@ -355,7 +355,7 @@ async fn save_graph_tx(
         WHERE paper_id = ?1 AND content_key = ?2)",
         sql_params![batch.paper_id, batch.content_key],
     )
-    .await?;
+        .await?;
     if !current {
         return Err(KnowledgeError::Invalid);
     }
@@ -367,7 +367,7 @@ async fn save_graph_tx(
             WHERE paper_id = ?1 AND chunk_id = ?2 AND page = ?3 AND content_key = ?4)",
             sql_params![batch.paper_id, edge.chunk_id, edge.page, batch.content_key],
         )
-        .await?;
+            .await?;
         if !matches {
             return Err(KnowledgeError::Invalid);
         }
@@ -414,7 +414,7 @@ async fn save_graph_tx(
                     "INSERT INTO kg_hyperedge_members(hyperedge_id,entity_id,role) VALUES (?1,?2,?3)",
                     sql_params![edge_id, id, member.role.trim()],
                 )
-                .await?;
+                    .await?;
                 continue;
             }
             let entity = entities[&normalized];
@@ -425,13 +425,13 @@ async fn save_graph_tx(
                 VALUES (?1,?1,'other') ON CONFLICT(normalized_name) DO NOTHING",
                 sql_params![normalized],
             )
-            .await?;
+                .await?;
             let id: i64 = sql::scalar(
                 tx,
                 "SELECT id FROM kg_entities WHERE normalized_name = ?1",
                 sql_params![normalized],
             )
-            .await?;
+                .await?;
             tx.exec(
                 "INSERT INTO kg_hyperedge_members(hyperedge_id,entity_id,role,mention_name,mention_type,mention_description,mention_embedding)
                  VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -445,7 +445,7 @@ async fn save_graph_tx(
                     vector_blob(entity.embedding.as_deref()),
                 ],
             )
-            .await?;
+                .await?;
             inserted_entities.insert(normalized, id);
         }
     }
@@ -453,7 +453,7 @@ async fn save_graph_tx(
         "UPDATE kg_paper_status SET entity_count=?2, hyperedge_count=?3 WHERE paper_id=?1",
         sql_params![batch.paper_id, inserted_entities.len(), seen_edges.len()],
     )
-    .await?;
+        .await?;
     refresh_derived(tx).await?;
     Ok(())
 }
@@ -471,7 +471,7 @@ pub(crate) async fn delete_graphs(db: &RBatis, ids: Vec<String>) -> Result<(), K
         refresh_derived(&tx).await?;
         Ok(())
     }
-    .await;
+        .await;
     sql::finish(&tx, result).await
 }
 
@@ -545,7 +545,7 @@ pub(crate) async fn invalidate_changed_sources(
             "DELETE FROM knowledge_chunks WHERE paper_id IN (SELECT value FROM json_each(?1))",
             sql_params![ids],
         )
-        .await?;
+            .await?;
     }
     Ok(())
 }
@@ -578,7 +578,7 @@ async fn refresh_derived(db: &dyn Executor) -> rbatis::Result<()> {
         ),
         vec![Value::Null],
     )
-    .await?;
+        .await?;
     for row in rows {
         let edge = row.get::<i64>(0)?;
         let entity = row.get::<i64>(1)?;
@@ -621,13 +621,13 @@ async fn refresh_derived(db: &dyn Executor) -> rbatis::Result<()> {
              SELECT ?1, 0, name, ?2 FROM kg_entities WHERE id = ?1",
             sql_params![label, format!("{} 个关联实体", members.len())],
         )
-        .await?;
+            .await?;
         for member in members {
             db.exec(
                 "INSERT INTO kg_community_entities(community_id,entity_id) VALUES (?1,?2)",
                 sql_params![label, member],
             )
-            .await?;
+                .await?;
         }
     }
     Ok(())
@@ -752,10 +752,10 @@ async fn load_scope_tx(
         &format!("{LIVE_PAPERS} SELECT id FROM live_edges LIMIT ?2"),
         sql_params![scope, MAX_GRAPH_EDGES + 1],
     )
-    .await?
-    .into_iter()
-    .map(|row| row.get::<i64>(0))
-    .collect::<rbatis::Result<Vec<_>>>()?;
+        .await?
+        .into_iter()
+        .map(|row| row.get::<i64>(0))
+        .collect::<rbatis::Result<Vec<_>>>()?;
     // Preserve the requested scope intact. The caller can use its standard
     // retrieval path when this graph exceeds the native memory budget.
     if ids.len() > MAX_GRAPH_EDGES {
@@ -794,7 +794,7 @@ async fn load_edge_batch(
          JOIN kg_paper_status s ON s.paper_id=e.paper_id",
         sql_params![ids, embedding_key],
     )
-    .await?;
+        .await?;
     for row in edges {
         let embedding: Option<Vec<u8>> = row.get(7)?;
         graph.edges.insert(
@@ -826,7 +826,7 @@ async fn load_edge_batch(
          ORDER BY m.hyperedge_id, m.entity_id",
         sql_params![ids, embedding_key],
     )
-    .await?;
+        .await?;
     for row in members {
         let edge_id: i64 = row.get(0)?;
         let entity_id: i64 = row.get(1)?;
@@ -983,14 +983,14 @@ pub(crate) async fn search_graph(
         || !(1..=MAX_RESULT).contains(&scope.hyperedge_limit)
         || scope.query_terms.len() > 32
         || scope
-            .query_terms
-            .iter()
-            .any(|term| !bounded_text(term, 160, false))
+        .query_terms
+        .iter()
+        .any(|term| !bounded_text(term, 160, false))
         || scope.embedding_key.as_ref().is_some_and(|key| !hash(key))
         || scope
-            .query_vector
-            .as_ref()
-            .is_some_and(|vector| !validate_vector(vector) || scope.embedding_key.is_none())
+        .query_vector
+        .as_ref()
+        .is_some_and(|vector| !validate_vector(vector) || scope.embedding_key.is_none())
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -1007,7 +1007,7 @@ pub(crate) async fn search_graph(
         scope.embedding_key.as_deref(),
         scope.query_vector.as_deref().unwrap_or(&[]),
     )
-    .await?;
+        .await?;
     let mut frontier = BTreeMap::new();
     let mut edge_frontier = BTreeMap::new();
     for (&id, entity) in &graph.entities {
@@ -1104,17 +1104,17 @@ pub(crate) async fn overview_graph(
     if !(1..=MAX_RESULT).contains(&scope.limit)
         || scope.offset > MAX_GRAPH_EDGES
         || scope
-            .query
-            .as_ref()
-            .is_some_and(|query| !bounded_text(query, 240, true))
+        .query
+        .as_ref()
+        .is_some_and(|query| !bounded_text(query, 240, true))
         || scope
-            .entity_type
-            .as_ref()
-            .is_some_and(|kind| !ENTITY_TYPES.contains(&kind.as_str()))
+        .entity_type
+        .as_ref()
+        .is_some_and(|kind| !ENTITY_TYPES.contains(&kind.as_str()))
         || scope
-            .entity_id
-            .as_ref()
-            .is_some_and(|id| id.parse::<i64>().map_or(true, |id| id <= 0))
+        .entity_id
+        .as_ref()
+        .is_some_and(|id| id.parse::<i64>().map_or(true, |id| id <= 0))
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -1126,8 +1126,8 @@ pub(crate) async fn overview_graph(
             .as_ref()
             .is_none_or(|kind| kind == &mention.entity_type)
             && (term.is_empty()
-                || entity.normalized_name.contains(&term)
-                || normalize(&mention.description).contains(&term))
+            || entity.normalized_name.contains(&term)
+            || normalize(&mention.description).contains(&term))
     };
     let matches = |entity: &Entity| {
         entity
@@ -1251,8 +1251,8 @@ mod tests {
             "UPDATE research_library_state SET data_json=?1 WHERE id=1",
             sql_params![json!({"papers":records}).to_string()],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
     }
 
     async fn database() -> RBatis {
@@ -1267,7 +1267,7 @@ mod tests {
                 json!({"id":id('e'),"kind":"plain","paper":{"knowledgeExcluded":true}}),
             ],
         )
-        .await;
+            .await;
         db
     }
 
@@ -1279,10 +1279,10 @@ mod tests {
                 "chunkId":format!("{paper}:{i}"), "page":i+1, "title":"Research paper",
                 "childText":"Source evidence", "parentText":"Prior text. Source evidence."
             })).collect::<Vec<_>>() }))
-            .unwrap(),
+                .unwrap(),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
     }
 
     fn entity(name: &str, kind: &str, description: &str) -> Value {
@@ -1300,7 +1300,7 @@ mod tests {
             json!({"paperId":paper,"modelKey":id('f'),"contentKey":id('c'),"embeddingKey":id('9'),
             "status":"ready","entities":entities,"hyperedges":edges}),
         )
-        .unwrap()
+            .unwrap()
     }
 
     fn scope(papers: Vec<String>, words: &[&str], hops: usize) -> GraphScope {
@@ -1327,7 +1327,7 @@ mod tests {
                 &db,
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'kg_%'"
             )
-            .await,
+                .await,
             6
         );
         assert_eq!(
@@ -1335,7 +1335,7 @@ mod tests {
                 &db,
                 "SELECT count(*) FROM schema_migrations WHERE version='010_knowledge_hypergraph'"
             )
-            .await,
+                .await,
             1
         );
         let a = id('a');
@@ -1353,8 +1353,8 @@ mod tests {
                 vec![edge(&a, 0, "A-only summary", &["Shared Name", "Alpha"])],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         save_graph(
             &db,
             batch(
@@ -1366,8 +1366,8 @@ mod tests {
                 vec![edge(&b, 0, "B-only summary", &["shared name", "Beta"])],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let all = graph_stats(&db, None).await.unwrap();
         let many_papers = (0..512)
             .map(|id| format!("{id:064x}"))
@@ -1394,7 +1394,7 @@ mod tests {
                 &db,
                 "SELECT paper_count FROM kg_entities WHERE normalized_name='shared name'"
             )
-            .await,
+                .await,
             2
         );
         assert!(count(&db, "SELECT count(*) FROM kg_communities").await > 0);
@@ -1417,10 +1417,10 @@ mod tests {
                 &db,
                 "SELECT paper_count FROM kg_entities WHERE normalized_name='shared name'"
             )
-            .await,
+                .await,
             1
         );
-        assert_eq!(count(&db,"SELECT count(*) FROM kg_hyperedge_members WHERE mention_description='A-only description'").await,0);
+        assert_eq!(count(&db, "SELECT count(*) FROM kg_hyperedge_members WHERE mention_description='A-only description'").await, 0);
         delete_graphs(&db, vec![b]).await.unwrap();
         assert_eq!(count(&db, "SELECT count(*) FROM kg_entities").await, 0);
         assert_eq!(count(&db, "SELECT count(*) FROM kg_communities").await, 0);
@@ -1453,8 +1453,8 @@ mod tests {
                 ],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         save_graph(
             &db,
             batch(
@@ -1466,8 +1466,8 @@ mod tests {
                 vec![edge(&b, 0, "third link", &["Seed", "Other"])],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let one = search_graph(&db, scope(vec![a.clone()], &["Seed"], 1))
             .await
             .unwrap();
@@ -1501,8 +1501,8 @@ mod tests {
                 limit: 1,
             },
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(page.total, 2);
         assert_eq!(page.hyperedges[0].summary, "second link");
     }
@@ -1537,8 +1537,8 @@ mod tests {
                 ],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let vector_scope = |key: String| {
             let mut query = scope(vec![a.clone()], &[], 1);
             query.query_vector = Some(vec![1.0, 0.0]);
@@ -1574,16 +1574,16 @@ mod tests {
                 vec![edge(&a, 0, "seed", &["Alpha", "Beta"])],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         db.exec(
             "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?3)
             INSERT INTO kg_hyperedges(paper_id,page,chunk_id,summary,edge_kind,weight)
             SELECT ?1,1,?2,'extra relation','binary',1 FROM seq",
             sql_params![a, format!("{a}:0"), MAX_GRAPH_EDGES],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert!(matches!(
             search_graph(&db, scope(vec![a], &["Alpha"], 1)).await,
             Err(KnowledgeError::Invalid)
@@ -1609,8 +1609,8 @@ mod tests {
                 vec![edge(&a, 0, "valid", &["Query entity", "Second"])],
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         for wrong in [
             edge(&b, 0, "wrong paper", &["Query entity", "Second"]),
             edge(&a, 1, "wrong page", &["Query entity", "Second"]),
@@ -1702,8 +1702,8 @@ mod tests {
                 edges,
             ),
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
 
         let row = sql::one(
             &db,
@@ -1713,8 +1713,8 @@ mod tests {
              WHERE e.page=?1 AND m.mention_name='null'",
             sql_params![final_edge + 1],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(row.get::<String>(0).unwrap(), "blob");
         assert_eq!(row.get::<Vec<u8>>(1).unwrap(), expected_bytes);
         assert_eq!(row.get::<String>(2).unwrap(), "blob");
@@ -1724,8 +1724,8 @@ mod tests {
             "SELECT mention_embedding FROM kg_hyperedge_members WHERE mention_name=?1",
             sql_params![r#"["other"]"#],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert!(absent.is_none());
 
         let mut query = scope(vec![a], &["null"], 1);

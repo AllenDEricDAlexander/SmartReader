@@ -1,66 +1,66 @@
-import type { CommandRegistry } from './commandRegistry';
+import type {CommandRegistry} from './commandRegistry';
 
 export function getShortcutFromKeyboardEvent(event: KeyboardEvent): string {
-  const keys: string[] = [];
+    const keys: string[] = [];
 
-  if (event.ctrlKey) {
-    keys.push('Control');
-  }
+    if (event.ctrlKey) {
+        keys.push('Control');
+    }
 
-  if (event.shiftKey) {
-    keys.push('Shift');
-  }
+    if (event.shiftKey) {
+        keys.push('Shift');
+    }
 
-  if (event.metaKey) {
-    keys.push('Meta');
-  }
+    if (event.metaKey) {
+        keys.push('Meta');
+    }
 
-  if (event.altKey) {
-    keys.push('Alt');
-  }
+    if (event.altKey) {
+        keys.push('Alt');
+    }
 
-  keys.push(normalizeKey(event.key));
-  return keys.join('+');
+    keys.push(normalizeKey(event.key));
+    return keys.join('+');
 }
 
 export function handleShortcutEvent(event: KeyboardEvent, registry: CommandRegistry): boolean {
-  const shortcut = getShortcutFromKeyboardEvent(event);
-  const command = findCommandByShortcut(registry, shortcut);
+    const shortcut = getShortcutFromKeyboardEvent(event);
+    const command = findCommandByShortcut(registry, shortcut);
 
-  if (!command) {
-    return false;
-  }
+    if (!command) {
+        return false;
+    }
 
-  event.preventDefault();
-  registry.run(command.id);
-  return true;
+    event.preventDefault();
+    registry.run(command.id);
+    return true;
 }
 
 export function preventRegisteredShortcutDefault(
-  event: KeyboardEvent,
-  registry: CommandRegistry,
+    event: KeyboardEvent,
+    registry: CommandRegistry,
 ): boolean {
-  const shortcut = getShortcutFromKeyboardEvent(event);
-  const command = findCommandByShortcut(registry, shortcut);
+    const shortcut = getShortcutFromKeyboardEvent(event);
+    const command = findCommandByShortcut(registry, shortcut);
 
-  if (!command) {
-    return false;
-  }
+    if (!command) {
+        return false;
+    }
 
-  event.preventDefault();
-  return true;
+    event.preventDefault();
+    return true;
 }
 
 function findCommandByShortcut(registry: CommandRegistry, shortcut: string) {
-  return registry
-    .list()
-    .find((candidate) => [candidate.shortcut, ...(candidate.shortcutAliases ?? [])].includes(shortcut));
+    return registry
+        .list()
+        .find((candidate) => [candidate.shortcut, ...(candidate.shortcutAliases ?? [])].includes(shortcut));
 }
 
 function normalizeKey(key: string): string {
-  if (key.length === 1) {
-    return key.toUpperCase();
-  }
+    if (key.length === 1) {
+        return key.toUpperCase();
+    }
 
-  return key;
+    return key;
 }

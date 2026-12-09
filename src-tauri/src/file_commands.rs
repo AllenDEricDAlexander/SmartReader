@@ -64,8 +64,8 @@ pub async fn reveal_desktop_file(path: String) -> Result<(), FileCommandError> {
             }
         }
     })
-    .await
-    .map_err(|error| FileCommandError::Reveal(error.to_string()))?
+        .await
+        .map_err(|error| FileCommandError::Reveal(error.to_string()))?
 }
 
 fn reveal_file_command(path: &Path) -> Result<Command, FileCommandError> {
@@ -246,10 +246,10 @@ pub fn list_desktop_pdfs(directory: String) -> Result<Vec<String>, FileCommandEr
                 pending.push((entry.path(), depth + 1));
             } else if file_type.is_file()
                 && entry
-                    .path()
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|value| value.eq_ignore_ascii_case("pdf"))
+                .path()
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case("pdf"))
             {
                 files.push(entry.path().to_string_lossy().into_owned());
                 if files.len() > 2000 {
@@ -280,9 +280,9 @@ pub fn resolve_dropped_pdf_paths(paths: Vec<String>) -> Result<DroppedPdfPaths, 
             pdf_paths.extend(list_desktop_pdfs(path.to_string_lossy().into_owned())?);
         } else if path.is_file()
             && path
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| value.eq_ignore_ascii_case("pdf"))
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("pdf"))
         {
             pdf_paths.insert(path.to_string_lossy().into_owned());
         }

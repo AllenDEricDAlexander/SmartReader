@@ -246,8 +246,8 @@ mod tests {
             &rb,
             "CREATE TABLE typed_rows (id INTEGER PRIMARY KEY, text_value TEXT, data BLOB)",
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         for (id, text) in ["null", "{\"key\": 1}", "[1, 2]", "文献🙂", ""]
             .iter()
             .enumerate()
@@ -257,8 +257,8 @@ mod tests {
                 "INSERT INTO typed_rows VALUES (?1, ?2, ?3)",
                 crate::sql_params![id, text, Value::Binary(bytes.clone())],
             )
-            .await
-            .unwrap();
+                .await
+                .unwrap();
             let row = one(&rb, "SELECT id, CAST(text_value AS BLOB) AS text_value, data FROM typed_rows WHERE id = ?1 OR id = ?1", crate::sql_params![id]).await.unwrap();
             assert_eq!(row.get::<usize>(0).unwrap(), id);
             assert_eq!(row.named::<String>("text_value").unwrap(), *text);
@@ -305,9 +305,9 @@ mod tests {
             std::time::Duration::from_secs(3),
             scalar::<i64>(&rb, "SELECT count(*) FROM atomic_values", vec![]),
         )
-        .await
-        .unwrap()
-        .unwrap();
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(count, 0);
     }
 }

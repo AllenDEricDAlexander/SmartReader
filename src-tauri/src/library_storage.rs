@@ -25,7 +25,8 @@ pub enum LibraryStorageError {
     Json(#[from] serde_json::Error),
     #[error("LIBRARY_INVALID_INPUT: {0}")]
     InvalidInput(&'static str),
-    #[error("LIBRARY_CONFLICT: expected revision {expected}, current revision {current}; reload the library before saving")]
+    #[error("LIBRARY_CONFLICT: expected revision {expected}, current revision {current}; reload the library before saving"
+    )]
     Conflict { expected: u64, current: u64 },
     #[error("LIBRARY_FILE_MISSING: the imported library file does not exist")]
     MissingFile,
@@ -112,7 +113,7 @@ pub async fn write_library_storage_binary(
         parsed.data,
         parsed.blobs,
     )
-    .await
+        .await
 }
 
 #[tauri::command]
@@ -307,7 +308,7 @@ async fn write_snapshot_tx(
         "SELECT revision FROM research_library_state WHERE id = 1",
         vec![],
     )
-    .await?;
+        .await?;
     if current_revision != expected_revision {
         return Err(LibraryStorageError::Conflict {
             expected: expected_revision,
@@ -386,7 +387,7 @@ async fn needs_secure_checkpoint(
             )",
             sql_params![ids],
         )
-        .await?
+            .await?
         {
             return Ok(true);
         }
@@ -415,7 +416,7 @@ async fn needs_secure_checkpoint(
         )",
         sql_params![ids],
     )
-    .await?)
+        .await?)
 }
 
 async fn read_file(rb: &RBatis, id: &str) -> Result<Vec<u8>, LibraryStorageError> {
@@ -445,8 +446,8 @@ fn validate_id(id: &str) -> Result<(), LibraryStorageError> {
         || id.len() > MAX_ID_BYTES
         || id.contains("..")
         || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-:.".contains(&byte))
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_-:.".contains(&byte))
     {
         return Err(LibraryStorageError::InvalidInput(
             "file id must be a 1-160 character key, not a file path",
@@ -684,10 +685,10 @@ mod tests {
                 let value = match command {
                     "ai_http_request" => serde_json::to_value(
                         http.request(
-                           serde_json::from_value(args["request"].clone())
-                               .map_err(|e| e.to_string())?,
+                            serde_json::from_value(args["request"].clone())
+                                .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?,
+                            .map_err(|e| e.to_string())?,
                     ),
                     "read_library_storage" => {
                         serde_json::to_value(read_snapshot(&connection).await.map_err(|e| e.to_string())?)
@@ -709,14 +710,14 @@ mod tests {
                             &connection,
                             serde_json::from_value(args["key"].clone()).unwrap(),
                         ).await
-                        .map_err(|e| e.to_string())?,
+                            .map_err(|e| e.to_string())?,
                     ),
                     "write_knowledge_cache" => {
                         save_cache(
                             &connection,
                             serde_json::from_value(args["cache"].clone()).unwrap(),
                         ).await
-                        .map_err(|e| e.to_string())?;
+                            .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
                     "search_knowledge_scope" => serde_json::to_value(
@@ -724,14 +725,14 @@ mod tests {
                             &connection,
                             serde_json::from_value(args["scope"].clone()).unwrap(),
                         ).await
-                        .map_err(|e| e.to_string())?,
+                            .map_err(|e| e.to_string())?,
                     ),
                     "knowledge_cache_status" => serde_json::to_value(
                         cache_status(
                             &connection,
                             serde_json::from_value(args["paperIds"].clone()).unwrap(),
                         ).await
-                        .map_err(|e| e.to_string())?,
+                            .map_err(|e| e.to_string())?,
                     ),
                     "knowledge_chunk_cache_status" => serde_json::to_value(
                         chunk_cache_status(
@@ -739,7 +740,7 @@ mod tests {
                             serde_json::from_value(args["keys"].clone())
                                 .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?,
+                            .map_err(|e| e.to_string())?,
                     ),
                     "save_knowledge_chunks" => {
                         save_chunks(
@@ -747,7 +748,7 @@ mod tests {
                             serde_json::from_value(args["batch"].clone())
                                 .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?;
+                            .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
                     "delete_knowledge_chunks" => {
@@ -756,7 +757,7 @@ mod tests {
                             serde_json::from_value(args["paperIds"].clone())
                                 .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?;
+                            .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
                     "search_knowledge_hybrid" => serde_json::to_value(
@@ -765,7 +766,7 @@ mod tests {
                             serde_json::from_value(args["scope"].clone())
                                 .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?,
+                            .map_err(|e| e.to_string())?,
                     ),
                     "save_paper_hypergraph" => {
                         save_graph(
@@ -773,7 +774,7 @@ mod tests {
                             serde_json::from_value(args["batch"].clone())
                                 .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?;
+                            .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
                     "delete_paper_hypergraph" => {
@@ -782,7 +783,7 @@ mod tests {
                             serde_json::from_value(args["paperIds"].clone())
                                 .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?;
+                            .map_err(|e| e.to_string())?;
                         Ok(Value::Null)
                     }
                     "get_hypergraph_stats" => serde_json::to_value(
@@ -791,7 +792,7 @@ mod tests {
                             serde_json::from_value(args["paperIds"].clone())
                                 .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?,
+                            .map_err(|e| e.to_string())?,
                     ),
                     "search_hypergraph_scope" => serde_json::to_value(
                         search_graph(
@@ -799,7 +800,7 @@ mod tests {
                             serde_json::from_value(args["scope"].clone())
                                 .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?,
+                            .map_err(|e| e.to_string())?,
                     ),
                     "list_hypergraph_overview" => serde_json::to_value(
                         overview_graph(
@@ -807,7 +808,7 @@ mod tests {
                             serde_json::from_value(args["scope"].clone())
                                 .map_err(|e| e.to_string())?,
                         ).await
-                        .map_err(|e| e.to_string())?,
+                            .map_err(|e| e.to_string())?,
                     ),
                     "_qa_reopen" => {
                         drop(std::mem::take(&mut connection));
@@ -833,7 +834,7 @@ mod tests {
                 Ok(value) => json!({"data":value}),
                 Err(error) => json!({"error":error}),
             })
-            .unwrap();
+                .unwrap();
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
             if command == "_qa_close" {
                 break;
@@ -852,8 +853,8 @@ mod tests {
             json!({"papers":[{"id":id,"kind":"plain"}]}),
             vec![blob(&id, Some(b"PDF"))],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         save_cache(
             &connection,
             VectorCache {
@@ -865,8 +866,8 @@ mod tests {
                 vectors: vec![vec![1.0, 0.0]],
             },
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let encrypted = json!({"papers":[{"id":id,"kind":"encrypted"}]});
         assert!(write_snapshot(&connection, 99, encrypted.clone(), vec![])
             .await
@@ -877,8 +878,8 @@ mod tests {
                 "SELECT count(*) FROM knowledge_vector_cache",
                 vec![]
             )
-            .await
-            .unwrap(),
+                .await
+                .unwrap(),
             1
         );
         write_snapshot(&connection, 1, encrypted, vec![blob(&id, Some(b"CIPHER"))])
@@ -890,8 +891,8 @@ mod tests {
                 "SELECT count(*) FROM knowledge_vector_cache",
                 vec![]
             )
-            .await
-            .unwrap(),
+                .await
+                .unwrap(),
             0
         );
         write_snapshot(
@@ -900,8 +901,8 @@ mod tests {
             json!({"papers":[{"id":id,"kind":"plain"}]}),
             vec![],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         save_cache(
             &connection,
             VectorCache {
@@ -913,8 +914,8 @@ mod tests {
                 vectors: vec![vec![1.0, 0.0]],
             },
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         write_snapshot(&connection, 3, json!({"papers":[]}), vec![blob(&id, None)])
             .await
             .unwrap();
@@ -924,8 +925,8 @@ mod tests {
                 "SELECT count(*) FROM knowledge_vector_cache",
                 vec![]
             )
-            .await
-            .unwrap(),
+                .await
+                .unwrap(),
             0
         );
     }
@@ -960,8 +961,8 @@ mod tests {
                     vectors: vec![vec![1.0, 0.0]],
                 },
             )
-            .await
-            .unwrap();
+                .await
+                .unwrap();
         };
         let cache_rows = async |connection: &RBatis| -> (i64, i64, i64, i64) {
             let count = async |sql| sql::scalar::<i64>(connection, sql, vec![]).await.unwrap();
@@ -985,16 +986,16 @@ mod tests {
             "CREATE TRIGGER reject_chunk_delete BEFORE DELETE ON knowledge_chunks
           BEGIN SELECT RAISE(ABORT, 'fixture deletion failure'); END;",
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert!(write_snapshot(
             &connection,
             1,
             encrypted.clone(),
             vec![blob(&id, Some(b"CIPHER"))]
         )
-        .await
-        .is_err());
+            .await
+            .is_err());
         assert_eq!(read_snapshot(&connection).await.unwrap().revision, 1);
         assert_eq!(
             read_snapshot(&connection).await.unwrap().data,
@@ -1079,8 +1080,8 @@ mod tests {
             snapshot("Edited before first build", 1),
             vec![],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert!(matches!(
             save_graph(&connection, serde_json::from_value(graph_batch()).unwrap()).await,
             Err(KnowledgeError::Invalid)
@@ -1092,8 +1093,8 @@ mod tests {
             snapshot("Edited before first build", 2),
             vec![],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let total = async |db: &RBatis| {
             sql::scalar::<usize>(db, "SELECT count(*) FROM kg_hyperedges", vec![])
                 .await
@@ -1115,8 +1116,8 @@ mod tests {
             json!({"papers":[{"id":id,"kind":"encrypted"}]}),
             vec![],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(total(&connection).await, 0);
         let stats = serde_json::to_value(graph_stats(&connection, None).await.unwrap()).unwrap();
         assert_eq!(stats["entityCount"], 0);
@@ -1153,7 +1154,7 @@ mod tests {
             parsed.data,
             parsed.blobs,
         )
-        .await
+            .await
     }
 
     fn assert_invalid_binary(frame: tauri::ipc::InvokeBody) {
@@ -1174,8 +1175,8 @@ mod tests {
             json!({"title": "old"}),
             vec![blob("remove", Some(b"old"))],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let data =
             json!({"title": "认知神经科学论文 🧠", "encrypted": {"iv": "abc", "data": "opaque"}});
         let frame = binary_frame(
@@ -1217,8 +1218,8 @@ mod tests {
             json!({"title": "keep"}),
             vec![blob("keep", Some(b"original"))],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let stale = binary_frame(
             json!({
                 "expectedRevision": 0, "data": {"title": "stale"},
@@ -1238,8 +1239,8 @@ mod tests {
             "CREATE TRIGGER fail_binary_file BEFORE INSERT ON research_library_files
              WHEN NEW.id = 'fail' BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let failed = binary_frame(
             json!({
                 "expectedRevision": 1, "data": {"title": "discard"},
@@ -1395,8 +1396,8 @@ mod tests {
                 data.clone(),
                 vec![blob("sha256:abc", Some(b"%PDF-1.7\nbody"))]
             )
-            .await
-            .expect("save"),
+                .await
+                .expect("save"),
             1
         );
         assert_eq!(
@@ -1419,8 +1420,8 @@ mod tests {
             json!({"encrypted": true}),
             vec![blob("sha256:abc", Some(&encrypted_bytes))],
         )
-        .await
-        .expect("replace with encrypted payload");
+            .await
+            .expect("replace with encrypted payload");
         assert_eq!(
             read_file(&connection, "sha256:abc")
                 .await
@@ -1433,8 +1434,8 @@ mod tests {
             json!({"papers": []}),
             vec![blob("sha256:abc", None)],
         )
-        .await
-        .expect("delete");
+            .await
+            .expect("delete");
         assert!(matches!(
             read_file(&connection, "sha256:abc").await,
             Err(LibraryStorageError::MissingFile)
@@ -1461,8 +1462,8 @@ mod tests {
                     },
                 )],
             )
-            .await
-            .expect("save with secure deletion enabled");
+                .await
+                .expect("save with secure deletion enabled");
             let secure_delete: i64 = sql::scalar(&connection, "PRAGMA secure_delete", vec![])
                 .await
                 .unwrap();
@@ -1492,8 +1493,8 @@ mod tests {
             json!({"papers":[{"id":id,"kind":"plain","paper":{"fileName":"paper.pdf"}}]}),
             vec![blob(&id, Some(plaintext))],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         sql::one(&connection, "PRAGMA wal_checkpoint(TRUNCATE)", vec![])
             .await
             .unwrap();
@@ -1512,8 +1513,8 @@ mod tests {
                 json!({"papers":[{"id":id,"kind":"encrypted"}]}),
                 vec![blob(&id, Some(ciphertext))],
             )
-            .await
-            .unwrap(),
+                .await
+                .unwrap(),
             2
         );
         let wal = path.with_extension("sqlite3-wal");
@@ -1550,16 +1551,16 @@ mod tests {
             first.clone(),
             vec![blob("paper", Some(b"original"))],
         )
-        .await
-        .expect("first save");
+            .await
+            .expect("first save");
         let error = write_snapshot(
             &connection,
             0,
             json!({"title": "stale edit"}),
             vec![blob("paper", None), blob("stale", Some(b"stale"))],
         )
-        .await
-        .expect_err("conflict");
+            .await
+            .expect_err("conflict");
         assert!(matches!(
             error,
             LibraryStorageError::Conflict {
@@ -1590,15 +1591,15 @@ mod tests {
             json!({"title": "original"}),
             vec![blob("original", Some(b"keep"))],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         sql::script(
             &connection,
             "CREATE TRIGGER reject_failed_file BEFORE INSERT ON research_library_files
                  WHEN NEW.id = 'failed' BEGIN SELECT RAISE(ABORT, 'simulated disk error'); END;",
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let error = write_snapshot(
             &connection,
             1,
@@ -1609,8 +1610,8 @@ mod tests {
                 blob("failed", Some(b"failure")),
             ],
         )
-        .await
-        .expect_err("transaction fails");
+            .await
+            .expect_err("transaction fails");
         assert!(matches!(error, LibraryStorageError::Rbatis(_)));
         assert_eq!(read_file(&connection, "original").await.unwrap(), b"keep");
         assert!(matches!(
@@ -1641,16 +1642,16 @@ mod tests {
             "CREATE TRIGGER reject_state BEFORE UPDATE ON research_library_state
                  BEGIN SELECT RAISE(ABORT, 'simulated state error'); END;",
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert!(write_snapshot(
             &connection,
             0,
             json!({"papers": ["paper"]}),
             vec![blob("paper", Some(b"discard"))],
         )
-        .await
-        .is_err());
+            .await
+            .is_err());
         assert!(matches!(
             read_file(&connection, "paper").await,
             Err(LibraryStorageError::MissingFile)
@@ -1679,8 +1680,8 @@ mod tests {
             json!({}),
             vec![blob("paper", Some(b"bytes")), blob("paper", None)]
         )
-        .await
-        .is_err());
+            .await
+            .is_err());
         assert!(write_snapshot(&connection, MAX_REVISION, json!({}), vec![])
             .await
             .is_err());
@@ -1692,8 +1693,8 @@ mod tests {
                 .map(|index| blob(&format!("file-{index}"), None))
                 .collect()
         )
-        .await
-        .is_err());
+            .await
+            .is_err());
         assert_eq!(read_snapshot(&connection).await.unwrap().revision, 0);
     }
 
@@ -1729,8 +1730,8 @@ mod tests {
             &connection,
             "CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)",
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         for (version, sql) in migrations {
             sql::script(&connection, sql).await.unwrap();
             connection
@@ -1763,8 +1764,8 @@ mod tests {
             "SELECT CAST(value_json AS BLOB) FROM preferences WHERE key = 'reader_preferences'",
             vec![],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(preferences, "{\"theme\":\"sepia\"}");
         assert_eq!(read_snapshot(&connection).await.unwrap().revision, 0);
         let migration_count: i64 = sql::scalar(
@@ -1772,8 +1773,8 @@ mod tests {
             "SELECT COUNT(*) FROM schema_migrations WHERE version = '007_research_library'",
             vec![],
         )
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(migration_count, 1);
     }
 }

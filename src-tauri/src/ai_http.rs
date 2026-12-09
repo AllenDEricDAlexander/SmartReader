@@ -135,7 +135,7 @@ impl AiHttpState {
         self.run(request, move |client, validated| async move {
             stream_request(client, validated, events).await
         })
-        .await
+            .await
     }
 
     /// Runs one registered, cancellable HTTP operation. Registration happens
@@ -145,7 +145,7 @@ impl AiHttpState {
     where
         T: Send + 'static,
         F: FnOnce(reqwest::Client, ValidatedRequest) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<T, AiHttpError>> + Send,
+        Fut: std::future::Future<Output=Result<T, AiHttpError>> + Send,
     {
         let request = validate_request(request)?;
         let client = self.client.as_ref().map_err(|error| *error)?.clone();
@@ -261,8 +261,8 @@ fn validate_request_id(request_id: &str) -> Result<(), AiHttpError> {
         || request_id.len() > 160
         || request_id.contains("..")
         || !request_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-:.".contains(&byte))
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_-:.".contains(&byte))
     {
         return Err(AiHttpError::InvalidRequest);
     }
@@ -292,24 +292,24 @@ fn validate_request(request: AiHttpRequest) -> Result<ValidatedRequest, AiHttpEr
         || url.query().is_some()
         || url.fragment().is_some()
         || !(url.path().ends_with("/chat/completions")
-            || url.path().ends_with("/embeddings")
-            || [
-                "/rerank",
-                "/reranks",
-                "/api/v1/services/rerank/text-rerank/text-rerank",
-                "/v2/vectordb/collections/create",
-                "/v2/vectordb/collections/describe",
-                "/v2/vectordb/collections/list",
-                "/v2/vectordb/collections/drop",
-                "/v2/vectordb/collections/load",
-                "/v2/vectordb/entities/delete",
-                "/v2/vectordb/entities/insert",
-                "/v2/vectordb/entities/query",
-                "/v2/vectordb/entities/search",
-                "/v2/vectordb/entities/upsert",
-            ]
-            .iter()
-            .any(|path| url.path().ends_with(path)))
+        || url.path().ends_with("/embeddings")
+        || [
+        "/rerank",
+        "/reranks",
+        "/api/v1/services/rerank/text-rerank/text-rerank",
+        "/v2/vectordb/collections/create",
+        "/v2/vectordb/collections/describe",
+        "/v2/vectordb/collections/list",
+        "/v2/vectordb/collections/drop",
+        "/v2/vectordb/collections/load",
+        "/v2/vectordb/entities/delete",
+        "/v2/vectordb/entities/insert",
+        "/v2/vectordb/entities/query",
+        "/v2/vectordb/entities/search",
+        "/v2/vectordb/entities/upsert",
+    ]
+        .iter()
+        .any(|path| url.path().ends_with(path)))
     {
         return Err(AiHttpError::InvalidRequest);
     }
@@ -582,7 +582,7 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             )
-            .unwrap();
+                .unwrap();
         });
         let mut input = request(url, "stream-without-key");
         input.api_key = "  ".to_string();
@@ -607,7 +607,7 @@ mod tests {
                 body.len(),
                 body
             )
-            .unwrap();
+                .unwrap();
             stream.flush().unwrap();
         });
         let (channel, collected) = stream_channel();
@@ -640,7 +640,7 @@ mod tests {
         let error = tauri::async_runtime::block_on(
             test_state().stream(request(url, "stream-limit"), channel),
         )
-        .unwrap_err();
+            .unwrap_err();
         assert!(matches!(error, AiHttpError::ResponseTooLarge));
         let _ = worker.join();
     }
@@ -787,7 +787,7 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
-            .unwrap();
+                .unwrap();
         });
         let mut input = request(
             url.replace("/chat/completions", "/embeddings"),
@@ -883,7 +883,7 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 MAX_RESPONSE_BYTES + 1
             )
-            .unwrap();
+                .unwrap();
         });
         let error =
             tauri::async_runtime::block_on(test_state().request(request(url, "declared-limit")))
@@ -963,7 +963,7 @@ mod tests {
             "http://127.0.0.1:1/chat/completions".to_string(),
             "not-started",
         )))
-        .unwrap_err();
+            .unwrap_err();
         assert!(matches!(error, AiHttpError::Cancelled));
         for index in 0..(MAX_CANCELLED_REQUESTS + 10) {
             state.cancel(&format!("cancel-{index}")).unwrap();
@@ -988,7 +988,7 @@ mod tests {
             "https://example.test/chat/completions".to_string(),
             "unavailable",
         )))
-        .unwrap_err();
+            .unwrap_err();
         assert_eq!(
             serde_json::to_string(&error).unwrap(),
             "\"AI_HTTP_UNAVAILABLE: HTTP transport is unavailable\""
@@ -1017,7 +1017,7 @@ mod tests {
         let error = tauri::async_runtime::block_on(
             test_state().request(request(url.clone(), "connection-error")),
         )
-        .unwrap_err();
+            .unwrap_err();
         assert!(matches!(error, AiHttpError::Network));
         assert!(!error.to_string().contains(&url));
         assert!(!error.to_string().contains("local-test-secret"));
