@@ -4058,7 +4058,6 @@ select {
 
     .home-nav {
         gap: 10px;
-        overflow: visible;
     }
 
     .home-nav-list {

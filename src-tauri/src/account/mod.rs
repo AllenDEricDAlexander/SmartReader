@@ -1,5 +1,7 @@
+mod devices;
 mod oauth;
 
+use devices::{group_devices, Device, DeviceSession};
 use reqwest::{Client, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,9 +12,10 @@ use tokio::sync::{watch, Mutex};
 const ROOT: &str = "https://control.stellar.k8s.internal.egon.top/zongren";
 const CLIENT_ID: &str = "smart_reader_app";
 const APP: &str = "/api/v1/zongren/app";
-const NETWORK: &str = "无法连接用户中心，请检查内网连接和证书后重试。";
-const INVALID: &str = "用户中心响应异常，请稍后重试。";
+const NETWORK: &str = "无法连接账号服务，请检查内网连接和证书后重试。";
+const INVALID: &str = "账号服务响应异常，请稍后重试。";
 const EXPIRED: &str = "登录已失效，请重新登录。";
+const INVALID_CREDENTIAL: &str = "本机登录数据无效，请退出后重新登录。";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Default)]
@@ -26,6 +29,7 @@ struct Session {
     access: String,
     refresh: String,
     renew_at: Instant,
+    identity: Option<Identity>,
 }
 
 #[derive(Deserialize)]
@@ -44,16 +48,30 @@ pub struct Profile {
     email: Option<String>,
     phone_e164: Option<String>,
     edu_verified: bool,
+    #[serde(default)]
+    password_configured: bool,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Identity {
+    nickname: Option<String>,
+    customer_no: String,
+}
+
+impl From<&Profile> for Identity {
+    fn from(profile: &Profile) -> Self {
+        Self {
+            nickname: profile.nickname.clone(),
+            customer_no: profile.customer_no.clone(),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Device {
-    device_name: Option<String>,
-    channel: Option<String>,
-    current_device: bool,
-    online: bool,
-    last_active_at: Option<String>,
+struct StoredCredential {
+    refresh_token: String,
+    identity: Option<Identity>,
 }
 
 #[derive(Deserialize)]
@@ -139,13 +157,50 @@ async fn exchange(root: &str, body: Value) -> Result<Session> {
         renew_at: Instant::now()
             .checked_add(Duration::from_secs(tokens.expires_in.saturating_sub(60)))
             .ok_or(INVALID)?,
+        identity: None,
     })
 }
 
+fn load_credential() -> Result<Option<StoredCredential>> {
+    let Some(raw) = vault::load()? else {
+        return Ok(None);
+    };
+    let credential = if raw.starts_with('{') {
+        serde_json::from_str(&raw).map_err(|_| INVALID_CREDENTIAL)?
+    } else {
+        // 0.2.10 原先在同一个钥匙串条目直接保存 JWT。
+        StoredCredential {
+            refresh_token: raw,
+            identity: None,
+        }
+    };
+    Ok(Some(credential))
+}
+
+fn save_credential(session: &Session) -> Result<()> {
+    let raw = serde_json::to_string(&StoredCredential {
+        refresh_token: session.refresh.clone(),
+        identity: session.identity.clone(),
+    })
+    .map_err(|_| "无法保存本机登录数据。")?;
+    vault::save(Some(&raw))
+}
+
 fn replace(session: &mut Option<Session>, next: Session) -> Result<()> {
-    vault::save(Some(&next.refresh))?;
+    save_credential(&next)?;
     *session = Some(next);
     Ok(())
+}
+
+fn remember_identity(session: &mut Option<Session>, profile: &Profile) {
+    if let Some(session) = session {
+        let identity = Identity::from(profile);
+        if session.identity.as_ref() != Some(&identity) {
+            session.identity = Some(identity);
+            // 此处仅更新侧栏身份缓存，资料操作已经由服务端成功处理。
+            let _ = save_credential(session);
+        }
+    }
 }
 
 fn clear(session: &mut Option<Session>) -> Result<()> {
@@ -155,20 +210,24 @@ fn clear(session: &mut Option<Session>) -> Result<()> {
 }
 
 async fn renew(root: &str, session: &mut Option<Session>) -> Result<bool> {
-    let refresh = match session {
-        Some(s) => s.refresh.clone(),
-        None => match vault::load()? {
+    let credential = match session {
+        Some(s) => StoredCredential {
+            refresh_token: s.refresh.clone(),
+            identity: s.identity.clone(),
+        },
+        None => match load_credential()? {
             Some(value) => value,
             None => return Ok(false),
         },
     };
     match exchange(
         root,
-        json!({"grant_type":"refresh_token","client_id":CLIENT_ID,"refresh_token":refresh}),
+        json!({"grant_type":"refresh_token","client_id":CLIENT_ID,"refresh_token":credential.refresh_token}),
     )
     .await
     {
-        Ok(next) => {
+        Ok(mut next) => {
+            next.identity = credential.identity;
             replace(session, next)?;
             Ok(true)
         }
@@ -183,6 +242,7 @@ async fn renew(root: &str, session: &mut Option<Session>) -> Result<bool> {
 enum Request<'a> {
     Profile,
     Nickname(&'a str),
+    Password(&'a str),
     Devices,
 }
 
@@ -192,6 +252,7 @@ async fn fetch<T: DeserializeOwned>(root: &str, access: &str, action: &Request<'
     let request = match action {
         Request::Profile => http.get(me),
         Request::Nickname(name) => http.patch(me).json(&json!({"nickname":name})),
+        Request::Password(password) => http.patch(me).json(&json!({"password":password})),
         Request::Devices => http.get(format!("{me}/devices")),
     };
     let response = request
@@ -203,7 +264,10 @@ async fn fetch<T: DeserializeOwned>(root: &str, access: &str, action: &Request<'
         return Err(EXPIRED);
     }
     if !response.status().is_success() {
-        return Err("用户中心请求失败，请稍后重试。");
+        if matches!(action, Request::Password(_)) {
+            return Err("保存密码失败，请稍后重试。");
+        }
+        return Err("账号服务请求失败，请稍后重试。");
     }
     let envelope = response.json::<Envelope<T>>().await.map_err(|_| INVALID)?;
     envelope.data.filter(|_| envelope.success).ok_or(INVALID)
@@ -240,7 +304,39 @@ async fn request<T: DeserializeOwned>(
 
 #[tauri::command]
 pub async fn account_profile(state: State<'_, Account>) -> Result<Option<Profile>> {
-    request(ROOT, &mut *state.session.lock().await, Request::Profile).await
+    let mut session = state.session.lock().await;
+    request_profile(ROOT, &mut session, Request::Profile).await
+}
+
+async fn request_profile(
+    root: &str,
+    session: &mut Option<Session>,
+    action: Request<'_>,
+) -> Result<Option<Profile>> {
+    let profile = request(root, session, action).await?;
+    if let Some(profile) = &profile {
+        remember_identity(session, profile);
+    }
+    Ok(profile)
+}
+
+#[tauri::command]
+pub async fn account_identity(state: State<'_, Account>) -> Result<Option<Identity>> {
+    let session = state.session.lock().await;
+    cached_identity(session.as_ref())
+}
+
+fn cached_identity(session: Option<&Session>) -> Result<Option<Identity>> {
+    let legacy_identity = || Identity {
+        nickname: None,
+        customer_no: String::new(),
+    };
+    if let Some(session) = session {
+        return Ok(Some(
+            session.identity.clone().unwrap_or_else(legacy_identity),
+        ));
+    }
+    Ok(load_credential()?.map(|value| value.identity.unwrap_or_else(legacy_identity)))
 }
 
 #[tauri::command]
@@ -272,7 +368,8 @@ pub async fn account_login(app: tauri::AppHandle, state: State<'_, Account>) -> 
     if *cancelled.borrow() {
         return Err("登录已取消。");
     }
-    let (next, profile) = result?;
+    let (mut next, profile) = result?;
+    next.identity = Some(Identity::from(&profile));
     replace(&mut session, next)?;
     Ok(profile)
 }
@@ -291,7 +388,7 @@ pub async fn account_update(state: State<'_, Account>, nickname: String) -> Resu
     if name.is_empty() || name.chars().count() > 128 {
         return Err("昵称需为 1 至 128 个字符。");
     }
-    request(
+    request_profile(
         ROOT,
         &mut *state.session.lock().await,
         Request::Nickname(name),
@@ -301,10 +398,38 @@ pub async fn account_update(state: State<'_, Account>, nickname: String) -> Resu
 }
 
 #[tauri::command]
-pub async fn account_devices(state: State<'_, Account>) -> Result<Vec<Device>> {
-    request(ROOT, &mut *state.session.lock().await, Request::Devices)
+pub async fn account_change_password(
+    state: State<'_, Account>,
+    password: String,
+) -> Result<Profile> {
+    change_password(ROOT, &mut *state.session.lock().await, &password).await
+}
+
+async fn change_password(
+    root: &str,
+    session: &mut Option<Session>,
+    password: &str,
+) -> Result<Profile> {
+    // 宗人会去掉首尾空格，BCrypt 只接受最多 72 个 UTF-8 字节。
+    let trimmed = password.trim_matches(|c: char| c.is_whitespace() || c <= ' ' || c == '\u{feff}');
+    if password != trimmed {
+        return Err("密码首尾不能有空白字符。");
+    }
+    if password.chars().count() < 8 || password.len() > 72 {
+        return Err("密码至少需要 8 个字符，且不能超过 72 个 UTF-8 字节。");
+    }
+    request_profile(root, session, Request::Password(password))
         .await?
         .ok_or(EXPIRED)
+}
+
+#[tauri::command]
+pub async fn account_devices(state: State<'_, Account>) -> Result<Vec<Device>> {
+    let sessions =
+        request::<Vec<DeviceSession>>(ROOT, &mut *state.session.lock().await, Request::Devices)
+            .await?
+            .ok_or(EXPIRED)?;
+    Ok(group_devices(&sessions))
 }
 
 #[tauri::command]
@@ -315,7 +440,14 @@ pub async fn account_logout(state: State<'_, Account>) -> Result<bool> {
 async fn logout(root: &str, session: &mut Option<Session>) -> Result<bool> {
     let refresh = match session.as_ref() {
         Some(s) => Some(s.refresh.clone()),
-        None => vault::load()?,
+        None => match load_credential() {
+            Ok(value) => value.map(|credential| credential.refresh_token),
+            Err(INVALID_CREDENTIAL) => {
+                clear(session)?;
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        },
     };
     clear(session)?;
     let Some(refresh) = refresh else {

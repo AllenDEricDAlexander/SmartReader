@@ -54,9 +54,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             account::account_profile,
+            account::account_identity,
             account::account_login,
             account::account_cancel_login,
             account::account_update,
+            account::account_change_password,
             account::account_devices,
             account::account_logout,
             app_lifecycle::enable_shutdown_handler,
