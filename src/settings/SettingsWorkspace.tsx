@@ -137,7 +137,7 @@ const navigationGroups: Array<{
                 id: 'cache',
                 label: '缓存',
                 description: '查看本地存储用量与阅读缓存状态。',
-                keywords: 'cache storage disk 缓存 存储 磁盘',
+                keywords: 'cache storage disk path directory migration 缓存 存储 磁盘 数据库 路径 文件夹 迁移 位置',
                 Icon: Database,
             },
             {

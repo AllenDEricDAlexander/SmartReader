@@ -9,9 +9,11 @@ mod knowledge_vectors;
 mod library_storage;
 mod notes_export;
 mod sql;
+mod storage_location;
 mod window_appearance;
 
 use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 pub fn run() {
     let mut builder = tauri::Builder::default();
@@ -36,11 +38,23 @@ pub fn run() {
 
     builder
         .setup(|app| {
-            let database = tauri::async_runtime::block_on(db::setup_database(app.handle()))?;
+            app.manage(app_lifecycle::ShutdownState::default());
+            let directory = app.path().app_data_dir()?;
+            let database = match tauri::async_runtime::block_on(storage_location::DatabaseState::open(directory)) {
+                Ok(database) => database,
+                Err(message) => {
+                    // A disconnected volume must not silently create a second, empty library.
+                    let handle = app.handle().clone();
+                    app.dialog().message(message)
+                        .title("无法打开 SmartReader 数据")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
             app.manage(database);
             app.manage(account::Account::default());
             app.manage(ai_http::AiHttpState::new());
-            app.manage(app_lifecycle::ShutdownState::default());
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
@@ -75,6 +89,8 @@ pub fn run() {
             db::save_preferences,
             db::load_preferences,
             db::load_cache_stats,
+            storage_location::storage_location,
+            storage_location::move_storage,
             db::save_bookmark,
             db::list_bookmarks,
             db::list_all_bookmarks,

@@ -1211,7 +1211,7 @@ pub async fn knowledge_chunk_cache_status(
     keys: Vec<ChunkCacheKey>,
     database: State<'_, DatabaseState>,
 ) -> Result<Vec<String>, KnowledgeError> {
-    chunk_cache_status(&database.rb, keys).await
+    chunk_cache_status(&database.active.read().await.rb, keys).await
 }
 
 #[tauri::command]
@@ -1219,7 +1219,7 @@ pub async fn save_knowledge_chunks(
     batch: ChunkBatch,
     database: State<'_, DatabaseState>,
 ) -> Result<(), KnowledgeError> {
-    save_chunks(&database.rb, batch).await
+    save_chunks(&database.active.read().await.rb, batch).await
 }
 
 #[tauri::command]
@@ -1227,7 +1227,7 @@ pub async fn delete_knowledge_chunks(
     paper_ids: Vec<String>,
     database: State<'_, DatabaseState>,
 ) -> Result<(), KnowledgeError> {
-    delete_chunks(&database.rb, paper_ids).await
+    delete_chunks(&database.active.read().await.rb, paper_ids).await
 }
 
 #[tauri::command]
@@ -1235,7 +1235,7 @@ pub async fn search_knowledge_hybrid(
     scope: HybridScope,
     database: State<'_, DatabaseState>,
 ) -> Result<Vec<HybridHit>, KnowledgeError> {
-    search_hybrid(&database.rb, scope).await
+    search_hybrid(&database.active.read().await.rb, scope).await
 }
 
 #[tauri::command]
@@ -1243,7 +1243,7 @@ pub async fn read_knowledge_cache(
     key: CacheKey,
     database: State<'_, DatabaseState>,
 ) -> Result<Option<VectorCache>, KnowledgeError> {
-    read_cache(&database.rb, key).await
+    read_cache(&database.active.read().await.rb, key).await
 }
 
 #[tauri::command]
@@ -1251,7 +1251,7 @@ pub async fn knowledge_cache_status(
     paper_ids: Vec<String>,
     database: State<'_, DatabaseState>,
 ) -> Result<Vec<CacheStatus>, KnowledgeError> {
-    cache_status(&database.rb, paper_ids).await
+    cache_status(&database.active.read().await.rb, paper_ids).await
 }
 
 #[tauri::command]
@@ -1259,7 +1259,7 @@ pub async fn search_knowledge_scope(
     scope: VectorScope,
     database: State<'_, DatabaseState>,
 ) -> Result<Vec<VectorHit>, KnowledgeError> {
-    search_scope(&database.rb, scope).await
+    search_scope(&database.active.read().await.rb, scope).await
 }
 
 #[tauri::command]
@@ -1267,7 +1267,7 @@ pub async fn write_knowledge_cache(
     cache: VectorCache,
     database: State<'_, DatabaseState>,
 ) -> Result<(), KnowledgeError> {
-    save_cache(&database.rb, cache).await
+    save_cache(&database.active.read().await.rb, cache).await
 }
 
 #[cfg(test)]

@@ -223,7 +223,7 @@ pub async fn record_ai_usage(
     state: State<'_, DatabaseState>,
     entry: NewAiUsageLog,
 ) -> Result<(), AiUsageError> {
-    record(&state.rb, entry).await
+    record(&state.active.read().await.rb, entry).await
 }
 
 #[tauri::command]
@@ -231,7 +231,7 @@ pub async fn load_ai_usage_summary(
     state: State<'_, DatabaseState>,
     query: AiUsageQuery,
 ) -> Result<AiUsageSummary, AiUsageError> {
-    summary(&state.rb, query, OffsetDateTime::now_utc().date()).await
+    summary(&state.active.read().await.rb, query, OffsetDateTime::now_utc().date()).await
 }
 
 #[tauri::command]
@@ -239,7 +239,7 @@ pub async fn list_ai_usage_logs(
     state: State<'_, DatabaseState>,
     query: AiUsageLogQuery,
 ) -> Result<AiUsageLogPage, AiUsageError> {
-    list(&state.rb, query, OffsetDateTime::now_utc().date()).await
+    list(&state.active.read().await.rb, query, OffsetDateTime::now_utc().date()).await
 }
 
 #[tauri::command]
@@ -247,7 +247,7 @@ pub async fn clear_ai_usage_logs(
     state: State<'_, DatabaseState>,
     before_days: Option<u32>,
 ) -> Result<u64, AiUsageError> {
-    clear(&state.rb, before_days, OffsetDateTime::now_utc().date()).await
+    clear(&state.active.read().await.rb, before_days, OffsetDateTime::now_utc().date()).await
 }
 
 fn label<'a>(value: &'a str, limit: usize, field: &'static str) -> Result<&'a str, AiUsageError> {

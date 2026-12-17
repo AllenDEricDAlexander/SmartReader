@@ -88,7 +88,7 @@ struct BinaryLibraryWrite {
 pub async fn read_library_storage(
     state: State<'_, DatabaseState>,
 ) -> Result<LibraryStorageSnapshot, LibraryStorageError> {
-    read_snapshot(&state.rb).await
+    read_snapshot(&state.active.read().await.rb).await
 }
 
 #[tauri::command]
@@ -98,7 +98,7 @@ pub async fn write_library_storage(
     data: Value,
     blobs: Vec<LibraryBlobMutation>,
 ) -> Result<u64, LibraryStorageError> {
-    write_snapshot(&state.rb, expected_revision, data, blobs).await
+    write_snapshot(&state.active.read().await.rb, expected_revision, data, blobs).await
 }
 
 #[tauri::command]
@@ -108,7 +108,7 @@ pub async fn write_library_storage_binary(
 ) -> Result<u64, LibraryStorageError> {
     let parsed = parse_binary_request(request.body())?;
     write_snapshot(
-        &state.rb,
+        &state.active.read().await.rb,
         parsed.expected_revision,
         parsed.data,
         parsed.blobs,
@@ -121,7 +121,7 @@ pub async fn read_library_file(
     state: State<'_, DatabaseState>,
     id: String,
 ) -> Result<tauri::ipc::Response, LibraryStorageError> {
-    Ok(tauri::ipc::Response::new(read_file(&state.rb, &id).await?))
+    Ok(tauri::ipc::Response::new(read_file(&state.active.read().await.rb, &id).await?))
 }
 
 async fn read_snapshot(rb: &RBatis) -> Result<LibraryStorageSnapshot, LibraryStorageError> {

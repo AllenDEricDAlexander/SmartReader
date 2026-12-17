@@ -1200,7 +1200,7 @@ pub async fn save_paper_hypergraph(
     batch: PaperGraph,
     database: State<'_, DatabaseState>,
 ) -> Result<(), KnowledgeError> {
-    save_graph(&database.rb, batch).await
+    save_graph(&database.active.read().await.rb, batch).await
 }
 
 #[tauri::command]
@@ -1208,7 +1208,7 @@ pub async fn delete_paper_hypergraph(
     paper_ids: Vec<String>,
     database: State<'_, DatabaseState>,
 ) -> Result<(), KnowledgeError> {
-    delete_graphs(&database.rb, paper_ids).await
+    delete_graphs(&database.active.read().await.rb, paper_ids).await
 }
 
 #[tauri::command]
@@ -1216,7 +1216,7 @@ pub async fn get_hypergraph_stats(
     paper_ids: Option<Vec<String>>,
     database: State<'_, DatabaseState>,
 ) -> Result<GraphStats, KnowledgeError> {
-    graph_stats(&database.rb, paper_ids).await
+    graph_stats(&database.active.read().await.rb, paper_ids).await
 }
 
 #[tauri::command]
@@ -1224,7 +1224,7 @@ pub async fn search_hypergraph_scope(
     scope: GraphScope,
     database: State<'_, DatabaseState>,
 ) -> Result<SearchResult, KnowledgeError> {
-    search_graph(&database.rb, scope).await
+    search_graph(&database.active.read().await.rb, scope).await
 }
 
 #[tauri::command]
@@ -1232,7 +1232,7 @@ pub async fn list_hypergraph_overview(
     scope: OverviewScope,
     database: State<'_, DatabaseState>,
 ) -> Result<OverviewResult, KnowledgeError> {
-    overview_graph(&database.rb, scope).await
+    overview_graph(&database.active.read().await.rb, scope).await
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use rbdc_sqlite::{SqliteConnectOptions, SqliteDriver, SqliteJournalMode};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
+use tauri::State;
 use time::OffsetDateTime;
 
 const MIGRATIONS: &[Migration] = &[
@@ -71,8 +71,6 @@ pub enum DbError {
     Io(#[from] std::io::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("app data directory is not available")]
-    AppDataDirUnavailable,
 }
 
 impl serde::Serialize for DbError {
@@ -84,9 +82,7 @@ impl serde::Serialize for DbError {
     }
 }
 
-pub struct DatabaseState {
-    pub(crate) rb: RBatis,
-}
+pub use crate::storage_location::DatabaseState;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -368,20 +364,11 @@ struct TagActivityInput {
     metadata: serde_json::Value,
 }
 
-pub async fn setup_database(app: &AppHandle) -> Result<DatabaseState, DbError> {
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| DbError::AppDataDirUnavailable)?;
-    let rb = open_database(&default_database_path(app_data_dir)).await?;
-    Ok(DatabaseState { rb })
-}
-
 pub async fn open_database(path: &Path) -> Result<RBatis, DbError> {
     if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    let rb = connect_database(path).await?;
+    let rb = connect_database(path, true).await?;
     apply_migrations(&rb).await?;
     Ok(rb)
 }
@@ -390,10 +377,10 @@ pub fn default_database_path(app_data_dir: PathBuf) -> PathBuf {
     app_data_dir.join("smartreader.sqlite3")
 }
 
-async fn connect_database(path: &Path) -> Result<RBatis, rbatis::Error> {
+pub(crate) async fn connect_database(path: &Path, create: bool) -> Result<RBatis, rbatis::Error> {
     let options = SqliteConnectOptions::new()
         .filename(path)
-        .create_if_missing(true)
+        .create_if_missing(create)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
@@ -409,7 +396,7 @@ async fn connect_database(path: &Path) -> Result<RBatis, rbatis::Error> {
 
 #[cfg(test)]
 pub(crate) async fn open_memory() -> RBatis {
-    connect_database(Path::new(":memory:"))
+    connect_database(Path::new(":memory:"), true)
         .await
         .expect("in-memory database pool")
 }
@@ -506,7 +493,8 @@ pub async fn save_document(
     state: State<'_, DatabaseState>,
     document: PersistedDocument,
 ) -> Result<(), DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     upsert_document(&connection, &document).await
 }
 
@@ -515,7 +503,8 @@ pub async fn get_document(
     state: State<'_, DatabaseState>,
     document_key: String,
 ) -> Result<Option<PersistedDocument>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     get_document_tx(&connection, &document_key).await
 }
 
@@ -566,7 +555,8 @@ async fn decode_document(
 pub async fn list_recent_documents(
     state: State<'_, DatabaseState>,
 ) -> Result<Vec<PersistedDocument>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     list_documents(&connection).await
 }
 
@@ -575,13 +565,15 @@ pub async fn remove_recent_document(
     state: State<'_, DatabaseState>,
     document_key: String,
 ) -> Result<(), DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     remove_recent_document_tx(&connection, &document_key).await
 }
 
 #[tauri::command]
 pub async fn clear_recent_documents(state: State<'_, DatabaseState>) -> Result<(), DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     clear_recent_documents_tx(&connection).await
 }
 
@@ -590,14 +582,15 @@ pub async fn save_reader_session(
     state: State<'_, DatabaseState>,
     session: PersistedReaderSession,
 ) -> Result<(), DbError> {
-    save_reader_session_tx(&state.rb, &session).await
+    save_reader_session_tx(&state.active.read().await.rb, &session).await
 }
 
 #[tauri::command]
 pub async fn load_reader_session(
     state: State<'_, DatabaseState>,
 ) -> Result<Option<PersistedReaderSession>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     load_reader_session_tx(&connection).await
 }
 
@@ -606,7 +599,8 @@ pub async fn save_preferences(
     state: State<'_, DatabaseState>,
     preferences: serde_json::Value,
 ) -> Result<(), DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     save_preferences_tx(&connection, &preferences).await
 }
 
@@ -614,13 +608,15 @@ pub async fn save_preferences(
 pub async fn load_preferences(
     state: State<'_, DatabaseState>,
 ) -> Result<Option<serde_json::Value>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     load_preferences_tx(&connection).await
 }
 
 #[tauri::command]
 pub async fn load_cache_stats(state: State<'_, DatabaseState>) -> Result<CacheStats, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     load_cache_stats_tx(&connection).await
 }
 
@@ -629,7 +625,8 @@ pub async fn save_bookmark(
     state: State<'_, DatabaseState>,
     bookmark: PersistedBookmark,
 ) -> Result<PersistedBookmark, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     upsert_bookmark(&connection, bookmark).await
 }
 
@@ -638,7 +635,8 @@ pub async fn list_bookmarks(
     state: State<'_, DatabaseState>,
     document_key: String,
 ) -> Result<Vec<PersistedBookmark>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     list_bookmarks_for_document(&connection, &document_key).await
 }
 
@@ -646,7 +644,8 @@ pub async fn list_bookmarks(
 pub async fn list_all_bookmarks(
     state: State<'_, DatabaseState>,
 ) -> Result<Vec<PersistedBookmarkRecord>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     list_all_bookmark_records_tx(&connection).await
 }
 
@@ -654,13 +653,15 @@ pub async fn list_all_bookmarks(
 pub async fn load_bookmark_dashboard(
     state: State<'_, DatabaseState>,
 ) -> Result<BookmarkDashboard, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     load_bookmark_dashboard_tx(&connection).await
 }
 
 #[tauri::command]
 pub async fn delete_bookmark(state: State<'_, DatabaseState>, id: i64) -> Result<(), DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     connection
         .exec("DELETE FROM bookmarks WHERE id = ?1", sql_params![id])
         .await?;
@@ -672,7 +673,7 @@ pub async fn save_annotation(
     state: State<'_, DatabaseState>,
     annotation: PersistedAnnotation,
 ) -> Result<PersistedAnnotation, DbError> {
-    upsert_annotation(&state.rb, annotation).await
+    upsert_annotation(&state.active.read().await.rb, annotation).await
 }
 
 #[tauri::command]
@@ -680,7 +681,8 @@ pub async fn list_annotations(
     state: State<'_, DatabaseState>,
     document_key: String,
 ) -> Result<Vec<PersistedAnnotation>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     list_annotations_for_document(&connection, &document_key).await
 }
 
@@ -688,13 +690,15 @@ pub async fn list_annotations(
 pub async fn list_all_annotations(
     state: State<'_, DatabaseState>,
 ) -> Result<Vec<PersistedAnnotationRecord>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     list_all_annotation_records_tx(&connection).await
 }
 
 #[tauri::command]
 pub async fn delete_annotation(state: State<'_, DatabaseState>, id: i64) -> Result<(), DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     connection
         .exec("DELETE FROM annotations WHERE id = ?1", sql_params![id])
         .await?;
@@ -707,7 +711,8 @@ pub async fn set_document_favorite(
     document_key: String,
     favorite: bool,
 ) -> Result<(), DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     set_document_favorite_tx(&connection, &document_key, favorite).await
 }
 
@@ -715,7 +720,8 @@ pub async fn set_document_favorite(
 pub async fn list_favorite_documents(
     state: State<'_, DatabaseState>,
 ) -> Result<Vec<FavoriteDocument>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     list_favorite_documents_tx(&connection).await
 }
 
@@ -724,7 +730,7 @@ pub async fn create_tag(
     state: State<'_, DatabaseState>,
     input: CreateTagInput,
 ) -> Result<PersistedTag, DbError> {
-    create_tag_tx(&state.rb, input).await
+    create_tag_tx(&state.active.read().await.rb, input).await
 }
 
 #[tauri::command]
@@ -733,12 +739,12 @@ pub async fn rename_tag(
     id: i64,
     name: String,
 ) -> Result<PersistedTag, DbError> {
-    rename_tag_tx(&state.rb, id, &name).await
+    rename_tag_tx(&state.active.read().await.rb, id, &name).await
 }
 
 #[tauri::command]
 pub async fn delete_tag(state: State<'_, DatabaseState>, id: i64) -> Result<(), DbError> {
-    delete_tag_tx(&state.rb, id).await
+    delete_tag_tx(&state.active.read().await.rb, id).await
 }
 
 #[tauri::command]
@@ -746,18 +752,20 @@ pub async fn merge_tags(
     state: State<'_, DatabaseState>,
     input: MergeTagsInput,
 ) -> Result<PersistedTag, DbError> {
-    merge_tags_tx(&state.rb, input).await
+    merge_tags_tx(&state.active.read().await.rb, input).await
 }
 
 #[tauri::command]
 pub async fn list_tags(state: State<'_, DatabaseState>) -> Result<Vec<PersistedTag>, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     list_tags_tx(&connection).await
 }
 
 #[tauri::command]
 pub async fn load_tag_dashboard(state: State<'_, DatabaseState>) -> Result<TagDashboard, DbError> {
-    let connection = state.rb.acquire().await?;
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
     load_tag_dashboard_tx(&connection).await
 }
 
@@ -767,7 +775,7 @@ pub async fn attach_document_tag(
     document_key: String,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    attach_document_tag_tx(&state.rb, &document_key, tag_id).await
+    attach_document_tag_tx(&state.active.read().await.rb, &document_key, tag_id).await
 }
 
 #[tauri::command]
@@ -776,7 +784,7 @@ pub async fn detach_document_tag(
     document_key: String,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    detach_document_tag_tx(&state.rb, &document_key, tag_id).await
+    detach_document_tag_tx(&state.active.read().await.rb, &document_key, tag_id).await
 }
 
 #[tauri::command]
@@ -785,7 +793,7 @@ pub async fn attach_annotation_tag(
     annotation_id: i64,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    attach_annotation_tag_tx(&state.rb, annotation_id, tag_id).await
+    attach_annotation_tag_tx(&state.active.read().await.rb, annotation_id, tag_id).await
 }
 
 #[tauri::command]
@@ -794,7 +802,7 @@ pub async fn detach_annotation_tag(
     annotation_id: i64,
     tag_id: i64,
 ) -> Result<(), DbError> {
-    detach_annotation_tag_tx(&state.rb, annotation_id, tag_id).await
+    detach_annotation_tag_tx(&state.active.read().await.rb, annotation_id, tag_id).await
 }
 
 pub async fn upsert_document(

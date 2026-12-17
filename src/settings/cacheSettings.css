@@ -1,0 +1,206 @@
+.settings-storage-location {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 14px;
+    padding: 20px;
+}
+
+.settings-storage-icon {
+    display: grid;
+    width: 40px;
+    height: 40px;
+    place-items: center;
+    border-radius: 9px;
+    background: var(--sr-primary-soft);
+    color: var(--sr-primary-text);
+}
+
+.settings-storage-location-body {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+}
+
+.settings-storage-location-title,
+.settings-storage-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.settings-storage-location-title strong {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.settings-storage-path {
+    min-width: 0;
+    margin: 0;
+    border: 1px solid var(--sr-border);
+    border-radius: 7px;
+    padding: 8px 10px;
+    background: var(--sr-surface-muted);
+    color: var(--sr-text);
+    font: 12px/1.55 ui-monospace, SFMono-Regular, monospace;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+.settings-storage-breakdown {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px 18px;
+    margin: 2px 0 0;
+    font-size: 12px;
+}
+
+.settings-storage-breakdown > div {
+    display: flex;
+    gap: 7px;
+    align-items: baseline;
+}
+
+.settings-storage-breakdown dt,
+.settings-storage-controls small,
+.settings-storage-controls p,
+.settings-storage-confirm dt,
+.settings-storage-confirm > p:not(.settings-storage-notice) {
+    color: var(--sr-text-muted);
+}
+
+.settings-storage-breakdown dd {
+    margin: 0;
+    color: var(--sr-text);
+    font-variant-numeric: tabular-nums;
+}
+
+.settings-storage-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 20px;
+}
+
+.settings-storage-location + .settings-storage-controls {
+    border-top: 1px solid var(--sr-border);
+}
+
+.settings-storage-controls small,
+.settings-storage-controls p,
+.settings-storage-confirm {
+    font-size: 12px;
+    line-height: 1.65;
+}
+
+.settings-storage-controls p,
+.settings-storage-confirm p {
+    margin: 0;
+}
+
+.settings-storage-buttons {
+    justify-content: flex-end;
+}
+
+.settings-storage-buttons button,
+.settings-storage-controls > button {
+    padding-inline: 11px;
+    font-size: 12px;
+}
+
+.settings-storage-notice {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0 20px 12px;
+    padding: 9px 10px;
+    border-radius: 7px;
+    background: var(--sr-surface-muted);
+    color: var(--sr-text-muted);
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.settings-storage-notice:last-child {
+    margin-bottom: 14px;
+}
+
+.settings-storage-notice[data-tone="error"] {
+    background: var(--sr-danger-soft);
+    color: var(--sr-danger-text);
+}
+
+.settings-storage-notice[data-tone="warning"] {
+    background: var(--sr-warning-soft);
+    color: var(--sr-warning-text);
+}
+
+.settings-storage-notice[data-tone="success"] {
+    background: var(--sr-success-soft);
+    color: var(--sr-success-text);
+}
+
+.settings-storage-notice svg {
+    flex: none;
+}
+
+.settings-storage-confirm,
+.settings-storage-confirm dl,
+.settings-storage-confirm dl > div {
+    display: grid;
+    gap: 10px;
+}
+
+.settings-storage-confirm dl {
+    margin: 0 0 4px;
+}
+
+.settings-storage-confirm dl > div {
+    gap: 3px;
+}
+
+.settings-storage-confirm dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.settings-storage-confirm > .settings-storage-notice {
+    margin: 0;
+}
+
+.settings-storage-spinner {
+    animation: settings-storage-spin .9s linear infinite;
+}
+
+@keyframes settings-storage-spin {
+    to {transform: rotate(1turn);}
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .settings-storage-spinner {
+        animation: none;
+    }
+}
+
+@media (max-width: 680px) {
+    .settings-storage-location {
+        grid-template-columns: 32px minmax(0, 1fr);
+        gap: 10px;
+        padding: 14px;
+    }
+
+    .settings-storage-icon {
+        width: 32px;
+        height: 32px;
+    }
+
+    .settings-storage-controls {
+        padding-inline: 14px;
+    }
+
+    .settings-storage-controls .settings-storage-buttons {
+        margin-left: auto;
+    }
+}
