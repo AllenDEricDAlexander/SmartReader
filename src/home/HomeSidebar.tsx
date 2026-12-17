@@ -15,6 +15,7 @@ import {
     Star,
     Tags,
 } from 'lucide-react';
+import {AccountCenter} from '../account/AccountCenter';
 
 type HomeSidebarPage =
     | 'home'
@@ -217,11 +218,14 @@ export function HomeSidebar({
                 <SidebarGroup activePage={activePage} label="知识库" items={libraryItems}/>
                 <SidebarGroup activePage={activePage} label="工具" items={toolItems}/>
             </nav>
-            <button type="button" className="home-sidebar-settings" aria-label="打开设置" title="设置"
-                    onClick={onOpenSettings}>
-                <Settings size={16} aria-hidden="true"/>
-                <span className="home-nav-label">设置</span>
-            </button>
+            <div className="home-sidebar-actions">
+                <AccountCenter key={activePage}/>
+                <button type="button" className="home-sidebar-action" aria-label="打开设置" title="设置"
+                        onClick={onOpenSettings}>
+                    <Settings size={16} aria-hidden="true"/>
+                    <span className="home-nav-label">设置</span>
+                </button>
+            </div>
         </aside>
     );
 }

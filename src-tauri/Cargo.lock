@@ -3680,6 +3680,8 @@ checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 name = "smartreader"
 version = "0.2.10"
 dependencies = [
+    "base64 0.22.1",
+    "getrandom 0.4.2",
     "objc2-app-kit",
     "objc2-quartz-core",
     "rbatis",
@@ -3688,8 +3690,10 @@ dependencies = [
     "rbs",
     "reqwest",
     "same-file",
+    "security-framework",
     "serde",
     "serde_json",
+    "sha2",
     "tauri",
     "tauri-build",
     "tauri-plugin-dialog",

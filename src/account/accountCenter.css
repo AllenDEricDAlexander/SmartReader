@@ -1,0 +1,149 @@
+.account-environment {
+    margin: -4px 0 16px;
+    color: var(--sr-text-muted);
+    font-size: 12px;
+}
+
+.account-identity {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid var(--sr-border);
+    border-radius: var(--sr-radius-sm);
+    background: var(--sr-surface-muted);
+}
+
+.account-identity strong {
+    margin-bottom: 4px;
+    display: block;
+    font-size: 15px;
+    overflow-wrap: anywhere;
+}
+
+.account-avatar {
+    display: grid;
+    flex: 0 0 42px;
+    height: 42px;
+    place-items: center;
+    border-radius: var(--sr-radius-sm);
+    background: var(--sr-primary-soft);
+    color: var(--sr-primary-text);
+}
+
+.account-description {
+    margin: 0;
+    color: var(--sr-text-muted);
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+.account-feedback {
+    margin: 0 0 12px;
+    padding: 8px 10px;
+    border-radius: var(--sr-radius-sm);
+    background: var(--sr-surface-muted);
+    color: var(--sr-text);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+.account-feedback[role="alert"] {
+    background: var(--sr-danger-soft);
+    color: var(--sr-danger-text);
+}
+
+.account-nickname {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.library-dialog .account-nickname label {
+    margin-bottom: 0;
+    color: var(--sr-text-secondary);
+}
+
+.account-nickname button {
+    padding: 0 12px;
+    font-size: 12px;
+    min-height: 34px;
+}
+
+.account-attributes {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 16px;
+    padding-block: 12px;
+    margin: 8px 0 0;
+    font-size: 13px;
+}
+
+.account-attributes dt {
+    color: var(--sr-text-muted);
+}
+
+.account-attributes dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.account-devices {
+    border-top: 1px solid var(--sr-border);
+}
+
+.account-devices-toggle {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    width: 100%;
+    padding: 8px 3px;
+    border-color: transparent;
+    background: transparent;
+    text-align: left;
+    font-size: 13px;
+}
+
+.account-devices-toggle[aria-expanded="true"] svg:last-child {
+    transform: rotate(180deg);
+}
+
+.account-devices ul {
+    list-style: none;
+    padding: 0 4px;
+    margin: 0;
+    max-height: 168px;
+    overflow: auto;
+}
+
+.account-devices li {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    padding: 7px 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+.account-devices li + li {
+    border-top: 1px solid var(--sr-border);
+}
+
+.account-devices li small {
+    display: block;
+    font-size: 11px;
+}
+
+.account-device-status {
+    flex: none;
+    color: var(--sr-text-muted);
+    font-size: 12px;
+}
+
+.account-actions {
+    margin-top: 12px;
+}

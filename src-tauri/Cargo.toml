@@ -13,6 +13,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
+base64 = "0.22"
+getrandom = "0.4"
+sha2 = "0.10"
 # Wry gates macOS WebView background updates behind this feature.
 tauri = { version = "2.11.2", features = ["macos-private-api"] }
 tauri-plugin-dialog = "2.7.1"
@@ -26,12 +29,13 @@ rbdc = { version = "4", default-features = false }
 rbdc-sqlite = { version = "4", default-features = false, features = ["tls-native-tls", "sqlite-bundled"] }
 rbs = "4"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
-reqwest = { version = "=0.13.4", default-features = false, features = ["native-tls"] }
-tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "sync", "time"] }
+reqwest = { version = "=0.13.4", default-features = false, features = ["native-tls", "json"] }
+tokio = { version = "=1.52.3", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2.4.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSColor", "NSView", "NSWindow", "objc2-core-graphics", "objc2-quartz-core"] }
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["CALayer", "CATransaction", "objc2-core-graphics"] }

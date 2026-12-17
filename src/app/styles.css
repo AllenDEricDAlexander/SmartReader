@@ -881,7 +881,12 @@ button:disabled,
     color: var(--sr-primary);
 }
 
-.home-sidebar-settings {
+.home-sidebar-actions {
+    display: grid;
+    gap: 2px;
+}
+
+.home-sidebar-action {
     width: 100%;
     min-height: 36px;
     display: grid;
@@ -898,9 +903,9 @@ button:disabled,
     text-align: left;
 }
 
-.home-sidebar-settings:hover:not(:disabled) {
+.home-sidebar-action:hover:not(:disabled) {
     border-color: transparent;
-    background: rgba(15, 23, 42, 0.045);
+    background: var(--sr-hover-bg);
     color: var(--sr-text);
 }
 
@@ -4040,7 +4045,7 @@ select {
         padding: 16px 10px;
     }
 
-    .home-sidebar-settings {
+    .home-sidebar-action {
         grid-template-columns: 1fr;
         justify-items: center;
         padding: 0;

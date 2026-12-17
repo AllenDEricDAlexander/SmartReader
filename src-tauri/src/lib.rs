@@ -1,3 +1,4 @@
+mod account;
 mod ai_http;
 mod ai_usage;
 mod app_lifecycle;
@@ -37,6 +38,7 @@ pub fn run() {
         .setup(|app| {
             let database = tauri::async_runtime::block_on(db::setup_database(app.handle()))?;
             app.manage(database);
+            app.manage(account::Account::default());
             app.manage(ai_http::AiHttpState::new());
             app.manage(app_lifecycle::ShutdownState::default());
             Ok(())
@@ -51,6 +53,12 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            account::account_profile,
+            account::account_login,
+            account::account_cancel_login,
+            account::account_update,
+            account::account_devices,
+            account::account_logout,
             app_lifecycle::enable_shutdown_handler,
             app_lifecycle::complete_shutdown,
             window_appearance::set_window_background_color,
