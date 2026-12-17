@@ -716,75 +716,6 @@
 }
 
 /* AI configuration and prompts */
-.settings-ai-notice {
-    display: flex;
-    gap: 10px;
-    padding: 14px 16px;
-    border-radius: 9px;
-    color: var(--sr-text-secondary);
-    background: var(--sr-primary-soft);
-    font-size: 12px;
-    line-height: 1.8;
-}
-
-.settings-ai-notice p {
-    margin: 0;
-}
-
-.settings-ai-notice svg {
-    margin-top: 3px;
-}
-
-.settings-ai-provider-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
-    gap: 10px;
-    padding: 18px;
-}
-
-.settings-workspace .settings-ai-provider-card {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: flex-start;
-    gap: 8px;
-    padding: 14px;
-    min-width: 0;
-    background: var(--sr-surface);
-    text-align: left;
-    border-radius: 9px;
-}
-
-.settings-workspace .settings-ai-provider-card[aria-pressed='true'] {
-    border-color: var(--sr-primary);
-    background: var(--sr-primary-soft);
-}
-
-.settings-workspace .settings-ai-provider-card.is-add {
-    align-items: center;
-    justify-content: center;
-    border-style: dashed;
-    color: var(--sr-text-muted);
-    min-height: 110px;
-}
-
-.settings-ai-provider-title {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-    overflow-wrap: anywhere;
-}
-
-.settings-ai-provider-model {
-    color: var(--sr-text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 11px;
-}
-
 .settings-ai-key-state {
     display: inline-flex;
     align-items: center;
@@ -1397,11 +1328,6 @@
     color: var(--sr-danger-text);
 }
 
-.settings-ai-provider-title > strong {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-
 .settings-workspace .settings-prompt-tabs {
     margin-bottom: 0;
 }
@@ -1429,10 +1355,6 @@
     height: auto;
     min-height: 40px;
     line-height: 1.5;
-}
-
-.settings-ai-provider-title > strong {
-    flex: 1;
 }
 
 .settings-workspace .primary-action {

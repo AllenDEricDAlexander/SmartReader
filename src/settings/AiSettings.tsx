@@ -1,10 +1,11 @@
-import {Cloud, Database, KeyRound, Plus, Server, ShieldCheck, Trash2} from 'lucide-react';
+import {ChevronRight, Cloud, Database, KeyRound, Layers3, Plus, Server, ShieldCheck, SlidersHorizontal, Trash2} from 'lucide-react';
 import {type FormEvent, useEffect, useId, useRef, useState, useSyncExternalStore} from 'react';
 import type {AiService} from '../ai/aiService';
 import {isProviderReady} from '../ai/readerProviderSelection';
 import {type AiProviderProfile, MAX_AI_TOKEN_LIMIT, providerModels} from '../library/libraryModels';
 import {errorMessage, type LibraryService} from '../library/libraryService';
 import {SettingsBadge, SettingsGroup, SettingsRow, SettingsSwitch} from './SettingsPrimitives';
+import './aiSettings.css';
 
 type AiSettingsProps = { library: LibraryService; ai: AiService };
 type ProviderDraft = {
@@ -199,55 +200,6 @@ export function AiSettings({library, ai}: AiSettingsProps) {
 
     return (
         <section className="settings-ai-page" aria-label="AI 厂商设置">
-            <SettingsGroup
-                title="厂商配置"
-                description="为每个厂商配置接口和模型，并在 AI 问答中按会话切换。"
-                action={<SettingsBadge tone="primary">OpenAI 兼容接口</SettingsBadge>}
-            >
-                <div className="settings-ai-provider-grid" role="group" aria-label="选择厂商配置">
-                    {settings.providers.map((provider) => {
-                        const state = keyState(provider, activity.keyProviderIds);
-                        return (
-                            <button
-                                key={provider.id}
-                                type="button"
-                                className="settings-ai-provider-card"
-                                aria-pressed={provider.id === draft.id}
-                                disabled={disabled}
-                                onClick={() => {
-                                    if (provider.id !== draft.id) selectDraft(provider);
-                                }}
-                            >
-                <span className="settings-ai-provider-title">
-                  <Server size={15} aria-hidden="true"/>
-                  <strong title={provider.name}>{provider.name}</strong>
-                    {provider.id === currentProviderId ? <SettingsBadge tone="primary">当前使用</SettingsBadge> : null}
-                </span>
-                                <span className="settings-ai-provider-model"
-                                      title={provider.model}>{provider.model}</span>
-                                <span className="settings-ai-key-state" data-state={state.id}>{state.label}</span>
-                            </button>
-                        );
-                    })}
-                    <button
-                        type="button"
-                        className="settings-ai-provider-card is-add"
-                        aria-pressed={!draft.id}
-                        disabled={disabled}
-                        onClick={() => {
-                            if (draft.id) selectDraft();
-                            providerNameRef.current?.focus();
-                        }}
-                    >
-                        <Plus size={17} aria-hidden="true"/> 新增厂商
-                    </button>
-                </div>
-            </SettingsGroup>
-
-            <div className="settings-ai-notice">
-                <ShieldCheck size={17} aria-hidden="true"/>
-                <p>AI 问答会把相关论文摘录、文献信息和问题发送给所选厂商。文件导入、本地索引和阅读无需 AI。</p>
-            </div>
             {!error && libraryView.error ?
                 <p className="settings-ai-feedback" data-tone="error" role="alert">{libraryView.error}</p> : null}
             {!libraryView.loaded && !libraryView.error ? <p role="status">正在加载 AI 设置…</p> : null}
@@ -262,44 +214,213 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                     });
                 }}/>
             ) : null}
-            <form aria-label="AI 厂商配置" onSubmit={saveProvider}>
-                <fieldset className="settings-ai-form" disabled={disabled}>
-                    <SettingsGroup title="接口与模型配置" description="设置与厂商通信的地址，以及问答可使用的聊天模型。">
-                        <div className="settings-ai-block settings-ai-form-grid">
-                            <label>
-                                <span>厂商名称</span>
-                                <input
-                                    ref={providerNameRef} aria-label="厂商名称" required maxLength={80}
-                                    value={draft.name}
-                                    placeholder="例如：本地模型服务"
-                                    onChange={(event) => setDraft({...draft, name: event.target.value})}
-                                />
-                            </label>
-                            <label>
-                                <span>默认模型</span>
-                                <input aria-label="模型名称" required maxLength={200} value={draft.model}
-                                       placeholder="填写厂商提供的模型名称"
-                                       onChange={(event) => setDraft({...draft, model: event.target.value})}
-                                />
-                            </label>
-                            <label className="settings-ai-full-width">
-                                <span>Base URL</span>
-                                <input aria-label="Base URL" type="url" required value={draft.baseUrl}
-                                       placeholder="https://api.example.com/v1" spellCheck={false}
-                                       onChange={(event) => setDraft({...draft, baseUrl: event.target.value})}
-                                />
-                            </label>
-                            <label className="settings-ai-full-width">
-                                <span>其他可选模型</span>
-                                <textarea aria-label="其他可选模型" rows={3} value={draft.models} spellCheck={false}
-                                          placeholder="每行填写一个模型名称"
-                                          onChange={(event) => setDraft({...draft, models: event.target.value})}
-                                />
-                                <small>其他聊天模型共用此厂商的 Base URL 和 API Key，保存后可在 AI 问答中选择。</small>
-                            </label>
-                        </div>
-                        <div className="settings-ai-block settings-ai-subsection">
-                            <h3>Token 与生成参数（可选）</h3>
+            <div className="ai-provider-layout">
+                <section className="ai-provider-directory" aria-label="厂商配置">
+                    <header>
+                        <h2>厂商</h2>
+                        <span>{settings.providers.length} 个</span>
+                    </header>
+                    <div className="ai-provider-list" role="group" aria-label="选择厂商配置">
+                        {settings.providers.map((provider) => {
+                            const state = keyState(provider, activity.keyProviderIds);
+                            const additionalModels = providerModels(provider).length - 1;
+                            return (
+                                <button key={provider.id} type="button" className="ai-provider-option"
+                                        aria-pressed={provider.id === draft.id} disabled={disabled}
+                                        onClick={() => {
+                                            if (provider.id === draft.id) return;
+                                            selectDraft(provider);
+                                            providerNameRef.current?.scrollIntoView?.({block: 'nearest'});
+                                        }}>
+                                    <span className="ai-provider-icon"><Server size={16} aria-hidden="true"/></span>
+                                    <span className="ai-provider-option-copy">
+                                        <span className="ai-provider-option-name">
+                                            <strong title={provider.name}>{provider.name}</strong>
+                                            {provider.id === currentProviderId ? <span className="ai-provider-active">当前使用</span> : null}
+                                        </span>
+                                        <span className="ai-provider-model-line">
+                                            <span title={provider.model}>{provider.model}</span>
+                                            {additionalModels > 0 ? (
+                                                <span title={`另有 ${additionalModels} 个模型`}>+{additionalModels}</span>
+                                            ) : null}
+                                        </span>
+                                        <span className="settings-ai-key-state" data-state={state.id}>{state.label}</span>
+                                    </span>
+                                    <ChevronRight className="ai-provider-chevron" aria-hidden="true" size={14}/>
+                                </button>
+                            );
+                        })}
+                        {settings.providers.length === 0 && libraryView.loaded ? <p className="ai-provider-empty">添加厂商后即可启用 AI 问答。</p> : null}
+                        <button type="button" className="ai-provider-add" aria-pressed={!draft.id} disabled={disabled}
+                                onClick={() => {
+                                    if (draft.id) selectDraft();
+                                    providerNameRef.current?.focus();
+                                }}>
+                            <Plus size={16} aria-hidden="true"/> 新增厂商
+                        </button>
+                    </div>
+                </section>
+                <form className="ai-provider-editor" aria-label="AI 厂商配置" onSubmit={saveProvider}>
+                    <fieldset className="settings-ai-form" disabled={disabled}>
+                        <header className="ai-provider-editor-heading">
+                            <div className="ai-provider-editor-toolbar">
+                                <div>
+                                    <div className="ai-provider-editor-title">
+                                        <h2>{selected?.name ?? '新增厂商配置'}</h2>
+                                        {selected && dirty ? <SettingsBadge tone="warning">未保存</SettingsBadge> : null}
+                                    </div>
+                                    <p>OpenAI 兼容接口</p>
+                                </div>
+                                <div className="ai-provider-toolbar-actions">
+                                    {selected && selected.id !== currentProviderId ? (
+                                        <button type="button" disabled={dirty}
+                                                onClick={() => void runAction('select', () => ai.selectProvider(selected.id), () => setNotice('已切换当前 AI 厂商。'))}
+                                        >
+                                            设为当前厂商
+                                        </button>
+                                    ) : null}
+                                    <button type="submit" className="primary-action">
+                                        {busy === 'save' ? '保存中…' : '保存厂商配置'}
+                                    </button>
+                                </div>
+                            </div>
+                            {renderFeedback('provider')}
+                        </header>
+                        <section className="ai-provider-section" aria-label="接口与模型配置">
+                            <h3>接口与聊天模型</h3>
+                            <div className="settings-ai-block settings-ai-form-grid">
+                                <label>
+                                    <span>厂商名称</span>
+                                    <input
+                                        ref={providerNameRef} aria-label="厂商名称" required maxLength={80}
+                                        value={draft.name}
+                                        placeholder="例如：本地模型服务"
+                                        onChange={(event) => setDraft({...draft, name: event.target.value})}
+                                    />
+                                </label>
+                                <label>
+                                    <span>默认聊天模型</span>
+                                    <input aria-label="模型名称" required maxLength={200} value={draft.model}
+                                           placeholder="填写厂商提供的模型名称"
+                                           onChange={(event) => setDraft({...draft, model: event.target.value})}
+                                    />
+                                </label>
+                                <label className="settings-ai-full-width">
+                                    <span>Base URL</span>
+                                    <input aria-label="Base URL" type="url" required value={draft.baseUrl}
+                                           placeholder="https://api.example.com/v1" spellCheck={false}
+                                           onChange={(event) => setDraft({...draft, baseUrl: event.target.value})}
+                                    />
+                                </label>
+                                <label className="settings-ai-full-width">
+                                    <span>其他可选模型</span>
+                                    <textarea aria-label="其他可选模型" rows={3} value={draft.models} spellCheck={false}
+                                              placeholder="每行填写一个模型名称"
+                                              onChange={(event) => setDraft({...draft, models: event.target.value})}
+                                    />
+                                    <small>每行一个模型，使用此厂商的接口和密钥。</small>
+                                </label>
+                            </div>
+                        </section>
+                        <section className="ai-provider-section" aria-label="密钥与连接验证">
+                            <div className="ai-provider-section-heading ai-provider-security-heading">
+                                <h3><KeyRound size={15} aria-hidden="true"/> 密钥与连接</h3>
+                                <SettingsBadge tone={selectedKeyState?.tone}>
+                                    {selectedKeyState?.label ?? '未配置'}
+                                </SettingsBadge>
+                            </div>
+                            <div className="settings-ai-block settings-ai-form-grid">
+                                <label>
+                                    <span>API Key <small id={apiKeyHelpId}>可选（本地或免鉴权服务可留空）</small></span>
+                                    <input aria-label="API Key" aria-describedby={apiKeyHelpId} type="password"
+                                           autoComplete="off" spellCheck={false} value={apiKey}
+                                           placeholder={hasConfiguredKey ? '留空保留当前密钥' : '输入厂商 API Key'}
+                                           onChange={(event) => setApiKey(event.target.value)}
+                                    />
+                                </label>
+                                <label>
+                                    <span>密钥保存方式</span>
+                                    <select aria-label="密钥保存方式" value={keyMemory}
+                                            onChange={(event) => {
+                                                setKeyMemory(event.target.value as typeof keyMemory);
+                                                setSavePassword('');
+                                            }}
+                                    >
+                                        <option value="session">仅本次会话（重启后需重新输入）</option>
+                                        <option value="device">在本机记住（重启后自动可用）</option>
+                                        <option value="password">加密保存（重启后用密码解锁）</option>
+                                    </select>
+                                </label>
+                                {keyMemory === 'password' ? (
+                                    <label className="settings-ai-full-width">
+                                        <span>密钥保存密码</span>
+                                        <input aria-label="密钥保存密码" type="password" autoComplete="new-password"
+                                               required={Boolean(apiKey.trim())} minLength={8} value={savePassword}
+                                               placeholder="至少 8 个字符，重启后用于解锁"
+                                               onChange={(event) => setSavePassword(event.target.value)}
+                                        />
+                                    </label>
+                                ) : null}
+                                <p className="settings-ai-full-width">
+                                    {keyMemory === 'device'
+                                        ? '密钥会以明文保存在本机文献库中，能读取该文件的程序也可读取密钥。共用电脑请使用加密保存。'
+                                        : keyMemory === 'password'
+                                            ? '密钥加密保存在本机，每次启动需要输入密码解锁。'
+                                            : '密钥仅保留在本次会话内存中，重启后需要重新输入。'}
+                                    {' '}此处仅设置新输入的密钥。留空时沿用原密钥，更换聊天、向量或重排序服务地址会清除旧密钥。
+                                </p>
+                            </div>
+
+                            {selected ? (
+                                <div className="ai-provider-connection">
+                                    <div className="settings-ai-actions">
+                                        <strong>{selected.storedKey ? '密钥已在本机保存，启动即可用' : hasKey ? '密钥已在当前会话可用' : selectedLocked ? '已加密保存，待解锁' : '未配置密钥（无鉴权直连，适用于本地模型服务）'}</strong>
+                                    </div>
+                                    {selectedLocked ? (
+                                        <div className="settings-ai-unlock" role="group" aria-label="解锁已保存的密钥">
+                                            <label>
+                                                <span>密钥解锁密码</span>
+                                                <input form={unlockFormId} aria-label="密钥解锁密码" type="password"
+                                                       autoComplete="current-password" value={unlockPassword}
+                                                       onChange={(event) => setUnlockPassword(event.target.value)}
+                                                />
+                                            </label>
+                                            <button type="submit" form={unlockFormId}
+                                                    disabled={disabled || !unlockPassword}>
+                                                {busy === 'unlock' ? '解锁中…' : '解锁密钥'}
+                                            </button>
+                                        </div>
+                                    ) : null}
+                                    <div className="settings-ai-actions">
+                                        <button type="button" disabled={dirty || selectedLocked}
+                                                onClick={() => void runAction('test', () => ai.testConnection(selected.id), () => setNotice('连接验证成功。'))}
+                                        >
+                                            {busy === 'test' ? '正在验证…' : '验证连接'}
+                                        </button>
+                                        <button type="button" disabled={dirty || selectedLocked || !selected.embeddingModel}
+                                                onClick={() => void runAction('embedding', () => ai.testEmbeddingConnection(selected.id), (dimension) => setNotice(`向量模型验证成功，维度 ${dimension}。`))}
+                                        >
+                                            {busy === 'embedding' ? '验证向量中…' : '验证向量模型'}
+                                        </button>
+                                        {hasConfiguredKey ? (
+                                            <button type="button"
+                                                    onClick={() => void runAction('forget', () => ai.forgetKey(selected.id), () => {
+                                                        setApiKey('');
+                                                        setUnlockPassword('');
+                                                        setSavePassword('');
+                                                        setKeyMemory('session');
+                                                        setNotice('会话密钥、本机密钥和加密保存的密钥均已清除。');
+                                                    })}>
+                                                忘记密钥
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                    {dirty ? <p>请先保存配置，再验证连接。</p> : null}
+                                </div>
+                            ) : null}
+                        </section>
+                        <section className="ai-provider-section" aria-label="生成参数">
+                            <h3><SlidersHorizontal size={15} aria-hidden="true"/> 生成参数 <small>可选</small></h3>
                             <div className="settings-ai-form-grid">
                                 <label>
                                     <span>最大输出 Token <small>max_tokens</small></span>
@@ -349,11 +470,11 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                                         Qwen 模型；其他接口跟随模型默认。</small>
                                 </label>
                             </div>
-                        </div>
-                        <div className="settings-ai-block settings-ai-subsection">
-                            <div>
-                                <h3>向量模型配置</h3>
-                                <p>向量模型与聊天模型分别配置。配置后，新增文献会自动生成向量。</p>
+                        </section>
+                        <section className="ai-provider-section" aria-label="向量与重排序">
+                            <div className="ai-provider-section-heading">
+                                <h3><Layers3 size={15} aria-hidden="true"/> 向量与重排序 <small>可选</small></h3>
+                                <p>配置向量模型后，新增文献会自动生成向量。</p>
                             </div>
                             <div className="settings-ai-form-grid">
                                 <label>
@@ -398,133 +519,27 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                                         Key。</small>
                                 </label>
                             </div>
-                        </div>
-                    </SettingsGroup>
-
-                    <SettingsGroup
-                        title="密钥与连接验证"
-                        description="管理 API Key 的保存方式，验证聊天模型和向量模型是否可用。"
-                        action={<SettingsBadge
-                            tone={selectedKeyState?.tone}>{selectedKeyState?.label ?? '未配置'}</SettingsBadge>}
-                    >
-                        <div className="settings-ai-block settings-ai-form-grid">
-                            <label>
-                                <span>API Key <small id={apiKeyHelpId}>可选（本地或免鉴权服务可留空）</small></span>
-                                <input aria-label="API Key" aria-describedby={apiKeyHelpId} type="password"
-                                       autoComplete="off" spellCheck={false} value={apiKey}
-                                       placeholder={hasConfiguredKey ? '留空保留当前密钥' : '输入厂商 API Key'}
-                                       onChange={(event) => setApiKey(event.target.value)}
-                                />
-                            </label>
-                            <label>
-                                <span>密钥保存方式</span>
-                                <select aria-label="密钥保存方式" value={keyMemory}
-                                        onChange={(event) => {
-                                            setKeyMemory(event.target.value as typeof keyMemory);
-                                            setSavePassword('');
-                                        }}
-                                >
-                                    <option value="session">仅本次会话（重启后需重新输入）</option>
-                                    <option value="device">在本机记住（重启后自动可用）</option>
-                                    <option value="password">加密保存（重启后用密码解锁）</option>
-                                </select>
-                            </label>
-                            {keyMemory === 'password' ? (
-                                <label className="settings-ai-full-width">
-                                    <span>密钥保存密码</span>
-                                    <input aria-label="密钥保存密码" type="password" autoComplete="new-password"
-                                           required={Boolean(apiKey.trim())} minLength={8} value={savePassword}
-                                           placeholder="至少 8 个字符，重启后用于解锁"
-                                           onChange={(event) => setSavePassword(event.target.value)}
-                                    />
-                                </label>
-                            ) : null}
-                            <p className="settings-ai-full-width">
-                                {keyMemory === 'device'
-                                    ? '密钥会以明文保存在本机文献库中，能读取该文件的程序也可读取密钥。共用电脑请使用加密保存。'
-                                    : keyMemory === 'password'
-                                        ? '密钥加密保存在本机，每次启动需要输入密码解锁。'
-                                        : '密钥仅保留在本次会话内存中，重启后需要重新输入。'}
-                                {' '}此处仅设置新输入的密钥。留空时沿用原密钥，更换聊天、向量或重排序服务地址会清除旧密钥。
-                            </p>
-                        </div>
-
+                        </section>
                         {selected ? (
-                            <div className="settings-ai-block settings-ai-subsection">
-                                <div className="settings-ai-actions">
-                                    <KeyRound size={15} aria-hidden="true"/>
-                                    <strong>{selected.storedKey ? '密钥已在本机保存，启动即可用' : hasKey ? '密钥已在当前会话可用' : selectedLocked ? '已加密保存，待解锁' : '未配置密钥（无鉴权直连，适用于本地模型服务）'}</strong>
-                                </div>
-                                {selectedLocked ? (
-                                    <div className="settings-ai-unlock" role="group" aria-label="解锁已保存的密钥">
-                                        <label>
-                                            <span>密钥解锁密码</span>
-                                            <input form={unlockFormId} aria-label="密钥解锁密码" type="password"
-                                                   autoComplete="current-password" value={unlockPassword}
-                                                   onChange={(event) => setUnlockPassword(event.target.value)}
-                                            />
-                                        </label>
-                                        <button type="submit" form={unlockFormId}
-                                                disabled={disabled || !unlockPassword}>
-                                            {busy === 'unlock' ? '解锁中…' : '解锁密钥'}
-                                        </button>
-                                    </div>
-                                ) : null}
-                                <div className="settings-ai-actions">
-                                    <button type="button" disabled={dirty || selectedLocked}
-                                            onClick={() => void runAction('test', () => ai.testConnection(selected.id), () => setNotice('连接验证成功。'))}
-                                    >
-                                        {busy === 'test' ? '正在验证…' : '验证连接'}
-                                    </button>
-                                    <button type="button" disabled={dirty || selectedLocked || !selected.embeddingModel}
-                                            onClick={() => void runAction('embedding', () => ai.testEmbeddingConnection(selected.id), (dimension) => setNotice(`向量模型验证成功，维度 ${dimension}。`))}
-                                    >
-                                        {busy === 'embedding' ? '验证向量中…' : '验证向量模型'}
-                                    </button>
-                                    {hasConfiguredKey ? (
-                                        <button type="button"
-                                                onClick={() => void runAction('forget', () => ai.forgetKey(selected.id), () => {
-                                                    setApiKey('');
-                                                    setUnlockPassword('');
-                                                    setSavePassword('');
-                                                    setKeyMemory('session');
-                                                    setNotice('会话密钥、本机密钥和加密保存的密钥均已清除。');
-                                                })}>
-                                            忘记密钥
-                                        </button>
-                                    ) : null}
-                                </div>
-                                {dirty ? <p>请先保存配置，再验证连接。</p> : null}
-                            </div>
+                            <footer className="ai-provider-footer">
+                                <button type="button" className="settings-ai-danger"
+                                        onClick={() => void runAction('remove', () => ai.removeProvider(selected.id), () => {
+                                            selectDraft();
+                                            setNotice('厂商配置已删除。');
+                                        })}
+                                >
+                                    <Trash2 size={14} aria-hidden="true"/> 删除厂商
+                                </button>
+                            </footer>
                         ) : null}
+                    </fieldset>
+                </form>
+            </div>
 
-                        <div className="settings-ai-block settings-ai-subsection">
-                            <div className="settings-ai-actions">
-                                <button type="submit"
-                                        className="primary-action">{busy === 'save' ? '保存中…' : '保存厂商配置'}</button>
-                                {selected && selected.id !== currentProviderId ? (
-                                    <button type="button" disabled={dirty}
-                                            onClick={() => void runAction('select', () => ai.selectProvider(selected.id), () => setNotice('已切换当前 AI 厂商。'))}
-                                    >
-                                        设为当前厂商
-                                    </button>
-                                ) : null}
-                                {selected ? (
-                                    <button type="button" className="settings-ai-danger"
-                                            onClick={() => void runAction('remove', () => ai.removeProvider(selected.id), () => {
-                                                selectDraft();
-                                                setNotice('厂商配置已删除。');
-                                            })}
-                                    >
-                                        <Trash2 size={14} aria-hidden="true"/> 删除厂商
-                                    </button>
-                                ) : null}
-                            </div>
-                            {renderFeedback('provider')}
-                        </div>
-                    </SettingsGroup>
-                </fieldset>
-            </form>
+            <div className="ai-provider-privacy">
+                <ShieldCheck size={16} aria-hidden="true"/>
+                <p>AI 问答会将问题、相关论文摘录和文献信息发送给所选厂商。导入、索引和阅读可在本地完成。</p>
+            </div>
 
             <form aria-label="知识库检索设置" onSubmit={(event) => {
                 event.preventDefault();
