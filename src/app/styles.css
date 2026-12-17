@@ -2592,7 +2592,7 @@ select {
 }
 
 #reader-outline {
-    flex-basis: min(252px, 23%);
+    flex-basis: clamp(220px, 23%, 300px);
     border-left: 0;
     border-right: 1px solid var(--sr-border);
 }
@@ -2620,14 +2620,6 @@ select {
     overflow: auto;
 }
 
-.reader-drawer-description {
-    margin: 0;
-    padding: 12px 10px 0;
-    color: var(--sr-text-muted);
-    font-size: 12px;
-    overflow-wrap: anywhere;
-}
-
 .reader-drawer-content > .paper-preview {
     border: 0;
     border-radius: 0;
@@ -2637,89 +2629,191 @@ select {
     padding: 12px;
 }
 
+.pdf-outline-actions {
+    display: flex;
+    padding-right: 4px;
+    border-right: 1px solid var(--sr-border);
+}
+
+.pdf-outline-document {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0;
+    padding: 11px 15px;
+    background: var(--sr-surface-muted);
+    color: var(--sr-text-muted);
+    font-size: 12px;
+}
+
+.pdf-outline-document svg {
+    flex: none;
+}
+
+.pdf-outline-document span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pdf-outline-panel {
+    padding: 8px;
+}
+
+.pdf-outline-panel > p {
+    margin: 32px 12px;
+    color: var(--sr-text-muted);
+    font-size: 13px;
+    text-align: center;
+}
+
+.pdf-outline-panel > [role="alert"] {
+    color: var(--sr-danger-text);
+}
+
 .pdf-outline-list {
     list-style: none;
     padding: 0;
     margin: 0;
 }
 
-.pdf-outline-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 10px;
-}
-
-.pdf-outline-actions,
-.pdf-outline-branch-actions {
-    display: flex;
-    gap: 4px;
-}
-
-.pdf-outline-actions {
-    flex-shrink: 0;
-}
-
-.pdf-outline-actions button {
-    flex: 1;
-    font-size: 12px;
-}
-
-.pdf-outline-branch-actions {
-    flex-shrink: 0;
-}
-
-.pdf-outline-branch-actions button {
-    width: 22px;
-    min-height: 28px;
-    padding: 3px;
-    border: 0;
-    background: transparent;
-    color: var(--sr-text-muted);
-}
-
 .pdf-outline-children {
-    padding-left: 16px;
+    margin-left: 12px;
+    padding-left: 3px;
+    border-left: 1px solid var(--sr-border-strong);
+}
+
+/* Keep space for the title in deeply nested outlines. */
+.pdf-outline-children .pdf-outline-children .pdf-outline-children .pdf-outline-children {
+    margin-left: 0;
+    padding-left: 0;
+    border: 0;
 }
 
 .pdf-outline-row {
+    position: relative;
     display: flex;
-    align-items: flex-start;
-    gap: 2px;
+    align-items: center;
+    margin-block: 2px;
+    border-radius: var(--sr-radius-sm);
+    color: var(--sr-text-secondary);
+    font-size: 13px;
+}
+
+.pdf-outline-list:not(.pdf-outline-children) > li > .pdf-outline-row {
+    min-height: 36px;
+    color: var(--sr-text);
+    font-weight: 600;
+}
+
+.pdf-outline-row:is(:hover, :has(:focus-visible)) {
+    background: var(--sr-surface-muted);
+}
+
+.pdf-outline-panel .pdf-outline-row:has([aria-current="page"]) {
+    background: var(--sr-primary-soft);
+    color: var(--sr-primary-text);
+    box-shadow: inset 3px 0 var(--sr-primary);
+    font-weight: 600;
 }
 
 .pdf-outline-toggle,
 .pdf-outline-spacer {
-    flex: 0 0 22px;
-    width: 22px;
+    flex: 0 0 26px;
 }
 
-.pdf-outline-toggle,
-.pdf-outline-target {
+.pdf-outline-spacer::before {
+    content: "";
+    display: block;
+    margin: auto;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--sr-text-faint);
+}
+
+.pdf-outline-row button {
     min-height: 28px;
-    padding: 4px;
+    padding: 0;
     border: 0;
     background: transparent;
-    color: var(--sr-text);
+    color: var(--sr-text-muted);
 }
 
-.pdf-outline-target {
+.pdf-outline-row .pdf-outline-target {
     flex: 1;
     min-width: 0;
+    align-self: stretch;
     justify-content: space-between;
+    gap: 0;
+    padding: 6px 0;
+    color: inherit;
     text-align: left;
+    line-height: 20px;
+}
+
+.pdf-outline-target span {
     overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
 }
 
 .pdf-outline-target small {
+    flex: none;
+    min-width: 34px;
+    padding-right: 10px;
+    text-align: right;
+    font-size: 12px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
     color: var(--sr-text-muted);
-    flex-shrink: 0;
 }
 
-.pdf-outline-target[aria-current="page"],
+.pdf-outline-target[aria-current] small {
+    color: inherit;
+    font-weight: 600;
+}
+
+.pdf-outline-branch-actions {
+    display: flex;
+    flex: none;
+}
+
+.pdf-outline-branch-actions button {
+    width: 24px;
+}
+
+@media (hover: hover) {
+    .pdf-outline-branch-actions {
+        position: absolute;
+        right: 0;
+        opacity: 0;
+        pointer-events: none;
+    }
+
+    .pdf-outline-row:has(.pdf-outline-branch-actions) .pdf-outline-target span {
+        max-width: calc(100% - 48px);
+    }
+
+    .pdf-outline-row:is(:hover, :has(:focus-visible)) .pdf-outline-branch-actions {
+        opacity: 1;
+        pointer-events: auto;
+    }
+
+    .pdf-outline-row:is(:hover, :has(:focus-visible)):has(.pdf-outline-branch-actions) small {
+        opacity: 0;
+    }
+}
+
 .pdf-outline-row button:hover:not(:disabled) {
-    background: var(--sr-surface-muted);
-    color: var(--sr-primary);
+    background: var(--sr-primary-soft);
+    color: var(--sr-primary-text);
+}
+
+.pdf-outline-row .pdf-outline-target:hover:not(:disabled) {
+    background: transparent;
 }
 
 .panel-section {

@@ -1,4 +1,4 @@
-import {ChevronDown, ChevronRight, ChevronsDown, ChevronsUp, ListTree} from 'lucide-react';
+import {ChevronDown, ChevronRight, ChevronsDown, ChevronsUp, FileText, ListTree} from 'lucide-react';
 import {useEffect, useState} from 'react';
 import type {ViewerOutlineItem} from '../viewer/viewerTypes';
 import {ReaderDrawer} from './ReaderDrawer';
@@ -48,18 +48,22 @@ export function PdfOutlineDrawer({
     });
     if (!open) return null;
     const hasBranches = Boolean(items?.some((item) => item.children.length > 0)) && !error;
+    const actions = <div className="pdf-outline-actions" role="group" aria-label="目录展开控制">
+        <button type="button" className="toolbar-icon-button" title="全部展开" aria-label="全部展开"
+                disabled={!hasBranches} onClick={() => setBranches(items ?? [], true)}>
+            <ChevronsDown size={16}/>
+        </button>
+        <button type="button" className="toolbar-icon-button" title="全部折叠" aria-label="全部折叠"
+                disabled={!hasBranches} onClick={() => setBranches(items ?? [], false)}>
+            <ChevronsUp size={16}/>
+        </button>
+    </div>;
     return <ReaderDrawer id="reader-outline" title="PDF 目录" icon={<ListTree size={16} aria-hidden="true"/>}
-                         onClose={onClose}>
-        <p className="reader-drawer-description">{documentTitle}</p>
+                         headerActions={actions} onClose={onClose}>
+        <p className="pdf-outline-document" title={documentTitle}>
+            <FileText size={14} aria-hidden="true"/><span>{documentTitle}</span>
+        </p>
         <section className="pdf-outline-panel" aria-label="目录内容">
-            <div className="pdf-outline-actions" role="group" aria-label="目录展开控制">
-                <button type="button" disabled={!hasBranches} onClick={() => setBranches(items ?? [], true)}>
-                    <ChevronsDown size={14}/>全部展开
-                </button>
-                <button type="button" disabled={!hasBranches} onClick={() => setBranches(items ?? [], false)}>
-                    <ChevronsUp size={14}/>全部折叠
-                </button>
-            </div>
             {error ? <p role="alert">{error}</p>
                 : !items ? <p role="status">正在读取目录…</p>
                     : items.length === 0 ? <p className="muted-copy">此 PDF 没有内置目录。</p>
@@ -96,18 +100,18 @@ function OutlineItem({item, currentPage, onJumpToPage, expanded, onToggle, onSet
             <button type="button" className="pdf-outline-target" disabled={item.page === null}
                     aria-label={item.page === null ? item.title : `${item.title}，第 ${item.page} 页`}
                     aria-current={item.page === currentPage ? 'page' : undefined}
-                    title={item.page === null ? '此目录项没有文档内目标页' : `${item.title} · 第 ${item.page} 页`}
+                    title={item.page === null ? `${item.title} · 此目录项没有文档内目标页` : `${item.title} · 第 ${item.page} 页`}
                     onClick={() => {
                         if (item.page !== null) onJumpToPage(item.page);
                     }}>
                 <span>{item.title}</span>{item.page !== null ? <small>{item.page}</small> : null}
             </button>
             {hasChildren ? <span className="pdf-outline-branch-actions">
-        <button type="button" aria-label={`全部展开 ${item.title} 的子目录`} title="展开全部子目录"
-                onClick={() => onSetBranches([item], true)}><ChevronsDown size={13}/></button>
-        <button type="button" aria-label={`全部折叠 ${item.title} 的子目录`} title="折叠全部子目录"
-                onClick={() => onSetBranches([item], false)}><ChevronsUp size={13}/></button>
-      </span> : null}
+                <button type="button" aria-label={`全部展开 ${item.title} 的子目录`} title="展开全部子目录"
+                        onClick={() => onSetBranches([item], true)}><ChevronsDown size={13}/></button>
+                <button type="button" aria-label={`全部折叠 ${item.title} 的子目录`} title="折叠全部子目录"
+                        onClick={() => onSetBranches([item], false)}><ChevronsUp size={13}/></button>
+            </span> : null}
         </div>
         {hasChildren && isExpanded ? <ul className="pdf-outline-list pdf-outline-children">
             {item.children.map((child) => <OutlineItem key={child.id} item={child} currentPage={currentPage}
