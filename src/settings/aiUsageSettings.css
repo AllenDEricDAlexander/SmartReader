@@ -88,7 +88,9 @@
 .settings-usage-metrics {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px;
+    gap: 1px;
+    border-radius: var(--sr-radius);
+    overflow: hidden;
     margin: 0;
     font-variant-numeric: tabular-nums;
 }
@@ -96,9 +98,7 @@
 .settings-usage-metrics > div {
     min-width: 0;
     padding: 14px;
-    border: 1px solid var(--sr-border);
-    border-radius: var(--sr-radius);
-    background: var(--sr-surface);
+    background: var(--sr-surface-muted);
 }
 
 .settings-usage-metrics dt,
@@ -324,7 +324,7 @@
 }
 
 .settings-usage-trace-filters {
-    padding: 12px 14px;
+    padding: 6px 0 12px;
 }
 
 .settings-usage-trace-filters input {

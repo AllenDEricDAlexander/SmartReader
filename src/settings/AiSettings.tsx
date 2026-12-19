@@ -1,4 +1,4 @@
-import {ChevronRight, Cloud, Database, KeyRound, Layers3, Plus, Server, ShieldCheck, SlidersHorizontal, Trash2} from 'lucide-react';
+import {ChevronLeft, ChevronRight, Cloud, Database, KeyRound, Layers3, Plus, Server, ShieldCheck, SlidersHorizontal, Trash2} from 'lucide-react';
 import {type FormEvent, useEffect, useId, useRef, useState, useSyncExternalStore} from 'react';
 import type {AiService} from '../ai/aiService';
 import {isProviderReady} from '../ai/readerProviderSelection';
@@ -84,6 +84,9 @@ export function AiSettings({library, ai}: AiSettingsProps) {
     const operationInFlight = useRef(false);
     const selectedInitially = useRef(libraryView.loaded);
     const providerNameRef = useRef<HTMLInputElement>(null);
+    const providerListRef = useRef<HTMLDivElement>(null);
+    const selectedProviderRef = useRef<HTMLButtonElement>(null);
+    const [providerListScroll, setProviderListScroll] = useState({before: false, after: false});
     const unlockFormId = useId();
     const apiKeyHelpId = useId();
     const generationHelpId = useId();
@@ -119,6 +122,36 @@ export function AiSettings({library, ai}: AiSettingsProps) {
             setKnowledgeDraft(settings.knowledge ?? {backend: 'local', milvusUrl: ''});
         }
     }, [libraryView.loaded, settings, currentProviderId]);
+
+    useEffect(() => {
+        const list = providerListRef.current;
+        if (!list) return;
+        const measure = () => {
+            const before = list.scrollLeft > 1;
+            const after = list.scrollWidth - list.clientWidth - list.scrollLeft > 1;
+            setProviderListScroll((previous) => previous.before === before && previous.after === after
+                ? previous : {before, after});
+        };
+        measure();
+        list.addEventListener('scroll', measure, {passive: true});
+        const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+        observer?.observe(list);
+        return () => {
+            list.removeEventListener('scroll', measure);
+            observer?.disconnect();
+        };
+    }, [settings.providers.length]);
+
+    useEffect(() => {
+        const list = providerListRef.current;
+        const button = selectedProviderRef.current;
+        if (!list || !button) return;
+        const listBounds = list.getBoundingClientRect();
+        const buttonBounds = button.getBoundingClientRect();
+        // Keep the selected provider visible without moving the page's vertical scroll position.
+        if (buttonBounds.left < listBounds.left) list.scrollLeft += buttonBounds.left - listBounds.left;
+        if (buttonBounds.right > listBounds.right) list.scrollLeft += buttonBounds.right - listBounds.right;
+    }, [draft.id, settings.providers.length]);
 
     function selectDraft(provider?: AiProviderProfile) {
         setDraft(providerDraft(provider));
@@ -215,22 +248,47 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                 }}/>
             ) : null}
             <div className="ai-provider-layout">
-                <section className="ai-provider-directory" aria-label="厂商配置">
+                <section className="ai-provider-directory" role="group" aria-label="选择厂商配置">
                     <header>
-                        <h2>厂商</h2>
-                        <span>{settings.providers.length} 个</span>
+                        <div className="ai-provider-directory-title">
+                            <h2>模型厂商</h2>
+                            <span>{settings.providers.length} 个</span>
+                        </div>
+                        <div className="ai-provider-directory-actions">
+                            {(providerListScroll.before || providerListScroll.after) && (
+                                <div className="ai-provider-scroll-controls">
+                                    <button type="button" className="settings-icon-button" aria-label="向左滚动厂商"
+                                            disabled={!providerListScroll.before}
+                                            onClick={() => providerListRef.current?.scrollBy({left: -220, behavior: 'instant'})}>
+                                        <ChevronLeft size={15} aria-hidden="true"/>
+                                    </button>
+                                    <button type="button" className="settings-icon-button" aria-label="向右滚动厂商"
+                                            disabled={!providerListScroll.after}
+                                            onClick={() => providerListRef.current?.scrollBy({left: 220, behavior: 'instant'})}>
+                                        <ChevronRight size={15} aria-hidden="true"/>
+                                    </button>
+                                </div>
+                            )}
+                            <button type="button" className="ai-provider-add" aria-pressed={!draft.id} disabled={disabled}
+                                    onClick={() => {
+                                        if (draft.id) selectDraft();
+                                        providerNameRef.current?.focus();
+                                    }}>
+                                <Plus size={15} aria-hidden="true"/> 新增厂商
+                            </button>
+                        </div>
                     </header>
-                    <div className="ai-provider-list" role="group" aria-label="选择厂商配置">
+                    <div ref={providerListRef} className="ai-provider-list">
                         {settings.providers.map((provider) => {
                             const state = keyState(provider, activity.keyProviderIds);
                             const additionalModels = providerModels(provider).length - 1;
                             return (
                                 <button key={provider.id} type="button" className="ai-provider-option"
+                                        ref={provider.id === draft.id ? selectedProviderRef : undefined}
                                         aria-pressed={provider.id === draft.id} disabled={disabled}
                                         onClick={() => {
                                             if (provider.id === draft.id) return;
                                             selectDraft(provider);
-                                            providerNameRef.current?.scrollIntoView?.({block: 'nearest'});
                                         }}>
                                     <span className="ai-provider-icon"><Server size={16} aria-hidden="true"/></span>
                                     <span className="ai-provider-option-copy">
@@ -246,18 +304,10 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                                         </span>
                                         <span className="settings-ai-key-state" data-state={state.id}>{state.label}</span>
                                     </span>
-                                    <ChevronRight className="ai-provider-chevron" aria-hidden="true" size={14}/>
                                 </button>
                             );
                         })}
                         {settings.providers.length === 0 && libraryView.loaded ? <p className="ai-provider-empty">添加厂商后即可启用 AI 问答。</p> : null}
-                        <button type="button" className="ai-provider-add" aria-pressed={!draft.id} disabled={disabled}
-                                onClick={() => {
-                                    if (draft.id) selectDraft();
-                                    providerNameRef.current?.focus();
-                                }}>
-                            <Plus size={16} aria-hidden="true"/> 新增厂商
-                        </button>
                     </div>
                 </section>
                 <form className="ai-provider-editor" aria-label="AI 厂商配置" onSubmit={saveProvider}>
@@ -268,8 +318,8 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                                     <div className="ai-provider-editor-title">
                                         <h2>{selected?.name ?? '新增厂商配置'}</h2>
                                         {selected && dirty ? <SettingsBadge tone="warning">未保存</SettingsBadge> : null}
+                                        <p>OpenAI 兼容接口</p>
                                     </div>
-                                    <p>OpenAI 兼容接口</p>
                                 </div>
                                 <div className="ai-provider-toolbar-actions">
                                     {selected && selected.id !== currentProviderId ? (
@@ -288,7 +338,7 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                         </header>
                         <section className="ai-provider-section" aria-label="接口与模型配置">
                             <h3>接口与聊天模型</h3>
-                            <div className="settings-ai-block settings-ai-form-grid">
+                            <div className="settings-ai-block settings-ai-form-grid ai-interface-grid">
                                 <label>
                                     <span>厂商名称</span>
                                     <input
@@ -299,22 +349,22 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                                     />
                                 </label>
                                 <label>
-                                    <span>默认聊天模型</span>
-                                    <input aria-label="模型名称" required maxLength={200} value={draft.model}
-                                           placeholder="填写厂商提供的模型名称"
-                                           onChange={(event) => setDraft({...draft, model: event.target.value})}
-                                    />
-                                </label>
-                                <label className="settings-ai-full-width">
                                     <span>Base URL</span>
                                     <input aria-label="Base URL" type="url" required value={draft.baseUrl}
                                            placeholder="https://api.example.com/v1" spellCheck={false}
                                            onChange={(event) => setDraft({...draft, baseUrl: event.target.value})}
                                     />
                                 </label>
-                                <label className="settings-ai-full-width">
+                                <label>
+                                    <span>默认聊天模型</span>
+                                    <input aria-label="模型名称" required maxLength={200} value={draft.model}
+                                           placeholder="填写厂商提供的模型名称"
+                                           onChange={(event) => setDraft({...draft, model: event.target.value})}
+                                    />
+                                </label>
+                                <label>
                                     <span>其他可选模型</span>
-                                    <textarea aria-label="其他可选模型" rows={3} value={draft.models} spellCheck={false}
+                                    <textarea aria-label="其他可选模型" rows={2} value={draft.models} spellCheck={false}
                                               placeholder="每行填写一个模型名称"
                                               onChange={(event) => setDraft({...draft, models: event.target.value})}
                                     />
