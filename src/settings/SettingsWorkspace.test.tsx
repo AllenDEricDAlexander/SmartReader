@@ -61,7 +61,7 @@ describe('SettingsWorkspace', () => {
             name: '进入首页时显示欢迎语',
         });
         expect(toggle).toHaveAccessibleDescription(
-            '关闭首页欢迎语后，可在这里重新开启，保存设置后生效。',
+            '在首页顶部显示欢迎信息。',
         );
         fireEvent.click(screen.getByText('进入首页时显示欢迎语'));
         expect(toggle).not.toBeChecked();

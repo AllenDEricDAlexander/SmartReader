@@ -11,10 +11,7 @@ export function SessionRestoreSettings({
                                            onChange,
                                        }: SessionRestoreSettingsProps) {
     return (
-        <SettingsGroup
-            title="启动与恢复"
-            description="下次打开 SmartReader 时，继续上次的阅读进度。"
-        >
+        <SettingsGroup title="启动与恢复">
             <SettingsRow
                 title="启动时恢复上次阅读状态"
                 description="保存打开的桌面文档、页码、缩放和侧栏状态。"

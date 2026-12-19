@@ -62,7 +62,6 @@ type SettingsWorkspaceProps = {
 type SectionDefinition = {
     id: SettingsSection;
     label: string;
-    description: string;
     keywords: string;
     Icon: LucideIcon;
 };
@@ -79,7 +78,6 @@ const navigationGroups: Array<{
             {
                 id: 'appearance',
                 label: '外观',
-                description: '调整界面主题与首页，打造舒适的阅读环境。',
                 keywords:
                     'appearance theme light dark eye care 主题 亮色 暗色 护眼 首页 欢迎语',
                 Icon: Palette,
@@ -87,14 +85,12 @@ const navigationGroups: Array<{
             {
                 id: 'restore',
                 label: '会话恢复',
-                description: '重新打开应用时，继续上次的阅读进度。',
                 keywords: 'session restore startup 启动 恢复 文档 标签',
                 Icon: RotateCcw,
             },
             {
                 id: 'shortcuts',
                 label: '快捷键',
-                description: '用熟悉的键盘操作，更快完成日常阅读。',
                 keywords: 'shortcuts keyboard keybindings 键盘 按键',
                 Icon: Keyboard,
             },
@@ -108,7 +104,6 @@ const navigationGroups: Array<{
             {
                 id: 'ai',
                 label: 'AI 厂商',
-                description: '管理模型服务、访问密钥与知识库检索。',
                 keywords:
                     'providers models api key embedding milvus 厂商 密钥 模型 向量 自动化',
                 Icon: Server,
@@ -116,14 +111,12 @@ const navigationGroups: Array<{
             {
                 id: 'ai-prompts',
                 label: 'AI 提示词',
-                description: '为不同场景定制 AI 的回答方式。',
                 keywords: 'prompts agent system 文献问答 模型直答 阅读抽屉',
                 Icon: MessageSquareText,
             },
             {
                 id: 'ai-usage',
                 label: 'AI 用量',
-                description: '查看各场景 Token 消耗趋势、模型分布与调用明细',
                 keywords: 'usage observability token latency traces 用量 可观测 调用 耗时 消耗',
                 Icon: BarChart3,
             },
@@ -136,21 +129,18 @@ const navigationGroups: Array<{
             {
                 id: 'cache',
                 label: '缓存',
-                description: '查看本地存储用量与阅读缓存状态。',
                 keywords: 'cache storage disk path directory migration 缓存 存储 磁盘 数据库 路径 文件夹 迁移 位置',
                 Icon: Database,
             },
             {
                 id: 'desktop',
                 label: '桌面集成',
-                description: '了解系统文件打开方式与 PDF 文件关联。',
                 keywords: 'desktop integration open with pdf 桌面 集成 关联 默认应用',
                 Icon: FileCog,
             },
             {
                 id: 'about',
                 label: '版本信息',
-                description: '关于 SmartReader，以及应用更新信息。',
                 keywords: 'about version update 版本 更新 关于',
                 Icon: Info,
             },
@@ -494,10 +484,7 @@ export function SettingsWorkspace({
             </aside>
             <div className="settings-main">
                 <header className="settings-header">
-                    <div>
-                        <h1>{activeDefinition.label}</h1>
-                        <p>{activeDefinition.description}</p>
-                    </div>
+                    <h1>{activeDefinition.label}</h1>
                     <div className="settings-header-actions">
                         {isPreferenceSection ? (
                             <button
