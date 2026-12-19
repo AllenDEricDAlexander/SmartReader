@@ -12,6 +12,30 @@ type ShortcutSettingsProps = {
     onChange(preferences: ReaderPreferences): void;
 };
 
+const commandNames: Record<CommandId, string> = {
+    'file.open': '打开文件',
+    'tab.close': '关闭标签页',
+    'find.open': '文内查找',
+    'find.next': '查找下一个',
+    'find.previous': '查找上一个',
+    'global.search.open': '全局搜索',
+    'sidebar.toggle': '切换侧栏',
+    'zoom.in': '放大',
+    'zoom.out': '缩小',
+    'zoom.fitWidth': '适合宽度',
+    'zoom.fitPage': '适合页面',
+    'history.back': '后退',
+    'history.forward': '前进',
+    'tab.next': '下一个标签页',
+    'tab.previous': '上一个标签页',
+    'bookmark.add': '添加书签',
+    'annotation.note': '添加笔记',
+    'preferences.open': '打开设置',
+    'annotation.export': '导出批注',
+    'annotation.import': '导入批注',
+    'page.focus': '跳转到页码',
+};
+
 const keycapLabels = new Map([
     ['Meta', '⌘'],
     ['Control', 'Ctrl'],
@@ -69,7 +93,7 @@ export function ShortcutSettings({commandRegistry, preferences, onChange}: Short
     const search = query.trim().toLowerCase();
     const shortcutSearch = normalizeShortcutSearch(search);
     const filtered = commands.filter(({label, id}) =>
-            label.toLowerCase().includes(search) || id.toLowerCase().includes(search)
+            commandNames[id].includes(search) || label.toLowerCase().includes(search) || id.toLowerCase().includes(search)
             || bindingsById.get(id)?.some((binding) => {
                 const keycaps = shortcutKeys(binding).map((key) => keycapLabels.get(key) ?? key).join('+');
                 return [binding, keycaps].some((value) => normalizeShortcutSearch(value).includes(shortcutSearch));
@@ -116,7 +140,7 @@ export function ShortcutSettings({commandRegistry, preferences, onChange}: Short
     return (
         <SettingsGroup
             title="命令列表"
-            description="点击键帽或铅笔录制，Esc 取消，Backspace 清除。打开编辑模式可手动输入。"
+            description="点击按键录制，按 Esc 取消，按 Backspace 清除。"
         >
             <div className="settings-shortcut-toolbar">
                 <label className="settings-shortcut-search">
@@ -124,7 +148,7 @@ export function ShortcutSettings({commandRegistry, preferences, onChange}: Short
                     <input
                         type="search"
                         aria-label="搜索快捷键"
-                        placeholder="按命令、ID 或按键搜索"
+                        placeholder="搜索操作、命令或快捷键"
                         value={query}
                         onChange={(event) => {
                             setQuery(event.target.value);
@@ -145,7 +169,7 @@ export function ShortcutSettings({commandRegistry, preferences, onChange}: Short
                             setRecording(null);
                         }}
                     />
-                    编辑快捷键
+                    手动输入
                 </label>
             </div>
             {conflicts.length > 0 ? (
@@ -170,10 +194,11 @@ export function ShortcutSettings({commandRegistry, preferences, onChange}: Short
                         key={id}
                         className={hasConflict ? 'settings-shortcut-row settings-shortcut-row-conflict' : 'settings-shortcut-row'}
                         title={<span className="settings-shortcut-row-title">
-              {label}
+                            {commandNames[id]}
+                            <small title={id}>{label}</small>
                             {hasConflict ? <SettingsBadge tone="warning">冲突</SettingsBadge> : null}
             </span>}
-                        description={<code>{id}</code>}
+                        description={editing ? <code>{id}</code> : undefined}
                     >
                         <div className="settings-shortcut-controls">
                             <button

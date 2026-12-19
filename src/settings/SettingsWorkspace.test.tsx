@@ -591,7 +591,7 @@ describe('SettingsWorkspace', () => {
             onSave: vi.fn(),
         };
         const {rerender} = renderApp(<SettingsWorkspace {...props} />);
-        fireEvent.click(screen.getByRole('checkbox', {name: '编辑快捷键'}));
+        fireEvent.click(screen.getByRole('checkbox', {name: '手动输入'}));
         fireEvent.change(screen.getByLabelText('Open File shortcut'), {
             target: {value: 'Meta+P'},
         });

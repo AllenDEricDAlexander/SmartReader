@@ -79,7 +79,7 @@ describe('ShortcutSettings', () => {
         expect(within(open).getByText('⌘').tagName).toBe('KBD');
         expect(within(open).getByText('O').tagName).toBe('KBD');
 
-        for (const query of ['OPEN FILE', 'file.open', '⌘O', 'cmd + o']) {
+        for (const query of ['打开文件', 'OPEN FILE', 'file.open', '⌘O', 'cmd + o']) {
             fireEvent.change(search, {target: {value: query}});
             expect(screen.getByRole('button', {name: '录制 Open File'})).toBeInTheDocument();
             expect(globalSearch).not.toBeInTheDocument();
@@ -141,7 +141,7 @@ describe('ShortcutSettings', () => {
         expect(record).toHaveTextContent('未设置');
         expect(onChange.mock.lastCall?.[0].shortcuts['file.open']).toBeNull();
 
-        fireEvent.click(screen.getByRole('checkbox', {name: '编辑快捷键'}));
+        fireEvent.click(screen.getByRole('checkbox', {name: '手动输入'}));
         fireEvent.click(screen.getByRole('button', {name: '恢复 Open File 默认快捷键'}));
         expect(screen.getByLabelText('Open File shortcut')).toHaveValue('Meta+O');
         fireEvent.click(screen.getByRole('button', {name: '清除 Open File'}));
