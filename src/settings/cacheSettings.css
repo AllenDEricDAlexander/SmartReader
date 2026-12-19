@@ -2,7 +2,9 @@
     display: grid;
     grid-template-columns: 40px minmax(0, 1fr);
     gap: 14px;
-    padding: 20px;
+    padding: 18px 20px;
+    border-radius: 10px;
+    background: var(--sr-surface-muted);
 }
 
 .settings-storage-icon {
@@ -37,10 +39,7 @@
 .settings-storage-path {
     min-width: 0;
     margin: 0;
-    border: 1px solid var(--sr-border);
-    border-radius: 7px;
-    padding: 8px 10px;
-    background: var(--sr-surface-muted);
+    padding-block: 2px;
     color: var(--sr-text);
     font: 12px/1.55 ui-monospace, SFMono-Regular, monospace;
     overflow-wrap: anywhere;
@@ -81,11 +80,11 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 14px 20px;
+    padding: 12px 0 0;
 }
 
-.settings-storage-location + .settings-storage-controls {
-    border-top: 1px solid var(--sr-border);
+.settings-storage-controls small {
+    flex: 1 1 220px;
 }
 
 .settings-storage-controls small,

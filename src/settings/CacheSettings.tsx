@@ -66,7 +66,7 @@ export function CacheSettings({
                                                  setLoadFailed(false);
                                                  setLoadAttempt(attempt => attempt + 1);
                                              }}/>}
-            <SettingsGroup title="存储用量" description="查看本地磁盘缓存的已用空间与容量上限。">
+            <SettingsGroup title="磁盘缓存用量">
                 <div className="settings-storage-summary" role="group" aria-label="本地缓存">
                     <div className="settings-storage-header">
                         <strong>{formatBytes(usedBytes)} / {formatBytes(cacheStats.totalBytes)}</strong>
@@ -87,24 +87,24 @@ export function CacheSettings({
             </SettingsGroup>
             <dl className="settings-cache-metrics" aria-label="缓存指标">
                 <div className="settings-cache-metric">
-                    <dt><Layers size={15} aria-hidden="true"/>Blob URL 内存缓存</dt>
+                    <dt><Layers size={15} aria-hidden="true"/>阅读会话</dt>
                     <dd>
                         <strong>{openSessionCount} 个活动阅读会话</strong>
                         <small>关闭标签页或退出工作台时释放。</small>
                     </dd>
                 </div>
                 <div className="settings-cache-metric">
-                    <dt><FileText size={15} aria-hidden="true"/>PDF 字节缓存</dt>
+                    <dt><FileText size={15} aria-hidden="true"/>PDF 内存缓存</dt>
                     <dd>
-                        <strong>内存 LRU · 128 MB 上限</strong>
-                        <small>用于重新打开本次运行期间读取过的桌面文件。</small>
+                        <strong>最多占用 128 MB 内存</strong>
+                        <small>加快再次打开本地文件的速度。</small>
                     </dd>
                 </div>
                 <div className="settings-cache-metric">
-                    <dt><History size={15} aria-hidden="true"/>最近文档索引</dt>
+                    <dt><History size={15} aria-hidden="true"/>最近打开的文档</dt>
                     <dd>
                         <strong>{recentDocumentCount} 条记录</strong>
-                        <small>由本地持久层维护。</small>
+                        <small>记录保存在本机。</small>
                     </dd>
                 </div>
             </dl>
@@ -190,7 +190,7 @@ function StoragePathSettings({location, loadFailed, onChange, onRetry}: {
         {notice.tone === 'success' && <Check size={15} aria-hidden="true"/>}{notice.text}
     </p>;
 
-    return <SettingsGroup title="存储位置" description="更改文件夹时，SmartReader 会自动迁移本地数据库和磁盘缓存。">
+    return <SettingsGroup title="存储位置" description="更改位置会迁移本地数据库和磁盘缓存，原始 PDF 保留在原处。">
         {location ? <>
             <div className="settings-storage-location">
                 <span className="settings-storage-icon"><HardDrive size={20} aria-hidden="true"/></span>

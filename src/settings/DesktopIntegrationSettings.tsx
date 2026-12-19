@@ -3,13 +3,13 @@ import {SettingsBadge, SettingsGroup, SettingsRow} from './SettingsPrimitives';
 export function DesktopIntegrationSettings() {
     return (
         <SettingsGroup title="PDF 打开方式">
-            <SettingsRow title="Open With"
-                         description="已监听桌面打开事件。系统传入 PDF 路径后，会复用阅读工作区打开文件。">
+            <SettingsRow title="从系统打开文件"
+                         description="在文件的「打开方式」中选择 SmartReader，PDF 会在阅读工作台中打开。">
                 <SettingsBadge tone="success">已就绪</SettingsBadge>
             </SettingsRow>
             <SettingsRow title="PDF 文件关联"
-                         description="安装包负责注册 PDF 文件类型。可在系统中修改 PDF 的默认打开方式。">
-                <SettingsBadge tone="neutral">需安装包配置</SettingsBadge>
+                         description="安装后，可在系统设置中将 SmartReader 设为默认 PDF 阅读器。">
+                <SettingsBadge tone="neutral">由系统管理</SettingsBadge>
             </SettingsRow>
         </SettingsGroup>
     );

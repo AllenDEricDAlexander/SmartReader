@@ -48,7 +48,7 @@ describe('CacheSettings', () => {
         expect(screen.getByText('已缓存 42 个文件')).toBeInTheDocument();
         expect(screen.getByRole('progressbar', {name: '本地缓存使用量'})).toHaveAttribute('aria-valuenow', '25');
         expect(screen.getByText('2 个活动阅读会话')).toBeInTheDocument();
-        expect(screen.getByText('内存 LRU · 128 MB 上限')).toBeInTheDocument();
+        expect(screen.getByText('最多占用 128 MB 内存')).toBeInTheDocument();
         expect(screen.getByText('3 条记录')).toBeInTheDocument();
         expect(screen.queryByRole('heading', {name: '存储位置'})).not.toBeInTheDocument();
         expect(invoke).not.toHaveBeenCalled();
