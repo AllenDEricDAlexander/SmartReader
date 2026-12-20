@@ -1,6 +1,6 @@
 import type {ChangeEvent, Dispatch, DragEvent, ReactNode, RefObject, SetStateAction, WheelEvent,} from 'react';
 import {useEffect, useState} from 'react';
-import type {Bookmark, ReaderAnnotation} from '../annotations/annotationModels';
+import type {AnnotationKey, AnnotationTarget, Bookmark, ReaderAnnotation} from '../annotations/annotationModels';
 import type {DocumentSession, DocumentState} from '../documents/documentModels';
 import type {FavoriteDocument} from '../favorites/favoriteModels';
 import type {Paper} from '../library/libraryModels';
@@ -32,6 +32,7 @@ import {ImportWorkspace} from '../workspaces/ImportWorkspace';
 import {LibraryCompareWorkspace} from '../workspaces/LibraryCompareWorkspace';
 import {useResearch} from './ResearchContext';
 import type {AppWorkspace} from './appTypes';
+import {NoteDrafts} from '../reader/annotations/NoteDrafts';
 import {ReaderWorkspaceView} from './ReaderWorkspaceView';
 
 type AppVersion = {
@@ -74,7 +75,7 @@ type ReaderWorkspaceSwitchProps = {
     documentInfo: ViewerDocumentInfo | null;
     searchInputRef: RefObject<HTMLInputElement>;
     searchText: string;
-    selectedAnnotation: ReaderAnnotation | null;
+    selectedAnnotation: AnnotationTarget | null;
     sessionRestoreCount: number;
     settingsInitialSection: SettingsSection;
     settingsOpen?: boolean;
@@ -93,7 +94,7 @@ type ReaderWorkspaceSwitchProps = {
     deleteManagedBookmarks(
         bookmarks: BookmarkManagementRecord[],
     ): Promise<BookmarkDeleteResult>;
-    deleteAnnotationForDocument(documentKey: string, annotationId: number): void;
+    deleteAnnotationForDocument(documentKey: string, annotationId: AnnotationKey): void | Promise<void>;
     handleBrowserFileChange(event: ChangeEvent<HTMLInputElement>): void;
     handleImportBrowserFileChange(event: ChangeEvent<HTMLInputElement>): void;
     handleDrop(event: DragEvent<HTMLElement>): void | Promise<void>;
@@ -123,6 +124,7 @@ type ReaderWorkspaceSwitchProps = {
         documentPath: string | null,
         page: number,
         documentMissing: boolean,
+        annotationId?: number | null,
     ): Promise<void>;
     openSettingsWorkspace(initialSection?: SettingsSection): void;
     openShortcutWorkspace(workspace: AppWorkspace): void;
@@ -132,7 +134,7 @@ type ReaderWorkspaceSwitchProps = {
     setPageInput(value: string): void;
     setSearchText(value: string): void;
     setSearchComposing(composing: boolean): void;
-    setSelectedAnnotationId(annotationId: number | null): void;
+    setSelectedAnnotationId(annotationId: AnnotationKey | null): void;
     setSidebarOpen: Dispatch<SetStateAction<boolean>>;
     updateManagedBookmark(
         bookmark: BookmarkManagementRecord,
@@ -243,7 +245,8 @@ export function ReaderWorkspaceSwitch({
     }, [documents.sessions, readerAiTurns]);
 
     return (
-        <>
+        <NoteDrafts sessions={documents.sessions} onDiscardEmpty={deleteAnnotationForDocument}
+                    target={activeWorkspace === 'reader' && sidebarOpen ? selectedAnnotation : null}>
             {settingsOpen || activeWorkspace === 'settings' ? (
                 <div className="settings-tab-panel" hidden={activeWorkspace !== 'settings'}>
                     <SettingsWorkspace
@@ -296,6 +299,7 @@ export function ReaderWorkspaceSwitch({
                             annotation.documentPath,
                             annotation.page,
                             annotation.documentMissing,
+                            annotation.id,
                         )
                     }
                 />
@@ -476,6 +480,6 @@ export function ReaderWorkspaceSwitch({
                     onOpenTags={() => openHomeSidebarPage('tags')}
                 />
             ) : null}
-        </>
+        </NoteDrafts>
     );
 }

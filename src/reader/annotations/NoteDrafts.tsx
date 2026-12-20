@@ -1,0 +1,87 @@
+import {createContext, type ReactNode, useContext, useEffect, useRef, useState} from 'react';
+import {annotationKey, type AnnotationTarget, type ReaderAnnotation} from '../../annotations/annotationModels';
+import type {DocumentSession} from '../../documents/documentModels';
+
+type Draft = {documentKey: string; text?: string; busy?: boolean; error?: string};
+type Drafts = {
+    read(note: ReaderAnnotation): Draft | undefined;
+    change(note: ReaderAnnotation, text: string | undefined, ifUnchanged?: string): void;
+    perform(note: ReaderAnnotation, operation: () => void | Promise<void>, failure: string): Promise<void>;
+};
+
+const DraftContext = createContext<Drafts | null>(null);
+const keyOf = (note: ReaderAnnotation) => `${note.documentKey}:${annotationKey(note)}`;
+
+/** Edits and pending writes belong to the open PDF, not a particular mount of
+ * its sidebar. Closing a tab or locking its folder removes its draft contents. */
+type NoteDraftsProps = {
+    sessions: DocumentSession[];
+    children: ReactNode;
+    target?: AnnotationTarget | null;
+    onDiscardEmpty?(documentKey: string, key: string): void;
+};
+
+export function NoteDrafts({sessions, children, target, onDiscardEmpty}: NoteDraftsProps) {
+    const [drafts, setDrafts] = useState(new Map<string, Draft>());
+    const running = useRef(new Set<string>());
+    const previous = useRef(target);
+    useEffect(() => {
+        const last = previous.current;
+        previous.current = target;
+        if (!last || typeof last.id !== 'string' ||
+            (last.documentKey === target?.documentKey && last.id === target.id)) return;
+        const draft = drafts.get(`${last.documentKey}:${last.id}`);
+        if (!draft?.text?.trim() && !draft?.busy && sessions.some(s => s.documentKey === last.documentKey)) {
+            onDiscardEmpty?.(last.documentKey, last.id);
+        }
+    }, [target, drafts, sessions, onDiscardEmpty]);
+
+    useEffect(() => {
+        if (!drafts.size) return;
+        const open = new Set(sessions.map(session => session.documentKey));
+        if ([...drafts.values()].some(draft => !open.has(draft.documentKey))) {
+            setDrafts(current => new Map([...current].filter(([, draft]) => open.has(draft.documentKey))));
+        }
+    }, [sessions, drafts]);
+
+    function update(note: ReaderAnnotation, change: (draft: Draft) => Draft) {
+        const key = keyOf(note);
+        setDrafts(current => {
+            const draft = change(current.get(key) ?? {documentKey: note.documentKey});
+            const next = new Map(current);
+            if (draft.text === undefined && !draft.busy && !draft.error) next.delete(key);
+            else next.set(key, draft);
+            return next;
+        });
+    }
+
+    const value: Drafts = {
+        read: note => drafts.get(keyOf(note)),
+        change(note, text, ifUnchanged) {
+            update(note, draft => ifUnchanged !== undefined && draft.text !== ifUnchanged
+                ? draft : {...draft, text, error: undefined});
+        },
+        async perform(note, operation, failure) {
+            const key = keyOf(note);
+            if (running.current.has(key)) return;
+            running.current.add(key);
+            update(note, draft => ({...draft, busy: true, error: undefined}));
+            let error: string | undefined;
+            try {
+                await operation();
+            } catch {
+                error = failure;
+            } finally {
+                running.current.delete(key);
+                update(note, draft => draft.busy ? {...draft, busy: false, error} : draft);
+            }
+        },
+    };
+    return <DraftContext.Provider value={value}>{children}</DraftContext.Provider>;
+}
+
+export function useNoteDrafts() {
+    const drafts = useContext(DraftContext);
+    if (!drafts) throw new Error('NoteDrafts is required to edit reader notes');
+    return drafts;
+}

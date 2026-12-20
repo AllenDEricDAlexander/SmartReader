@@ -2159,17 +2159,22 @@ describe('App', () => {
 
         fireEvent.keyDown(window, {key: 'N', metaKey: true, shiftKey: true});
 
+        const editor = await screen.findByLabelText('Annotation note');
+        expect(editor).toHaveFocus();
+        expect(persistence.saveAnnotation).not.toHaveBeenCalled();
+        fireEvent.change(editor, {target: {value: '先记下疑问'}});
+        fireEvent.keyDown(editor, {key: 'Enter', metaKey: true});
         await waitFor(() => {
             expect(persistence.saveAnnotation).toHaveBeenCalledWith(
                 expect.objectContaining({
                     documentKey: expect.stringMatching(/^browser:book\.pdf:8:/),
                     page: 1,
-                    type: 'note',
+                    type: 'note', text: '先记下疑问',
                 }),
             );
         });
 
-        expect(screen.getByText('页面笔记')).toBeInTheDocument();
+        expect(screen.getByText(/第 1 页 · 页面笔记/)).toBeInTheDocument();
     });
 
     it.each([
@@ -2217,9 +2222,10 @@ describe('App', () => {
     it('anchors a note to the selected text and focuses it for editing', async () => {
         vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:selection-note');
         vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+        let nextId = 11;
         const persistence = {
             ...createEmptyPersistence(),
-            saveAnnotation: vi.fn().mockImplementation(async (annotation) => ({...annotation, id: 11})),
+            saveAnnotation: vi.fn().mockImplementation(async (annotation) => ({...annotation, id: annotation.id ?? nextId++})),
         };
 
         renderApp(
@@ -2237,29 +2243,96 @@ describe('App', () => {
         await screen.findByRole('tab', {name: 'quote.pdf'});
         fireEvent.click(screen.getByLabelText('模拟标注 note'));
 
-        await waitFor(() => {
-            expect(persistence.saveAnnotation).toHaveBeenCalledWith(
-                expect.objectContaining({type: 'note', quote: '被选中的原文', page: 2}),
-            );
-        });
-
-        // A selection note keeps the quote and stays editable, so the reader can
-        // type straight into the detail panel.
-        expect(
-            await screen.findByText('被选中的原文', {selector: 'blockquote'}),
-        ).toBeInTheDocument();
-        expect(screen.getByLabelText('Annotation note')).toBeEnabled();
-
-        fireEvent.change(screen.getByLabelText('Annotation note'), {
-            target: {value: '这段值得复习'},
-        });
+        const editor = await screen.findByLabelText('Annotation note');
+        expect(editor).toHaveFocus();
+        expect(persistence.saveAnnotation).not.toHaveBeenCalled();
+        expect(screen.getByText('被选中的原文', {selector: 'blockquote'})).toBeInTheDocument();
+        fireEvent.change(editor, {target: {value: '这段值得复习'}});
         fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
+        await screen.findByText('已保存');
+        expect(persistence.saveAnnotation).toHaveBeenCalledWith(expect.objectContaining({
+            id: null, type: 'note', page: 2, quote: '被选中的原文', text: '这段值得复习',
+        }));
 
+        fireEvent.click(screen.getByRole('button', {name: '当前阅读'}));
+        fireEvent.click(screen.getByLabelText('模拟标注 note'));
+        expect(await screen.findByLabelText('Annotation note')).toHaveValue('这段值得复习');
+        expect(persistence.saveAnnotation).toHaveBeenCalledTimes(1);
+        fireEvent.change(screen.getByLabelText('Annotation note'), {target: {value: '这段值得复习\n第二行'}});
+        fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
         await waitFor(() => {
             expect(persistence.saveAnnotation).toHaveBeenLastCalledWith(
-                expect.objectContaining({id: 11, text: '这段值得复习', quote: '被选中的原文'}),
+                expect.objectContaining({id: 11, text: '这段值得复习\n第二行', quote: '被选中的原文'}),
             );
         });
+        expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    });
+
+    it('discards an empty selection without storing a blank note and keeps edits on a failed first save', async () => {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:draft');
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+        const persistence = createEmptyPersistence();
+        vi.mocked(persistence.saveAnnotation).mockRejectedValueOnce(new Error('write failure'))
+            .mockImplementation(async input => ({...input, id: 14}));
+        renderApp(<App bridge={{openNativePdf: vi.fn(), readDesktopPdf: vi.fn()}}
+                       persistence={persistence} viewerRenderer={testViewerRenderer}/>);
+        fireEvent.change(screen.getByLabelText('选择 PDF 文件'), {
+            target: {files: [new File(['%PDF-1.7'], 'draft.pdf', {type: 'application/pdf'})]},
+        });
+        const begin = await screen.findByLabelText('模拟标注 note');
+        fireEvent.click(begin);
+        fireEvent.keyDown(await screen.findByLabelText('Annotation note'), {key: 'Escape'});
+        expect(screen.getByText('还没有批注')).toBeInTheDocument();
+        expect(persistence.saveAnnotation).not.toHaveBeenCalled();
+        expect(persistence.deleteAnnotation).not.toHaveBeenCalled();
+
+        fireEvent.click(begin);
+        fireEvent.click(begin);
+        const editor = await screen.findByLabelText('Annotation note');
+        fireEvent.change(editor, {target: {value: '保存失败也能找回'}});
+        fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
+        expect(await screen.findByRole('alert')).toHaveTextContent('笔记保存失败');
+        fireEvent.click(screen.getByRole('button', {name: '收起批注'}));
+        fireEvent.click(begin);
+        expect(await screen.findByLabelText('Annotation note')).toHaveValue('保存失败也能找回');
+        fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
+        await screen.findByText('已保存');
+        expect(persistence.saveAnnotation).toHaveBeenCalledTimes(2);
+        expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    });
+
+    it.each(['模拟标注 note', '新建批注'])('keeps a pending first save locked across sidebar remounts for %s', async action => {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:pending-note');
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+        const persistence = createEmptyPersistence();
+        let release!: () => void;
+        const writing = new Promise<void>(resolve => { release = resolve; });
+        vi.mocked(persistence.saveAnnotation).mockImplementation(async input => {
+            await writing;
+            return {...input, id: 15};
+        });
+        renderApp(<App bridge={{openNativePdf: vi.fn(), readDesktopPdf: vi.fn()}}
+                       persistence={persistence} viewerRenderer={testViewerRenderer}/>);
+        fireEvent.change(screen.getByLabelText('选择 PDF 文件'), {
+            target: {files: [new File(['%PDF-1.7'], 'pending.pdf', {type: 'application/pdf'})]},
+        });
+        fireEvent.click(await screen.findByLabelText(action));
+        fireEvent.change(await screen.findByLabelText('Annotation note'), {target: {value: '只保存一次'}});
+        fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
+        const toggle = screen.getByRole('button', {name: '当前阅读'});
+        fireEvent.click(toggle);
+        fireEvent.click(toggle);
+        const reopened = await screen.findByLabelText('Annotation note');
+        expect(reopened).toHaveValue('只保存一次');
+        expect(reopened).toHaveAttribute('readonly');
+        expect(screen.getByRole('button', {name: '保存笔记'})).toBeDisabled();
+        expect(screen.getByRole('button', {name: '放弃草稿'})).toBeDisabled();
+        fireEvent.keyDown(reopened, {key: 'Enter', ctrlKey: true});
+        await act(async () => release());
+        await screen.findByText('已保存');
+        expect(persistence.saveAnnotation).toHaveBeenCalledTimes(1);
+        expect(screen.getByLabelText('Annotation note')).toHaveValue('只保存一次');
+        expect(screen.getByLabelText('Annotation note')).not.toHaveAttribute('readonly');
     });
 
     it('adds a page note and lets the user tag the annotation', async () => {
@@ -2302,13 +2375,24 @@ describe('App', () => {
 
         fireEvent.click(screen.getByRole('button', {name: '新建批注'}));
 
-        expect(await screen.findByText('页面笔记')).toBeInTheDocument();
-
+        const editor = await screen.findByLabelText('Annotation note');
+        expect(editor).toHaveValue('');
         fireEvent.click(screen.getByRole('button', {name: '添加标签 重点'}));
-
-        await waitFor(() => {
-            expect(persistence.attachAnnotationTag).toHaveBeenCalledWith(3, 1);
-        });
+        await waitFor(() => expect(screen.getByRole('button', {name: '添加标签 重点'})).toHaveAttribute('aria-pressed', 'true'));
+        expect(persistence.attachAnnotationTag).not.toHaveBeenCalled();
+        fireEvent.change(editor, {target: {value: '读书记录'}});
+        fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
+        await screen.findByText('已保存');
+        expect(persistence.saveAnnotation).toHaveBeenCalledWith(expect.objectContaining({tagIds: [1], text: '读书记录'}));
+        fireEvent.click(screen.getByRole('button', {name: '收起批注'}));
+        expect(screen.getByText('重点')).toBeInTheDocument();
+        fireEvent.change(screen.getByRole('combobox', {name: '筛选批注'}), {target: {value: 'tag:1'}});
+        fireEvent.click(screen.getByRole('button', {name: /读书记录/}));
+        fireEvent.click(screen.getByRole('button', {name: '添加标签 重点'}));
+        await waitFor(() => expect(persistence.detachAnnotationTag).toHaveBeenCalledWith(3, 1));
+        fireEvent.click(screen.getByRole('button', {name: /清除筛选/}));
+        fireEvent.click(screen.getByRole('button', {name: '添加标签 重点'}));
+        await waitFor(() => expect(persistence.attachAnnotationTag).toHaveBeenCalledWith(3, 1));
     });
 
     it('edits a persisted page note through the annotation detail', async () => {
@@ -2337,7 +2421,10 @@ describe('App', () => {
         await screen.findByRole('tab', {name: 'book.pdf'});
         fireEvent.click(screen.getByRole('button', {name: '新建批注'}));
 
-        fireEvent.change(await screen.findByLabelText('Annotation note'), {
+        fireEvent.change(await screen.findByLabelText('Annotation note'), {target: {value: '原有笔记'}});
+        fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
+        await screen.findByText('已保存');
+        fireEvent.change(screen.getByLabelText('Annotation note'), {
             target: {value: '更新后的笔记'},
         });
         fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
@@ -2462,13 +2549,18 @@ describe('App', () => {
         await screen.findByRole('tab', {name: 'book.pdf'});
         fireEvent.click(screen.getByRole('button', {name: '新建批注'}));
 
-        expect(await screen.findByText('页面笔记')).toBeInTheDocument();
-
-        fireEvent.blur(screen.getByLabelText('Annotation import JSON'), {
+        fireEvent.change(await screen.findByLabelText('Annotation note'), {target: {value: '保留现有内容'}});
+        fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
+        await screen.findByText('已保存');
+        fireEvent.click(screen.getByRole('button', {name: '批注导入与导出'}));
+        fireEvent.change(screen.getByLabelText('Annotation import JSON'), {
             target: {value: '{invalid json'},
         });
+        fireEvent.click(screen.getByRole('button', {name: '导入 JSON'}));
+        expect(await screen.findByRole('alert')).toHaveTextContent('导入失败');
+        expect(screen.getByLabelText('Annotation import JSON')).toHaveValue('{invalid json');
 
-        expect(screen.getByText('页面笔记')).toBeInTheDocument();
+        expect(screen.getByText(/第 1 页 · 页面笔记/)).toBeInTheDocument();
         expect(persistence.saveAnnotation).toHaveBeenCalledTimes(1);
     });
 

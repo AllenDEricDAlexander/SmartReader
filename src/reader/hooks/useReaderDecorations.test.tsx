@@ -254,3 +254,149 @@ describe('useReaderDecorations bookmarks', () => {
         expect(result.current.bookmarksByDocument[bookmark.documentKey]).toEqual([bookmark]);
     });
 });
+
+describe('selection annotations', () => {
+    const selection = {
+        page: 3, type: 'note' as const, text: null, quote: '阅读是一场与作者的对话。', color: '#facc15',
+        areas: [{pageIndex: 2, top: 23, left: 14, width: 32, height: 2.2}],
+    };
+
+    function setup() {
+        let nextId = 1;
+        const records = new Map<number, ReaderAnnotation>();
+        const saveAnnotation = vi.fn(async (input: ReaderAnnotation) => {
+            const id = input.id ?? nextId++;
+            const saved = {...records.get(id), ...input, id};
+            records.set(id, saved);
+            return saved;
+        });
+        const listAnnotations = vi.fn(async () => [...records.values()]);
+        const persistence = {
+            saveAnnotation, listAnnotations,
+            listBookmarks: async () => [],
+            deleteAnnotation: async (id: number) => { records.delete(id); },
+        } as unknown as PersistenceApi;
+        const {result} = renderHook(() => useReaderDecorations({activeSession, persistence}));
+        return {result, saveAnnotation, listAnnotations, records};
+    }
+
+    it('reuses the original id, text, tags and colour after reselecting a saved note', async () => {
+        const {result, records, saveAnnotation} = setup();
+        const original = {...selection, documentKey: activeSession.documentKey, id: 8, text: '我的理解',
+            tagIds: [2, 6], createdAt: '2026-06-01', updatedAt: '2026-08-01'};
+        records.set(8, original);
+        await act(async () => {
+            await result.current.loadDocumentDecorations(activeSession.documentKey);
+            expect(await result.current.saveAnnotationForActiveDocument({...selection, color: '#4ade80'})).toEqual(original);
+        });
+        expect(saveAnnotation).not.toHaveBeenCalled();
+        expect(records.size).toBe(1);
+    });
+
+    it('coalesces fast repeated gestures and sees a committed note before React re-renders', async () => {
+        const {result, records, saveAnnotation} = setup();
+        await act(async () => {
+            await result.current.loadDocumentDecorations(activeSession.documentKey);
+            const add = result.current.saveAnnotationForActiveDocument;
+            const [first, repeat] = await Promise.all([add(selection), add(selection)]);
+            expect(first?.id).toBe(1);
+            expect(repeat).toEqual(first);
+            expect(await add(selection)).toEqual(first);
+        });
+        expect(saveAnnotation).toHaveBeenCalledTimes(1);
+        expect(records.size).toBe(1);
+    });
+
+    it('waits for annotations on open instead of adding an empty copy while the document loads', async () => {
+        const {result, listAnnotations, saveAnnotation} = setup();
+        let finish!: (records: ReaderAnnotation[]) => void;
+        listAnnotations.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        const saved = {...selection, documentKey: activeSession.documentKey, id: 7, text: '旧笔记', createdAt: '', updatedAt: ''};
+        await act(async () => {
+            const loading = result.current.loadDocumentDecorations(activeSession.documentKey);
+            const adding = result.current.saveAnnotationForActiveDocument(selection);
+            finish([saved]);
+            await loading;
+            expect(await adding).toMatchObject(saved);
+        });
+        expect(saveAnnotation).not.toHaveBeenCalled();
+    });
+
+    it('allows retry after a failed insert and recreation after deleting the original', async () => {
+        const {result, records, saveAnnotation} = setup();
+        saveAnnotation.mockRejectedValueOnce(new Error('write failed'));
+        await act(async () => {
+            await result.current.loadDocumentDecorations(activeSession.documentKey);
+            const add = result.current.saveAnnotationForActiveDocument;
+            await expect(add(selection)).rejects.toThrow('write failed');
+            const saved = await add(selection);
+            await result.current.deleteAnnotationForDocument(activeSession.documentKey, saved!.id!);
+            expect((await add(selection))?.id).toBe(2);
+        });
+        expect(records.size).toBe(1);
+    });
+
+    it('keeps identical selections in different documents independent and clears drafts on lock', async () => {
+        const persistence = {listAnnotations: vi.fn(async () => []), saveAnnotation: vi.fn()} as unknown as PersistenceApi;
+        const {result, rerender} = renderHook(
+            session => useReaderDecorations({activeSession: session, persistence}), {initialProps: activeSession},
+        );
+        const other = {...activeSession, documentKey: 'paper:other', id: 'other'};
+        await act(async () => {
+            const [first, again] = await Promise.all([result.current.beginNote(selection), result.current.beginNote(selection)]);
+            expect(first).toBe(again);
+        });
+        rerender(other);
+        await act(async () => { await result.current.beginNote(selection); });
+        expect(result.current.annotationsByDocument[activeSession.documentKey]).toHaveLength(1);
+        expect(result.current.annotationsByDocument[other.documentKey]).toHaveLength(1);
+        expect(persistence.saveAnnotation).not.toHaveBeenCalled();
+        act(() => result.current.forgetDocumentDecorations([other.documentKey]));
+        expect(result.current.annotationsByDocument[activeSession.documentKey]).toHaveLength(1);
+        expect(result.current.annotationsByDocument[other.documentKey]).toBeUndefined();
+    });
+
+    it('never resurrects a selection after a late load from a locked document', async () => {
+        const {result, listAnnotations, saveAnnotation} = setup();
+        let finish!: (items: ReaderAnnotation[]) => void;
+        listAnnotations.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        await act(async () => {
+            const pending = result.current.beginNote(selection);
+            result.current.forgetDocumentDecorations([activeSession.documentKey]);
+            finish([]);
+            expect(await pending).toBeUndefined();
+        });
+        expect(result.current.annotationsByDocument).toEqual({});
+        expect(saveAnnotation).not.toHaveBeenCalled();
+    });
+
+    it('coalesces an unanchored draft by its own key and still allows later page notes', async () => {
+        const {result, records, saveAnnotation} = setup();
+        await act(async () => {
+            const draft = await result.current.addPageNote();
+            expect(draft).toBeDefined();
+            const input = {...selection, quote: null, areas: [], text: '页面上的疑问'};
+            const save = () => result.current.saveAnnotationForActiveDocument(input, draft);
+            const [first, second] = await Promise.all([save(), save()]);
+            expect(first).toEqual(second);
+            expect(saveAnnotation).toHaveBeenCalledOnce();
+            const next = await result.current.addPageNote();
+            expect(next?.createdAt).not.toEqual(draft?.createdAt);
+            expect(next?.id).toBeNull();
+        });
+        expect(records.size).toBe(1);
+    });
+
+    it('does not merge page notes or other passages with the same quote', async () => {
+        const {result, records} = setup();
+        await act(async () => {
+            await result.current.loadDocumentDecorations(activeSession.documentKey);
+            const add = result.current.saveAnnotationForActiveDocument;
+            await add(selection);
+            await add({...selection, areas: [{...selection.areas[0], top: 62}]});
+            await add({...selection, areas: [], quote: null, text: '第一条'});
+            await add({...selection, areas: [], quote: null, text: '第二条'});
+        });
+        expect(records.size).toBe(4);
+    });
+});

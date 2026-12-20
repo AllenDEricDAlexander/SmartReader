@@ -5,6 +5,7 @@ import type {ReaderAnnotation} from '../annotations/annotationModels';
 import type {DocumentSession} from '../documents/documentModels';
 import {ViewerController} from '../viewer/viewerController';
 import {emptySearchState} from '../viewer/viewerTypes';
+import {NoteDrafts} from '../reader/annotations/NoteDrafts';
 import {ReaderWorkspaceView} from './ReaderWorkspaceView';
 
 type ReaderWorkspaceViewTestProps = Omit<
@@ -80,6 +81,7 @@ describe('ReaderWorkspaceView', () => {
                 setSelectedAnnotationId={vi.fn()}
                 setSidebarOpen={vi.fn()}
             />,
+            {wrapper: ({children}) => <NoteDrafts sessions={[activeSession]}>{children}</NoteDrafts>},
         );
 
         expect(screen.getByText('Viewer content')).toBeInTheDocument();

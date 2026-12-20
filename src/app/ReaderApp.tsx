@@ -41,7 +41,7 @@ import type {ReaderTheme} from '../preferences/preferencesModels';
 import {ThemeSwitcher} from '../preferences/ThemeSwitcher';
 import type {SettingsSection} from '../settings/SettingsWorkspace';
 import type {Tag} from '../tags/tagModels';
-import type {Bookmark, ReaderAnnotation} from '../annotations/annotationModels';
+import {annotationKey, type AnnotationKey, type AnnotationTarget, type Bookmark, type ReaderAnnotation} from '../annotations/annotationModels';
 import {useDocumentOpening} from '../reader/hooks/useDocumentOpening';
 import {useReaderCommands} from '../reader/hooks/useReaderCommands';
 import {useStableCallback} from '../reader/hooks/useStableCallback';
@@ -222,7 +222,8 @@ export function ReaderApp({
         page: number;
     } | null>(null);
     const [availableTags, setAvailableTags] = useState<Tag[]>([]);
-    const [selectedAnnotationId, setSelectedAnnotationId] = useState<number | null>(null);
+    const [annotationTarget, setAnnotationTarget] = useState<AnnotationTarget | null>(null);
+    const annotationRequest = useRef(0);
     const tagsMutatedRef = useRef(false);
     const hadReaderSessionsRef = useRef(false);
     const bookmarkDashboardRequestRef = useRef(0);
@@ -274,7 +275,8 @@ export function ReaderApp({
         annotationsByDocument,
         bookmarksByDocument,
         addBookmarkForActivePage,
-        addPageNote,
+        addPageNote: createPageNote,
+        beginNote,
         deleteBookmarkForDocument,
         deleteAnnotationForDocument,
         importAnnotationsForDocument,
@@ -285,6 +287,18 @@ export function ReaderApp({
         updateAnnotationForDocument,
         updateBookmarkForDocument,
     } = useReaderDecorations({activeSession, persistence});
+
+    // Closing a tab and restoring a different session both retire local drafts.
+    const openKeys = useRef(new Set<string>());
+    useLayoutEffect(() => {
+        const next = new Set(displayDocuments.sessions.map(session => session.documentKey));
+        const removed = [...openKeys.current].filter(key => !next.has(key));
+        openKeys.current = next;
+        if (removed.length) {
+            forgetDocumentDecorations(removed);
+            setAnnotationTarget(current => current && removed.includes(current.documentKey) ? null : current);
+        }
+    }, [displayDocuments.sessions, forgetDocumentDecorations]);
 
     // Single release entrance for viewer-held resources. Closing a tab revokes
     // its own blob URL; this covers teardown paths that never go through a close,
@@ -365,7 +379,7 @@ export function ReaderApp({
             setSearchComposing(false);
             setGlobalSearchQuery('');
             setGlobalSearchOpen(false);
-            setSelectedAnnotationId(null);
+            setAnnotationTarget(null);
             setDocumentInfo(null);
         });
     }, [blobUrlCache, documentPersistence, forgetDocumentDecorations, pdfByteCache, research, sessionPersistence]);
@@ -470,9 +484,13 @@ export function ReaderApp({
         };
     }, [persistence, startupPreferences]);
 
-    useEffect(() => {
-        setSelectedAnnotationId(null);
-    }, [activeSession?.documentKey]);
+    useLayoutEffect(() => {
+        annotationRequest.current++;
+        // A previous location request must not override a later reading position
+        // when the viewer is remounted after visiting another workspace or tab.
+        if (activeWorkspace !== 'reader') setAnnotationTarget(null);
+        else setAnnotationTarget(current => current?.documentKey === activeDocumentKey ? current : null);
+    }, [activeSession?.id, activeDocumentKey, activeWorkspace]);
 
     useEffect(() => {
         const hasSessions = displayDocuments.sessions.length > 0;
@@ -937,6 +955,29 @@ export function ReaderApp({
     }, [activeSession?.id, activeWorkspace, displayDocuments.sessions, openReaderSession, openSettingsWorkspace,
         selectNextReaderSession, selectPreviousReaderSession, settingsOpen]);
 
+    const selectAnnotation = useCallback((documentKey: string, id: AnnotationKey | null, locate: boolean) => {
+        annotationRequest.current++;
+        setAnnotationTarget(id === null ? null : {documentKey, id, locate});
+        if (id !== null) setSidebarOpenByDocument(current => current[documentKey] ? current : {...current, [documentKey]: true});
+    }, []);
+
+    const openViewerNote = useStableCallback((id: AnnotationKey) => {
+        if (activeDocumentKey) selectAnnotation(activeDocumentKey, id, false);
+    });
+
+    const showAnnotation = useStableCallback(async (operation: Promise<ReaderAnnotation | undefined>) => {
+        const request = ++annotationRequest.current;
+        try {
+            const saved = await operation;
+            if (request !== annotationRequest.current || !saved || saved.documentKey !== activeDocumentKey) return;
+            if (saved.type === 'note') selectAnnotation(saved.documentKey, annotationKey(saved), false);
+            else if (sidebarOpen) setAnnotationTarget({documentKey: saved.documentKey, id: annotationKey(saved), locate: false});
+        } catch (error) {
+            if (request === annotationRequest.current) setAppError(errorMessage(error));
+        }
+    });
+    const addPageNote = useStableCallback(() => showAnnotation(createPageNote()));
+
     const {commandRegistry} = useReaderCommands({
         activeSession,
         activeViewerController,
@@ -969,9 +1010,14 @@ export function ReaderApp({
     const activeBookmarks = managedActivePaper?.bookmarks ?? (activeSession
         ? (bookmarksByDocument[activeSession.documentKey] ?? emptyBookmarks)
         : emptyBookmarks);
-    const activeAnnotations = managedActivePaper?.annotations ?? (activeSession
-        ? (annotationsByDocument[activeSession.documentKey] ?? emptyAnnotations)
-        : emptyAnnotations);
+    const localAnnotations = activeDocumentKey ? annotationsByDocument[activeDocumentKey] ?? emptyAnnotations : emptyAnnotations;
+    const activeAnnotations = useMemo(() => {
+        if (!managedActivePaper) return localAnnotations;
+        const saved = managedActivePaper.annotations;
+        // The library can publish a committed record before its save promise settles.
+        const drafts = localAnnotations.filter(item => item.id === null && !saved.some(note => note.createdAt === item.createdAt));
+        return drafts.length ? [...saved, ...drafts] : saved;
+    }, [localAnnotations, managedActivePaper?.annotations]);
     const favoriteDocumentKeys = useMemo(
         () => new Set(displayFavoriteDocuments.map((document) => document.documentKey)),
         [displayFavoriteDocuments],
@@ -979,12 +1025,7 @@ export function ReaderApp({
     const activeSessionIsFavorite = activeSession
         ? favoriteDocumentKeys.has(activeSession.documentKey)
         : false;
-    const selectedAnnotation =
-        activeAnnotations.find(
-            (annotation) => annotation.id !== null && annotation.id === selectedAnnotationId,
-        ) ??
-        activeAnnotations[0] ??
-        null;
+    const selectedAnnotation = annotationTarget?.documentKey === activeDocumentKey ? annotationTarget : null;
 
     const handleToggleFavorite = useCallback(
         async (documentKey: string, favorite: boolean) => {
@@ -1117,13 +1158,13 @@ export function ReaderApp({
 
     const handleToggleAnnotationTag = useCallback(
         (annotation: ReaderAnnotation, tag: Tag, selected: boolean) => {
-            if (!activeSession || annotation.id === null) {
+            if (!activeSession || annotation.documentKey !== activeSession.documentKey) {
                 return;
             }
 
             return toggleAnnotationTagForDocument(
                 activeSession.documentKey,
-                annotation.id,
+                annotationKey(annotation),
                 tag.id,
                 selected,
             );
@@ -1132,13 +1173,20 @@ export function ReaderApp({
     );
     const handleSaveAnnotationNote = useCallback(
         async (annotation: ReaderAnnotation, text: string) => {
-            if (!activeSession || annotation.id === null || annotation.type !== 'note') {
+            if (!activeSession || annotation.documentKey !== activeSession.documentKey || annotation.type !== 'note') return;
+            if (annotation.id !== null) {
+                await updateAnnotationForDocument(annotation.documentKey, annotation, {text});
                 return;
             }
-
-            await updateAnnotationForDocument(activeSession.documentKey, annotation, {text});
+            const {page, areas, color, quote, tagIds} = annotation;
+            const saved = await saveAnnotationForActiveDocument({
+                type: 'note', page, areas, color, quote, text, ...(tagIds?.length ? {tagIds} : {}),
+            }, annotation);
+            if (saved?.id == null) return;
+            setAnnotationTarget(current => current?.documentKey === saved.documentKey && current.id === annotationKey(annotation)
+                ? {...current, id: annotationKey(saved), locate: false} : current);
         },
-        [activeSession, updateAnnotationForDocument],
+        [activeSession, saveAnnotationForActiveDocument, updateAnnotationForDocument],
     );
     const searchKeyword = searchText.trim();
     useEffect(() => {
@@ -1247,11 +1295,12 @@ export function ReaderApp({
     );
 
     const openRecordPage = useCallback(
-        async (documentKey: string, path: string | null, page: number, missing: boolean) => {
+        async (documentKey: string, path: string | null, page: number, missing: boolean, annotationId?: number | null) => {
             if (missing) {
                 return;
             }
 
+            if (annotationId != null) selectAnnotation(documentKey, annotationId, true);
             const paperId = paperIdFromDocumentKey(documentKey);
             if (research && paperId) {
                 await openResearchPaper(paperId, page);
@@ -1281,7 +1330,7 @@ export function ReaderApp({
             setWorkspaceOverride(null);
             setPendingGlobalSearchJump({documentKey, page});
         },
-        [activeSession, findRecentDocumentForRecord, jumpToActiveDocumentPage, reopenRecentDocument, research, openResearchPaper],
+        [activeSession, findRecentDocumentForRecord, jumpToActiveDocumentPage, reopenRecentDocument, research, openResearchPaper, selectAnnotation],
     );
 
     const openCompareDocument = useCallback(
@@ -1414,20 +1463,10 @@ export function ReaderApp({
     );
 
     const handleHighlightSelection = useStableCallback((selection: ViewerHighlightSelection) => {
-        // The markup menu decides the kind and colour, so a selection can become
-        // a highlight, an underline, or a note anchored to the quoted text.
-        void saveAnnotationForActiveDocument({
-            page: selection.page,
-            type: selection.kind,
-            color: selection.color,
-            text: null,
-            quote: selection.selectedText,
-            areas: selection.areas,
-        }).then((saved) => {
-            if (saved?.id != null) {
-                setSelectedAnnotationId(saved.id);
-            }
-        });
+        const anchor = {page: selection.page, color: selection.color, quote: selection.selectedText, areas: selection.areas};
+        void showAnnotation(selection.kind === 'note'
+            ? beginNote(anchor)
+            : saveAnnotationForActiveDocument({...anchor, type: selection.kind, text: null}));
     });
 
     const handleViewerProgress = useStableCallback((progress: ViewerProgress) => {
@@ -1501,6 +1540,8 @@ export function ReaderApp({
                 activeSession={activeSession}
                 viewerSource={viewerSource}
                 annotations={activeAnnotations}
+                annotationTarget={selectedAnnotation}
+                onOpenAnnotation={openViewerNote}
                 controller={bridgeViewerController}
                 renderer={viewerRenderer}
                 onOpenPdf={openPdfAndIgnoreResult}
@@ -1516,6 +1557,8 @@ export function ReaderApp({
             activeSession,
             viewerSource,
             activeAnnotations,
+            selectedAnnotation,
+            openViewerNote,
             bridgeViewerController,
             viewerRenderer,
             openPdfAndIgnoreResult,
@@ -1566,7 +1609,7 @@ export function ReaderApp({
                                                                                     error={globalSearchAnnotationError}
                                                                                     canOpenAnnotation={(annotation) => canOpenRecordPage(annotation.documentKey, annotation.documentPath, annotation.documentMissing)}
                                                                                     onClose={openHomeWorkspace}
-                                                                                    onOpenAnnotation={(annotation) => void openRecordPage(annotation.documentKey, annotation.documentPath, annotation.page, annotation.documentMissing)}/>
+                                                                                    onOpenAnnotation={(annotation) => void openRecordPage(annotation.documentKey, annotation.documentPath, annotation.page, annotation.documentMissing, annotation.id)}/>
                 : research && homeSidebarPage === 'sessionRestore' ?
                     <SessionRestoreWorkspace sessions={displayDocuments.sessions}
                                              documents={displayRecentDocuments} onSelectSession={openReaderSession}
@@ -1686,7 +1729,7 @@ export function ReaderApp({
                 handleRemoveRecentDocuments={handleRemoveRecentDocuments}
                 handleClearRecentDocuments={handleClearRecentDocuments}
                 handleViewerWheel={handleViewerWheel}
-                importAnnotationsForDocument={(key, json) => importAnnotationsForDocument(key, json).catch((error) => setAppError(errorMessage(error)))}
+                importAnnotationsForDocument={importAnnotationsForDocument}
                 jumpToActiveDocumentPage={jumpToActiveDocumentPage}
                 jumpToPage={jumpToPage}
                 onTagsChange={(update) => {
@@ -1707,7 +1750,9 @@ export function ReaderApp({
                 reopenRecentDocument={reopenRecentDocument}
                 setPageInput={setPageInput}
                 setSearchText={setSearchText}
-                setSelectedAnnotationId={setSelectedAnnotationId}
+                setSelectedAnnotationId={id => {
+                    if (activeDocumentKey) selectAnnotation(activeDocumentKey, id, true);
+                }}
                 setSidebarOpen={setSidebarOpen}
                 updateManagedBookmark={updateManagedBookmark}
             />

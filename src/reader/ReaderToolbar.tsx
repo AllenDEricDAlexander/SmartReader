@@ -96,17 +96,17 @@ export function ReaderToolbar({
     return (
         <section className="reader-toolbar" aria-label="阅读工具栏">
             <div className="toolbar-group">
-                <button type="button" className="toolbar-text-button toolbar-panel-toggle" ref={outlineButtonRef}
+                <button type="button" className="toolbar-text-button toolbar-panel-toggle" ref={outlineButtonRef} aria-label="目录"
                         onClick={onToggleOutline}
                         title={outlineOpen ? '收起 PDF 目录' : '展开 PDF 目录'} aria-expanded={outlineOpen}
                         aria-controls={outlineOpen ? 'reader-outline' : undefined}
                         disabled={!activeSession || activeSession.status === 'error' || !onToggleOutline}>
-                    <ListOrdered size={16} aria-hidden="true"/>目录
+                    <ListOrdered size={16} aria-hidden="true"/><span>目录</span>
                 </button>
                 <button
                     type="button"
-                    className="toolbar-text-button toolbar-panel-toggle"
-                    onClick={onToggleSidebar}
+                    className="toolbar-text-button toolbar-panel-toggle toolbar-notes-toggle"
+                    aria-label="当前阅读" onClick={onToggleSidebar}
                     title={sidebarOpen ? '收起当前阅读' : '展开当前阅读'}
                     aria-expanded={sidebarOpen}
                     aria-controls={sidebarOpen ? 'reader-current-reading' : undefined}
@@ -114,12 +114,12 @@ export function ReaderToolbar({
                     {sidebarOpen ? <PanelLeftClose size={16} aria-hidden="true"/> :
                         <PanelLeftOpen size={16} aria-hidden="true"/>}当前阅读
                 </button>
-                <button type="button" className="toolbar-text-button toolbar-panel-toggle" ref={documentInfoButtonRef}
+                <button type="button" className="toolbar-text-button toolbar-panel-toggle" ref={documentInfoButtonRef} aria-label="文献信息"
                         onClick={onToggleDocumentInfo}
                         title={documentInfoOpen ? '收起文献信息' : '展开文献信息'} aria-expanded={documentInfoOpen}
                         aria-controls={documentInfoOpen ? 'reader-document-info' : undefined}
                         disabled={!activeSession || !onToggleDocumentInfo}>
-                    <FileText size={16} aria-hidden="true"/>文献信息
+                    <FileText size={16} aria-hidden="true"/><span>文献信息</span>
                 </button>
             </div>
 
@@ -229,11 +229,11 @@ export function ReaderToolbar({
             </div>
 
             <div className="toolbar-group push">
-                {onToggleAi ? <button type="button" className="toolbar-text-button toolbar-ai-toggle" ref={aiButtonRef}
+                {onToggleAi ? <button type="button" className="toolbar-text-button toolbar-ai-toggle" ref={aiButtonRef} aria-label="AI 助手"
                                       onClick={onToggleAi} aria-expanded={aiOpen}
                                       aria-controls={aiOpen ? 'reader-ai' : undefined}
                                       title={aiOpen ? '收起 AI 阅读助手' : '展开 AI 阅读助手'}>
-                    <Sparkles size={16} aria-hidden="true"/>AI 助手
+                    <Sparkles size={16} aria-hidden="true"/><span>AI 助手</span>
                 </button> : null}
                 <button
                     type="button"

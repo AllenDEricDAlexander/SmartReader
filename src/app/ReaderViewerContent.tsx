@@ -1,4 +1,4 @@
-import type {ReaderAnnotation} from '../annotations/annotationModels';
+import type {AnnotationKey, AnnotationTarget, ReaderAnnotation} from '../annotations/annotationModels';
 import type {DocumentSession} from '../documents/documentModels';
 import {ReaderEmptyState} from '../reader/ReaderEmptyState';
 import {ReaderErrorState} from '../reader/ReaderErrorState';
@@ -9,6 +9,8 @@ import type {ViewerSource} from '../viewer/viewerTypes';
 type ReaderViewerContentProps = {
     activeSession: DocumentSession | null;
     annotations: ReaderAnnotation[];
+    annotationTarget?: AnnotationTarget | null;
+    onOpenAnnotation?(id: AnnotationKey): void;
     controller: ViewerController;
     renderer?: PdfRenderer;
     viewerSource: ViewerSource | null;
@@ -24,6 +26,8 @@ type ReaderViewerContentProps = {
 export function ReaderViewerContent({
                                         activeSession,
                                         annotations,
+                                        annotationTarget,
+                                        onOpenAnnotation,
                                         controller,
                                         renderer,
                                         viewerSource,
@@ -58,6 +62,8 @@ export function ReaderViewerContent({
         <PdfViewerBridge
             source={viewerSource}
             annotations={annotations}
+            annotationTarget={annotationTarget}
+            onOpenAnnotation={onOpenAnnotation}
             controller={controller}
             renderer={renderer}
             onHighlightSelection={onHighlightSelection}

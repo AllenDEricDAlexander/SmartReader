@@ -7,13 +7,13 @@ import {
     useState,
     type WheelEvent
 } from 'react';
-import type {Bookmark, ReaderAnnotation} from '../annotations/annotationModels';
+import type {AnnotationKey, AnnotationTarget, Bookmark, ReaderAnnotation} from '../annotations/annotationModels';
 import type {DocumentSession} from '../documents/documentModels';
 import type {PersistedBookmark, PersistedDocument} from '../persistence/persistenceApi';
 import type {Tag} from '../tags/tagModels';
 import {ReaderLeftPanel} from '../reader/ReaderLeftPanel';
 import {ReaderDocumentInfoDrawer} from '../reader/ReaderDocumentInfoDrawer';
-import {AnnotationDetail} from '../reader/annotations/AnnotationDetail';
+import {AnnotationPanel} from '../reader/annotations/AnnotationPanel';
 import {ReaderStatusBar} from '../reader/ReaderStatusBar';
 import {ReaderToolbar} from '../reader/ReaderToolbar';
 import {ReaderWorkspace} from '../reader/ReaderWorkspace';
@@ -36,14 +36,14 @@ type ReaderWorkspaceViewProps = {
     documentRecord: PersistedDocument | null;
     searchInputRef: RefObject<HTMLInputElement>;
     searchText: string;
-    selectedAnnotation: ReaderAnnotation | null;
+    selectedAnnotation: AnnotationTarget | null;
     sidebarOpen: boolean;
     viewerContent: ReactNode;
     readerAi?: { open: boolean; setOpen(open: boolean): void; render(onClose: () => void): ReactNode };
     addBookmarkForActivePage(): void;
     addPageNote(): void;
     deleteBookmark(bookmark: Bookmark): void | Promise<void>;
-    deleteAnnotationForDocument(documentKey: string, annotationId: number): void;
+    deleteAnnotationForDocument(documentKey: string, annotationId: AnnotationKey): void | Promise<void>;
     handleSaveAnnotationNote(annotation: ReaderAnnotation, text: string): void | Promise<void>;
     handleToggleActiveFavorite(): void;
     handleToggleAnnotationTag(annotation: ReaderAnnotation, tag: Tag, selected: boolean): void | Promise<void>;
@@ -56,7 +56,7 @@ type ReaderWorkspaceViewProps = {
     setPageInput(value: string): void;
     setSearchText(value: string): void;
     setSearchComposing(composing: boolean): void;
-    setSelectedAnnotationId(annotationId: number | null): void;
+    setSelectedAnnotationId(annotationId: AnnotationKey | null): void;
     setSidebarOpen: Dispatch<SetStateAction<boolean>>;
 };
 
@@ -172,32 +172,24 @@ export function ReaderWorkspaceView({
                 />
             }
             leftPanel={sidebarOpen ? (
-                <ReaderLeftPanel
-                    activeSession={activeSession}
-                    bookmarks={activeBookmarks}
-                    annotations={activeAnnotations}
-                    selectedAnnotationId={selectedAnnotation?.id ?? null}
-                    onJumpToPage={jumpToActiveDocumentPage}
-                    onAddBookmark={addBookmarkForActivePage}
-                    onDeleteBookmark={deleteBookmark}
-                    onRenameBookmark={renameBookmark}
-                    onAddNote={addPageNote}
-                    onSelectAnnotation={(annotation) => setSelectedAnnotationId(annotation.id)}
-                    onDeleteAnnotation={(annotationId) =>
-                        deleteAnnotationForDocument(activeSession.documentKey, annotationId)
-                    }
-                    onImportAnnotations={(json) => importAnnotationsForDocument(activeSession.documentKey, json)}
-                >
-                    {selectedAnnotation ? (
-                        <AnnotationDetail
-                            annotation={selectedAnnotation}
-                            tags={availableTags}
-                            onJumpToPage={jumpToActiveDocumentPage}
-                            onDeleteAnnotation={(id) => deleteAnnotationForDocument(activeSession.documentKey, id)}
-                            onSaveNote={handleSaveAnnotationNote}
-                            onToggleTag={handleToggleAnnotationTag}
-                        />
-                    ) : null}
+                <ReaderLeftPanel activeSession={activeSession}>
+                    <AnnotationPanel
+                        bookmarks={activeBookmarks}
+                        annotations={activeAnnotations}
+                        target={selectedAnnotation}
+                        tags={availableTags}
+                        onJumpToPage={jumpToActiveDocumentPage}
+                        currentPage={activeSession.page}
+                        onAddBookmark={addBookmarkForActivePage}
+                        onDeleteBookmark={deleteBookmark}
+                        onRenameBookmark={renameBookmark}
+                        onAddNote={addPageNote}
+                        onSelectAnnotation={setSelectedAnnotationId}
+                        onSaveNote={handleSaveAnnotationNote}
+                        onToggleTag={handleToggleAnnotationTag}
+                        onDeleteAnnotation={id => deleteAnnotationForDocument(activeSession.documentKey, id)}
+                        onImportAnnotations={json => importAnnotationsForDocument(activeSession.documentKey, json)}
+                    />
                 </ReaderLeftPanel>
             ) : null}
             viewer={

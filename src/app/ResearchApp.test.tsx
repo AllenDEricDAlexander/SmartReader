@@ -522,11 +522,20 @@ describe('desktop research App integration', () => {
         await waitFor(() => expect(app.library.getPaper(paper.id)?.bookmarks).toHaveLength(1));
         fireEvent.click(screen.getByRole('button', {name: '模拟选择笔记'}));
         const note = await screen.findByLabelText('Annotation note');
+        expect(app.library.getPaper(paper.id)?.annotations).toHaveLength(0);
         fireEvent.change(note, {target: {value: secretNote}});
         fireEvent.click(screen.getByRole('button', {name: '保存笔记'}));
         await waitFor(() => expect(app.library.getPaper(paper.id)?.annotations[0]).toMatchObject({
             documentKey: `paper:${paper.id}`, type: 'note', text: secretNote, quote: 'Selected scientific evidence',
         }));
+        const saved = app.library.getPaper(paper.id)!.annotations[0];
+        fireEvent.click(screen.getByRole('button', {name: '收起批注'}));
+        fireEvent.click(screen.getByRole('button', {name: '模拟选择笔记'}));
+        expect(await screen.findByLabelText('Annotation note')).toHaveValue(secretNote);
+        expect(app.library.getPaper(paper.id)?.annotations).toEqual([saved]);
+        const reloaded = new LibraryService(app.storage, app.extract);
+        await reloaded.initialize();
+        expect(reloaded.getPaper(paper.id)?.annotations).toEqual([saved]);
         fireEvent.click(screen.getByRole('button', {name: '收藏当前文档'}));
         await waitFor(() => expect(app.library.getPaper(paper.id)?.favorite).toBe(true));
         expect(app.library.getPaper(paper.id)?.bookmarks[0].id).toBeLessThan(0);
