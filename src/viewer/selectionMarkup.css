@@ -85,6 +85,40 @@
     color: var(--sr-primary-text);
 }
 
+/* Opening the second row must not move the tools under the pointer. */
+.selection-delete-confirm, .selection-markup-error {
+    contain: inline-size;
+    min-width: 0;
+}
+
+.selection-delete-confirm {
+    display: flex;
+    flex: 1 0 100%;
+    align-items: center;
+    gap: 4px;
+    border-top: 1px solid var(--sr-border);
+    padding: 5px 2px 0 6px;
+    font-size: 13px;
+    color: var(--sr-text);
+}
+
+.selection-delete-confirm span {
+    flex: 1;
+}
+
+.selection-delete-confirm button {
+    width: auto;
+    padding: 0 9px;
+    font-size: inherit;
+}
+
+.selection-markup-menu .selection-delete:hover:not(:disabled),
+.selection-markup-menu .selection-delete[aria-expanded="true"],
+.selection-delete-confirm .selection-delete {
+    background: var(--sr-danger-soft);
+    color: var(--sr-danger-text);
+}
+
 @media (prefers-reduced-motion: no-preference) {
     .selection-markup-menu {
         animation: show-markup-tools 120ms ease-out;

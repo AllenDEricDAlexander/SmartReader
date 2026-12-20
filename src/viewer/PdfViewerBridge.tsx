@@ -713,6 +713,12 @@ const PdfJsViewer = memo(function PdfJsViewer({
 
     const targetId = pendingSelection?.targetId;
     const editing = targetId === undefined ? undefined : annotations.find(item => annotationKey(item) === targetId);
+    // A completed deletion may arrive after the reader has selected another mark.
+    // Only dismiss a selection whose own target has disappeared.
+    useLayoutEffect(() => {
+        if (targetId !== undefined && !editing) dismissSelection();
+    }, [targetId, editing, dismissSelection]);
+
     const pointerStart = useRef<{x: number; y: number} | null>(null);
     const handleMouseUp = (event: React.MouseEvent<HTMLDivElement>) => {
         const start = pointerStart.current;
@@ -798,6 +804,7 @@ const PdfJsViewer = memo(function PdfJsViewer({
 
             {pendingSelection && (targetId === undefined || editing) && containerRef.current && onHighlightSelection && (
                 <SelectionMarkupMenu
+                    key={targetId}
                     selection={pendingSelection}
                     existing={editing}
                     pages={pageElements}

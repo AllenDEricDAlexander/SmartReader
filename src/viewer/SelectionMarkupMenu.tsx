@@ -1,4 +1,4 @@
-import {Check, Highlighter, NotebookPen, PencilLine, Underline, X} from 'lucide-react';
+import {Check, Highlighter, NotebookPen, PencilLine, Trash2, Underline, X} from 'lucide-react';
 import {useLayoutEffect, useRef, useState} from 'react';
 import {useMarkupEditor} from '../reader/annotations/NoteDrafts';
 import {annotationColors, annotationKey, defaultAnnotationColor, type AnnotationKey, type MarkupChange, type ReaderAnnotation} from '../annotations/annotationModels';
@@ -20,6 +20,8 @@ export function SelectionMarkupMenu({
     selection, existing, pages, container, onApply, onOpenNote, onDismiss,
 }: SelectionMarkupMenuProps) {
     const editor = useMarkupEditor(existing);
+    const [confirmDelete, setConfirmDelete] = useState(false);
+    const trash = useRef<HTMLButtonElement>(null);
     const [newColor, setNewColor] = useState(defaultAnnotationColor);
     const color = existing?.color ?? newColor;
     const style = existing && (existing.type === 'underline' ? 'underline' : 'highlight');
@@ -27,7 +29,19 @@ export function SelectionMarkupMenu({
     const noteLabel = existing?.type === 'note' || existing?.id === null ? '编辑笔记'
         : editor?.hasText ? '编辑备注' : '添加备注';
 
+    const draft = existing?.id === null;
+    const deleteLabel = draft ? '放弃草稿' : '删除标记';
+    const deletePrompt = draft ? '放弃这条笔记草稿？'
+        : editor?.hasUnsavedText ? '删除标记及备注？未保存的修改也会丢失。'
+        : editor?.hasText ? '删除标记及其备注？' : '删除这条标记？';
+
+    function cancelDelete() {
+        setConfirmDelete(false);
+        trash.current?.focus({preventScroll: true});
+    }
+
     function changeMarkup(change: MarkupChange) {
+        setConfirmDelete(false);
         // After a re-selection the native blue selection masks the new colour.
         window.getSelection()?.removeAllRanges();
         void editor?.change(change);
@@ -67,7 +81,12 @@ export function SelectionMarkupMenu({
             element.style.top = `${Math.max(6, Math.min(top, maxTop))}px`;
         };
         const escape = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') onDismiss();
+            if (event.key !== 'Escape' || event.isComposing) return;
+            if (confirmDelete) {
+                event.preventDefault();
+                event.stopPropagation();
+                cancelDelete();
+            } else onDismiss();
         };
         const outside = (event: PointerEvent) => {
             if (!element.contains(event.target as Node) && !container.contains(event.target as Node)) onDismiss();
@@ -77,15 +96,15 @@ export function SelectionMarkupMenu({
         observer.observe(container);
         observer.observe(element);
         container.addEventListener('scroll', place, {passive: true});
-        document.addEventListener('keydown', escape);
+        document.addEventListener('keydown', escape, confirmDelete);
         document.addEventListener('pointerdown', outside);
         return () => {
             observer.disconnect();
             container.removeEventListener('scroll', place);
-            document.removeEventListener('keydown', escape);
+            document.removeEventListener('keydown', escape, confirmDelete);
             document.removeEventListener('pointerdown', outside);
         };
-    }, [container, onDismiss, pages, selection]);
+    }, [container, onDismiss, pages, selection, confirmDelete]);
 
     return (
         <div ref={menu} className="selection-markup-menu" role="group" aria-label={existing ? '编辑标记' : '标注所选文本'}
@@ -122,10 +141,25 @@ export function SelectionMarkupMenu({
                         <NotebookPen size={15}/>写笔记
                     </button>
                 )}
+                {editor?.remove && (
+                    <button type="button" ref={trash} className="selection-delete" disabled={disabled}
+                            title={deleteLabel} aria-label={deleteLabel} aria-expanded={confirmDelete}
+                            onClick={() => setConfirmDelete(value => !value)}>
+                        <Trash2 size={15}/>
+                    </button>
+                )}
                 <button type="button" aria-label={existing ? '关闭标记工具' : '取消标注'} title="关闭 (Esc)" onClick={onDismiss}>
                     <X size={15}/>
                 </button>
             </div>
+            {confirmDelete && editor?.remove && (
+                <div className="selection-delete-confirm" role="group" aria-label={deletePrompt}>
+                    <span>{deletePrompt}</span>
+                    <button type="button" autoFocus onClick={cancelDelete} disabled={disabled}>取消</button>
+                    <button type="button" className="selection-delete" disabled={disabled}
+                            onClick={() => void editor.remove?.()}>{draft ? '确认放弃' : '确认删除'}</button>
+                </div>
+            )}
             {editor?.error && <div className="selection-markup-error" role="alert">{editor.error}</div>}
         </div>
     );

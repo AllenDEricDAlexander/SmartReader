@@ -1173,6 +1173,10 @@ export function ReaderApp({
         },
         [activeSession, toggleAnnotationTagForDocument],
     );
+    const handleDeleteAnnotation = useStableCallback(async (documentKey: string, id: AnnotationKey) => {
+        await deleteAnnotationForDocument(documentKey, id);
+        setAnnotationTarget(current => current?.documentKey === documentKey && current.id === id ? null : current);
+    });
     const handleChangeMarkup = useStableCallback(async (annotation: ReaderAnnotation, change: MarkupChange) => {
         if (annotation.documentKey !== activeDocumentKey) return;
         await updateAnnotationForDocument(annotation.documentKey, annotation, change);
@@ -1720,7 +1724,7 @@ export function ReaderApp({
                 closeToolWorkspace={closeToolWorkspace}
                 deleteBookmark={handleDeleteBookmark}
                 deleteManagedBookmarks={deleteManagedBookmarks}
-                deleteAnnotationForDocument={deleteAnnotationForDocument}
+                deleteAnnotationForDocument={handleDeleteAnnotation}
                 handleBrowserFileChange={handleBrowserFileChange}
                 handleImportBrowserFileChange={handleImportBrowserFileChange}
                 handleDrop={handleHomeDrop}

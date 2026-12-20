@@ -2,6 +2,7 @@ import {act, fireEvent, render, screen} from '@testing-library/react';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
+import {addDocumentSession, createEmptyDocumentState} from '../documents/documentSessionStore';
 import {NoteDrafts} from '../reader/annotations/NoteDrafts';
 import {type PdfRenderer, PdfViewerBridge} from './PdfViewerBridge';
 import {ViewerController} from './viewerController';
@@ -178,23 +179,28 @@ describe('PdfViewerBridge', () => {
         pdfJsMock.resetListeners();
     });
 
-    it('opens styling and remarks on the clicked fragment without creating a selection or following a drag', async () => {
+    async function renderMarkedPage(text: string | null = null) {
+        const {sessions} = addDocumentSession(createEmptyDocumentState(), {
+            kind: 'library', paperId: 'sample', name: 'sample.pdf',
+        });
+        const onDeleteAnnotation = vi.fn().mockResolvedValue(undefined);
         const onChangeMarkup = vi.fn().mockResolvedValue(undefined);
         const onOpenAnnotation = vi.fn();
         const onHighlightSelection = vi.fn();
         const area = {pageIndex: 0, top: 10, left: 10, width: 20, height: 3};
         const mark = {
             id: -7, documentKey: 'paper:sample', type: 'underline' as const, color: '#4ade80',
-            page: 1, areas: [area, {...area, pageIndex: 1}], quote: '跨页划线', text: null,
+            page: 1, areas: [area, {...area, pageIndex: 1}], quote: '跨页划线', text,
             createdAt: '2026-07-10', updatedAt: '2026-07-10',
         };
-        const {container} = render(
-            <NoteDrafts sessions={[]} onChangeMarkup={onChangeMarkup}>
-                <PdfViewerBridge source={{sessionId: 'sample', url: 'blob:sample'}} annotations={[mark]}
+        const view = (annotations: typeof mark[]) => (
+            <NoteDrafts sessions={sessions} onChangeMarkup={onChangeMarkup} onDeleteAnnotation={onDeleteAnnotation}>
+                <PdfViewerBridge source={{sessionId: 'sample', url: 'blob:sample'}} annotations={annotations}
                                  onProgressChange={vi.fn()} onOpenAnnotation={onOpenAnnotation}
                                  onHighlightSelection={onHighlightSelection}/>
-            </NoteDrafts>,
+            </NoteDrafts>
         );
+        const {container, rerender} = render(view([mark]));
         await flushMicrotasks();
         const page = document.createElement('div');
         page.className = 'page';
@@ -207,6 +213,39 @@ describe('PdfViewerBridge', () => {
         page.getBoundingClientRect = viewer.parentElement!.getBoundingClientRect = () => bounds;
         act(() => pdfJsMock.emit('pagerendered', {pageNumber: 2, source: {div: page}}));
         const point = {clientX: 100, clientY: 103};
+        return {mark, page, link, point, onChangeMarkup, onOpenAnnotation, onHighlightSelection,
+            onDeleteAnnotation, removeMark: () => rerender(view([]))};
+    }
+
+    it('confirms deleting the full mark from a second-page fragment and keeps a failed deletion retryable', async () => {
+        const {page, point, onDeleteAnnotation, onOpenAnnotation, removeMark} = await renderMarkedPage('我的备注');
+        const button = (name: string) => screen.getByRole('button', {name});
+        fireEvent.mouseDown(page, point);
+        fireEvent.mouseUp(page, point);
+        fireEvent.click(button('删除标记'));
+        expect(screen.getByText('删除标记及其备注？')).toBeVisible();
+        fireEvent.keyDown(document, {key: 'Escape'});
+        expect(screen.queryByText('确认删除')).toBeNull();
+        fireEvent.click(button('删除标记'));
+        fireEvent.click(button('取消'));
+        expect(onDeleteAnnotation).not.toHaveBeenCalled();
+
+        onDeleteAnnotation.mockRejectedValueOnce(new Error('write failed'));
+        fireEvent.click(button('删除标记'));
+        fireEvent.click(button('确认删除'));
+        await flushMicrotasks();
+        expect(screen.getByRole('alert')).toHaveTextContent('删除失败，请重试。');
+        fireEvent.click(button('确认删除'));
+        expect(button('确认删除')).toBeDisabled();
+        await flushMicrotasks();
+        expect(onDeleteAnnotation.mock.calls).toEqual([['paper:sample', -7], ['paper:sample', -7]]);
+        removeMark();
+        expect(screen.queryByRole('group', {name: '编辑标记'})).toBeNull();
+        expect(onOpenAnnotation).not.toHaveBeenCalled();
+    });
+
+    it('opens styling and remarks on the clicked fragment without creating a selection or following a drag', async () => {
+        const {mark, page, point, link, onOpenAnnotation, onHighlightSelection, onChangeMarkup} = await renderMarkedPage();
         fireEvent.mouseDown(link, point);
         fireEvent.mouseUp(link, point);
         fireEvent.mouseDown(page, {...point, clientX: 70});

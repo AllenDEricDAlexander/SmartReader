@@ -247,7 +247,7 @@ export function ReaderWorkspaceSwitch({
     }, [documents.sessions, readerAiTurns]);
 
     return (
-        <NoteDrafts sessions={documents.sessions} onChangeMarkup={handleChangeMarkup} onDiscardEmpty={deleteAnnotationForDocument}
+        <NoteDrafts sessions={documents.sessions} onChangeMarkup={handleChangeMarkup} onDeleteAnnotation={deleteAnnotationForDocument}
                     target={activeWorkspace === 'reader' && sidebarOpen ? selectedAnnotation : null}>
             {settingsOpen || activeWorkspace === 'settings' ? (
                 <div className="settings-tab-panel" hidden={activeWorkspace !== 'settings'}>
