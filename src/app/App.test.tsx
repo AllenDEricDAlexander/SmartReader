@@ -33,6 +33,8 @@ function TestPdfRenderer({
                              fileUrl,
                              onPageChange,
                              onHighlightSelection,
+                             onOpenAnnotation,
+                             annotations,
                          }: Parameters<PdfRenderer>[0]) {
     useEffect(() => {
         if (fileUrl === 'blob:progress-sync' || fileUrl === 'blob:toolbar' || fileUrl === 'blob:search-clear') {
@@ -43,6 +45,8 @@ function TestPdfRenderer({
     return (
         <div>
             PDF {fileUrl}
+            {annotations[0]?.id != null &&
+                <button onClick={() => onOpenAnnotation?.(annotations[0].id!)}>模拟添加备注</button>}
             {/* Stands in for the markup menu the real viewer shows on a text selection. */}
             {selectionKinds.map((kind) => (
                 <button
@@ -2216,6 +2220,16 @@ describe('App', () => {
                     }),
                 );
             });
+
+            fireEvent.click(await screen.findByText('模拟添加备注'));
+            const editor = await screen.findByLabelText('标记备注');
+            expect(editor).toHaveFocus();
+            fireEvent.change(editor, {target: {value: '保留原标记'}});
+            fireEvent.click(screen.getByRole('button', {name: '保存备注'}));
+            await waitFor(() => expect(persistence.saveAnnotation).toHaveBeenLastCalledWith(
+                expect.objectContaining({id: 7, type: expectedType, color: '#4ade80', text: '保留原标记'}),
+            ));
+            expect(persistence.saveAnnotation).toHaveBeenCalledTimes(2);
         },
     );
 

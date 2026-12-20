@@ -32,7 +32,7 @@ import {ImportWorkspace} from '../workspaces/ImportWorkspace';
 import {LibraryCompareWorkspace} from '../workspaces/LibraryCompareWorkspace';
 import {useResearch} from './ResearchContext';
 import type {AppWorkspace} from './appTypes';
-import {NoteDrafts} from '../reader/annotations/NoteDrafts';
+import {type ChangeMarkup, NoteDrafts} from '../reader/annotations/NoteDrafts';
 import {ReaderWorkspaceView} from './ReaderWorkspaceView';
 
 type AppVersion = {
@@ -99,6 +99,7 @@ type ReaderWorkspaceSwitchProps = {
     handleImportBrowserFileChange(event: ChangeEvent<HTMLInputElement>): void;
     handleDrop(event: DragEvent<HTMLElement>): void | Promise<void>;
     handleHomePathDrop?(paths: string[]): void | Promise<void>;
+    handleChangeMarkup?: ChangeMarkup;
     handleSaveAnnotationNote(annotation: ReaderAnnotation, text: string): void | Promise<void>;
     handleSavePreferences(preferences: ReaderPreferences): Promise<void>;
     handleToggleActiveFavorite(): void;
@@ -199,6 +200,7 @@ export function ReaderWorkspaceSwitch({
                                           handleImportBrowserFileChange,
                                           handleDrop,
                                           handleHomePathDrop,
+                                          handleChangeMarkup,
                                           handleSaveAnnotationNote,
                                           handleSavePreferences,
                                           handleToggleActiveFavorite,
@@ -245,7 +247,7 @@ export function ReaderWorkspaceSwitch({
     }, [documents.sessions, readerAiTurns]);
 
     return (
-        <NoteDrafts sessions={documents.sessions} onDiscardEmpty={deleteAnnotationForDocument}
+        <NoteDrafts sessions={documents.sessions} onChangeMarkup={handleChangeMarkup} onDiscardEmpty={deleteAnnotationForDocument}
                     target={activeWorkspace === 'reader' && sidebarOpen ? selectedAnnotation : null}>
             {settingsOpen || activeWorkspace === 'settings' ? (
                 <div className="settings-tab-panel" hidden={activeWorkspace !== 'settings'}>

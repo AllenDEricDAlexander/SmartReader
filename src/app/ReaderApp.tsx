@@ -41,7 +41,7 @@ import type {ReaderTheme} from '../preferences/preferencesModels';
 import {ThemeSwitcher} from '../preferences/ThemeSwitcher';
 import type {SettingsSection} from '../settings/SettingsWorkspace';
 import type {Tag} from '../tags/tagModels';
-import {annotationKey, type AnnotationKey, type AnnotationTarget, type Bookmark, type ReaderAnnotation} from '../annotations/annotationModels';
+import {annotationKey, isNote, type MarkupChange, type AnnotationKey, type AnnotationTarget, type Bookmark, type ReaderAnnotation} from '../annotations/annotationModels';
 import {useDocumentOpening} from '../reader/hooks/useDocumentOpening';
 import {useReaderCommands} from '../reader/hooks/useReaderCommands';
 import {useStableCallback} from '../reader/hooks/useStableCallback';
@@ -970,8 +970,10 @@ export function ReaderApp({
         try {
             const saved = await operation;
             if (request !== annotationRequest.current || !saved || saved.documentKey !== activeDocumentKey) return;
-            if (saved.type === 'note') selectAnnotation(saved.documentKey, annotationKey(saved), false);
-            else if (sidebarOpen) setAnnotationTarget({documentKey: saved.documentKey, id: annotationKey(saved), locate: false});
+            if (saved.type === 'note' || saved.id === null) selectAnnotation(saved.documentKey, annotationKey(saved), false);
+            else if (sidebarOpen) setAnnotationTarget({
+                documentKey: saved.documentKey, id: annotationKey(saved), locate: false, focusEditor: false,
+            });
         } catch (error) {
             if (request === annotationRequest.current) setAppError(errorMessage(error));
         }
@@ -1171,16 +1173,20 @@ export function ReaderApp({
         },
         [activeSession, toggleAnnotationTagForDocument],
     );
+    const handleChangeMarkup = useStableCallback(async (annotation: ReaderAnnotation, change: MarkupChange) => {
+        if (annotation.documentKey !== activeDocumentKey) return;
+        await updateAnnotationForDocument(annotation.documentKey, annotation, change);
+    });
     const handleSaveAnnotationNote = useCallback(
         async (annotation: ReaderAnnotation, text: string) => {
-            if (!activeSession || annotation.documentKey !== activeSession.documentKey || annotation.type !== 'note') return;
+            if (!activeSession || annotation.documentKey !== activeSession.documentKey) return;
             if (annotation.id !== null) {
                 await updateAnnotationForDocument(annotation.documentKey, annotation, {text});
                 return;
             }
             const {page, areas, color, quote, tagIds} = annotation;
             const saved = await saveAnnotationForActiveDocument({
-                type: 'note', page, areas, color, quote, text, ...(tagIds?.length ? {tagIds} : {}),
+                type: annotation.type, page, areas, color, quote, text, ...(tagIds?.length ? {tagIds} : {}),
             }, annotation);
             if (saved?.id == null) return;
             setAnnotationTarget(current => current?.documentKey === saved.documentKey && current.id === annotationKey(annotation)
@@ -1599,7 +1605,7 @@ export function ReaderApp({
                 </Suspense>
             )
             : research && homeSidebarPage === 'notes' ? <AnnotationManagerWorkspace title="笔记管理"
-                                                                                    annotations={displayAnnotations.filter((annotation) => annotation.type === 'note')}
+                                                                                    annotations={displayAnnotations.filter(isNote)}
                                                                                     exportSources={noteExportSources}
                                                                                     onExportNotes={(sources) => exportDocumentNotesPdf(research.library, persistence, sources).catch((failure: unknown) => {
                                                                                         reportExportError(failure);
@@ -1719,6 +1725,7 @@ export function ReaderApp({
                 handleImportBrowserFileChange={handleImportBrowserFileChange}
                 handleDrop={handleHomeDrop}
                 handleHomePathDrop={handleHomePathDrop}
+                handleChangeMarkup={handleChangeMarkup}
                 handleSaveAnnotationNote={handleSaveAnnotationNote}
                 handleSavePreferences={handleSavePreferences}
                 handleToggleActiveFavorite={handleToggleActiveFavorite}

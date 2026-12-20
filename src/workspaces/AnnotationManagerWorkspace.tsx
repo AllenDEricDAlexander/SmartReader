@@ -1,5 +1,6 @@
 import {ArrowUpRight, ChevronDown, Download, FileText, Highlighter, NotebookPen, Search, Underline, X} from 'lucide-react';
 import {type CSSProperties, useEffect, useId, useMemo, useRef, useState} from 'react';
+import {isNote} from '../annotations/annotationModels';
 import type {NotesExportSource} from '../library/exportPaperNotes';
 import {BookList} from '../components/book-list/BookList';
 import {formatDateTime, formatShortDate} from '../home/homeDisplayUtils';
@@ -63,7 +64,7 @@ export function AnnotationManagerWorkspace({
 
     const groups = useMemo(() => {
         const filtered = annotations.filter(annotation =>
-            (notesOnly || filter === 'all' || annotation.type === filter) &&
+            (notesOnly || filter === 'all' || annotation.type === filter || (filter === 'note' && isNote(annotation))) &&
             matchesSearch(query, [
                 annotation.text, annotation.quote, documentName(annotation), annotation.documentPath,
                 annotationKinds[annotation.type]?.label, `第 ${annotation.page} 页`, `第${annotation.page}页`,

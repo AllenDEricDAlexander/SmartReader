@@ -1,6 +1,6 @@
 import {BookMarked} from 'lucide-react';
 import {useLayoutEffect, useMemo, useState} from 'react';
-import {annotationKey, type AnnotationKey, type AnnotationTarget, type Bookmark, type ReaderAnnotation} from '../../annotations/annotationModels';
+import {annotationKey, isNote, type AnnotationKey, type AnnotationTarget, type Bookmark, type ReaderAnnotation} from '../../annotations/annotationModels';
 import type {Tag} from '../../tags/tagModels';
 import {AnnotationList} from './AnnotationList';
 import {AnnotationToolbar} from './AnnotationToolbar';
@@ -25,7 +25,7 @@ type AnnotationPanelProps = {
 };
 
 function matchesFilter(item: ReaderAnnotation, filter: string) {
-    return filter === 'all' || item.type === filter ||
+    return filter === 'all' || item.type === filter || (filter === 'note' && isNote(item)) ||
         (filter.startsWith('tag:') && item.tagIds?.includes(Number(filter.slice(4))));
 }
 
@@ -47,7 +47,7 @@ export function AnnotationPanel({
         if (!target || !selected) return;
         setBookmarksOpen(false);
         setFilter(current => matchesFilter(selected, current) ? current : 'all');
-    }, [target, selected?.type]);
+    }, [target, selected?.type, selected?.text]);
 
     const filtered = useMemo(() => annotations.filter(item => matchesFilter(item, filter))
         .sort((a, b) => a.page - b.page

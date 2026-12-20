@@ -24,22 +24,23 @@ export function AnnotationDetail({
     const text = draft?.text ?? annotation.text ?? '';
     const pending = annotation.id === null;
     const dirty = pending ? Boolean(text.trim()) : text !== (annotation.text ?? '');
-    const editable = annotation.type === 'note';
+    const note = annotation.type === 'note' || pending;
+    const saveLabel = note ? '保存笔记' : '保存备注';
     const copyText = text || annotation.quote;
     const busy = Boolean(draft?.busy);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const error = draft?.error;
     const [notice, setNotice] = useState('');
-    const saveStatus = dirty ? '未保存' : pending ? '草稿' : editable ? '已保存' : '';
+    const saveStatus = dirty ? '未保存' : pending ? '草稿' : note || annotation.text ? '已保存' : '';
     const status = busy ? '处理中…' : notice || saveStatus;
     const editor = useRef<HTMLTextAreaElement>(null);
     const detail = useRef<HTMLDivElement>(null);
-    const label = editable ? (annotation.quote ? '笔记' : '页面笔记') : annotation.type === 'underline' ? '下划线' : '高亮';
+    const label = annotation.type === 'note' ? (annotation.quote ? '笔记' : '页面笔记') : annotation.type === 'underline' ? '下划线' : '高亮';
 
     useLayoutEffect(() => {
         setConfirmDelete(false);
         detail.current?.scrollIntoView?.({block: 'nearest'});
-        (editor.current ?? detail.current)?.focus({preventScroll: true});
+        if (target.focusEditor !== false) editor.current?.focus({preventScroll: true});
     }, [target]);
 
     useLayoutEffect(() => {
@@ -71,7 +72,7 @@ export function AnnotationDetail({
             await onSaveNote(annotation, text);
             drafts.change(annotation, undefined, text);
             setNotice('已保存');
-        }, '笔记保存失败，内容已保留，请重试。');
+        }, note ? '笔记保存失败，内容已保留，请重试。' : '备注保存失败，内容已保留，请重试。');
     }
 
     function collapse() {
@@ -97,26 +98,24 @@ export function AnnotationDetail({
                 </button>
             </div>
             {annotation.quote && <blockquote className="annotation-quote" tabIndex={0}>{annotation.quote}</blockquote>}
-            {editable ? (
-                <textarea ref={editor} className="annotation-note-field" aria-label="Annotation note"
-                          readOnly={pending && busy} value={text} placeholder="记下你的想法…" rows={3}
-                          onChange={event => {
-                              const value = event.target.value;
-                              drafts.change(annotation, !busy && value === (annotation.text ?? '') ? undefined : value);
-                              setNotice('');
-                          }}
-                          onKeyDown={event => {
-                              if (event.nativeEvent.isComposing) return;
-                              if ((event.metaKey || event.ctrlKey) && (event.key === 'Enter' || event.key.toLowerCase() === 's')) {
-                                  event.stopPropagation();
-                                  event.preventDefault();
-                                  save();
-                              } else if (event.key === 'Escape') {
-                                  event.stopPropagation();
-                                  collapse();
-                              }
-                          }}/>
-            ) : annotation.text && <p className="annotation-body">{annotation.text}</p>}
+            <textarea ref={editor} className="annotation-note-field" aria-label={note ? 'Annotation note' : '标记备注'}
+                      readOnly={pending && busy} value={text} placeholder={note ? '记下你的想法…' : '为这段原文添加备注…'} rows={3}
+                      onChange={event => {
+                          const value = event.target.value;
+                          drafts.change(annotation, !busy && value === (annotation.text ?? '') ? undefined : value);
+                          setNotice('');
+                      }}
+                      onKeyDown={event => {
+                          if (event.nativeEvent.isComposing) return;
+                          if ((event.metaKey || event.ctrlKey) && (event.key === 'Enter' || event.key.toLowerCase() === 's')) {
+                              event.stopPropagation();
+                              event.preventDefault();
+                              save();
+                          } else if (event.key === 'Escape') {
+                              event.stopPropagation();
+                              collapse();
+                          }
+                      }}/>
             {tags.length > 0 && <TagPicker tags={tags} selectedTagIds={annotation.tagIds ?? []} disabled={busy}
                                          onToggleTag={(tag, selected) => perform(() => onToggleTag(annotation, tag, selected),
                                              '标签更新失败，请重试。')}/>}
@@ -143,8 +142,8 @@ export function AnnotationDetail({
                                 setConfirmDelete(true);
                             }}><Trash2 size={14}/></button>
                     <span role="status">{status}</span>
-                    {editable && <button type="button" className="primary-action" title="保存笔记 (⌘ / Ctrl + Enter)"
-                                         disabled={!dirty || busy} onClick={save}>保存笔记</button>}
+                    <button type="button" className="primary-action" title={`${saveLabel} (⌘ / Ctrl + Enter)`}
+                            disabled={!dirty || busy} onClick={save}>{saveLabel}</button>
                 </div>
             )}
             {error && <p className="annotation-error" role="alert">{error}</p>}
