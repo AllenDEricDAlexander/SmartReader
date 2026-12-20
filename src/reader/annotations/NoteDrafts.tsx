@@ -1,9 +1,11 @@
 import {createContext, type ReactNode, useContext, useEffect, useRef, useState} from 'react';
-import {annotationKey, type AnnotationTarget, type ReaderAnnotation} from '../../annotations/annotationModels';
+import {annotationKey, type AnnotationTarget, type MarkupChange, type ReaderAnnotation} from '../../annotations/annotationModels';
 import type {DocumentSession} from '../../documents/documentModels';
 
 type Draft = {documentKey: string; text?: string; busy?: boolean; error?: string};
+export type ChangeMarkup = (annotation: ReaderAnnotation, change: MarkupChange) => Promise<void>;
 type Drafts = {
+    onChangeMarkup?: ChangeMarkup;
     read(note: ReaderAnnotation): Draft | undefined;
     change(note: ReaderAnnotation, text: string | undefined, ifUnchanged?: string): void;
     perform(note: ReaderAnnotation, operation: () => void | Promise<void>, failure: string): Promise<void>;
@@ -18,10 +20,11 @@ type NoteDraftsProps = {
     sessions: DocumentSession[];
     children: ReactNode;
     target?: AnnotationTarget | null;
+    onChangeMarkup?: ChangeMarkup;
     onDiscardEmpty?(documentKey: string, key: string): void;
 };
 
-export function NoteDrafts({sessions, children, target, onDiscardEmpty}: NoteDraftsProps) {
+export function NoteDrafts({sessions, children, target, onDiscardEmpty, onChangeMarkup}: NoteDraftsProps) {
     const [drafts, setDrafts] = useState(new Map<string, Draft>());
     const running = useRef(new Set<string>());
     const previous = useRef(target);
@@ -56,6 +59,7 @@ export function NoteDrafts({sessions, children, target, onDiscardEmpty}: NoteDra
     }
 
     const value: Drafts = {
+        onChangeMarkup,
         read: note => drafts.get(keyOf(note)),
         change(note, text, ifUnchanged) {
             update(note, draft => ifUnchanged !== undefined && draft.text !== ifUnchanged
@@ -84,4 +88,18 @@ export function useNoteDrafts() {
     const drafts = useContext(DraftContext);
     if (!drafts) throw new Error('NoteDrafts is required to edit reader notes');
     return drafts;
+}
+
+// The floating toolbar and sidebar share one write lock per annotation.
+export function useMarkupEditor(annotation?: ReaderAnnotation) {
+    const drafts = useContext(DraftContext);
+    const save = drafts?.onChangeMarkup;
+    if (!drafts || !annotation || !save) return;
+    const draft = drafts.read(annotation);
+    return {
+        busy: draft?.busy,
+        error: draft?.error,
+        hasText: Boolean((draft?.text ?? annotation.text)?.trim()),
+        change: (update: MarkupChange) => drafts.perform(annotation, () => save(annotation, update), '标记修改失败，请重试。'),
+    };
 }

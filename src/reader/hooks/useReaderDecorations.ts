@@ -200,7 +200,14 @@ export function useReaderDecorations({
     );
 
     const updateAnnotationForDocument = useCallback(
-        async (documentKey: string, annotation: ReaderAnnotation, updates: Partial<ReaderAnnotation>) => {
+        async (documentKey: string, annotation: ReaderAnnotation, updates: Partial<Pick<ReaderAnnotation, 'type' | 'color' | 'text'>>) => {
+            // Styling an unsaved note must not create an empty persisted copy.
+            if (annotation.id === null) {
+                const styled = {...annotation, ...updates};
+                changeAnnotations(documentKey, items => items.map(item =>
+                    annotationKey(item) === annotationKey(annotation) ? styled : item));
+                return styled;
+            }
             const privacy = privacyVersions.current.get(documentKey) ?? 0;
             const {tagIds: _tagIds, ...annotationWithoutTags} = annotation;
             const saved = await persistence.saveAnnotation({

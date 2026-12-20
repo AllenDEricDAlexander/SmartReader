@@ -51,6 +51,12 @@ export type ReaderAnnotation = {
     updatedAt: string;
 };
 
+export type MarkupChange = {type: 'highlight' | 'underline'} | {color: string};
+
+export function isNote(item: Pick<ReaderAnnotation, 'type' | 'text'>) {
+    return item.type === 'note' || Boolean(item.text?.trim());
+}
+
 /** Saved annotations use a numeric id. A new note has no database id until
  * the first explicit save and is identified within its document by creation time. */
 export type AnnotationKey = number | string;
@@ -61,4 +67,5 @@ export type AnnotationTarget = {
     documentKey: string;
     id: AnnotationKey;
     locate: boolean;
+    focusEditor?: boolean;
 };

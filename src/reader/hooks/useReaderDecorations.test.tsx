@@ -280,6 +280,30 @@ describe('selection annotations', () => {
         return {result, saveAnnotation, listAnnotations, records};
     }
 
+    it('keeps draft styling local, then updates the whole saved mark by id without losing tags or text', async () => {
+        const {result, records, saveAnnotation} = setup();
+        const key = activeSession.documentKey;
+        await act(async () => {
+            const draft = await result.current.beginNote(selection);
+            await result.current.updateAnnotationForDocument(key, draft!, {type: 'underline'});
+        });
+        expect(saveAnnotation).not.toHaveBeenCalled();
+        const [styled] = result.current.annotationsByDocument[key];
+        expect(styled).toMatchObject({id: null, type: 'underline'});
+        await act(async () => {
+            const saved = await result.current.saveAnnotationForActiveDocument({
+                ...selection, type: styled.type, text: '留在原文上', tagIds: [3],
+            }, styled);
+            const highlight = await result.current.updateAnnotationForDocument(key, saved!, {type: 'highlight'});
+            await result.current.updateAnnotationForDocument(key, highlight!, {color: '#4ade80'});
+        });
+        expect(records.size).toBe(1);
+        expect(records.get(1)).toMatchObject({
+            ...selection, type: 'highlight', text: '留在原文上', tagIds: [3], color: '#4ade80', createdAt: styled.createdAt,
+        });
+        expect(result.current.annotationsByDocument[key]).toEqual([records.get(1)]);
+    });
+
     it('reuses the original id, text, tags and colour after reselecting a saved note', async () => {
         const {result, records, saveAnnotation} = setup();
         const original = {...selection, documentKey: activeSession.documentKey, id: 8, text: '我的理解',
