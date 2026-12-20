@@ -1,52 +1,520 @@
-.notes-export-panel {
+.tool-workspace.annotation-manager {
+    --annotation-manager-width: 880px;
+    --annotation-manager-gutter: clamp(20px, 2.7vw, 36px);
+    --annotation-manager-serif: "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    background: var(--sr-surface);
+    color: var(--sr-text);
+    font-size: 13px;
+}
+
+:root:not([data-theme="dark"], [data-theme="eye-care"]) :is(.annotation-manager, .app-shell:has(.annotation-manager) :is(.home-sidebar, .home-top-bar)) {
+    --sr-text-muted: #53637a;
+}
+
+:root[data-theme="dark"] :is(.annotation-manager, .app-shell:has(.annotation-manager) :is(.home-sidebar, .home-top-bar)) {
+    --sr-text-muted: #acb9cc;
+    --sr-primary-fill: #2563d9;
+}
+
+:root[data-theme="eye-care"] :is(.annotation-manager, .app-shell:has(.annotation-manager) :is(.home-sidebar, .home-top-bar)) {
+    --sr-text-muted: #345640;
+}
+
+.annotation-manager :is(button, input, select):focus-visible {
+    outline: 2px solid var(--sr-primary);
+    outline-offset: 2px;
+}
+
+.annotation-manager svg {
+    flex-shrink: 0;
+}
+
+.annotation-manager-header {
+    min-width: 0;
+    min-height: 64px;
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px var(--annotation-manager-gutter);
+    border-bottom: 1px solid var(--sr-border);
+}
+
+.annotation-manager-header h1 {
+    margin: 0;
+    color: var(--sr-text-strong);
+    font: 700 23px/1.3 var(--annotation-manager-serif);
+    white-space: nowrap;
+}
+
+.annotation-manager-actions {
+    display: flex;
+    align-items: center;
     gap: 10px;
 }
 
-.notes-export-panel .muted-copy {
-    margin: 0;
-}
-
-.notes-export-panel > button {
-    padding: 0 12px;
-}
-
-.notes-export-panel > [role="status"], .notes-export-panel > [role="alert"] {
-    margin: 0;
+.annotation-manager-actions button {
+    padding: 6px 10px;
     font-size: 12px;
+    white-space: nowrap;
 }
 
-.notes-export-panel > [role="alert"] {
-    color: var(--sr-danger-text, #b91c1c);
+.annotation-manager-export-toggle {
+    border-color: var(--sr-border-strong);
 }
 
-.notes-export-list {
-    display: grid;
-    gap: 3px;
+.annotation-manager-export-toggle > svg:last-child {
+    color: var(--sr-text-muted);
+    transition: transform 160ms ease;
+}
+
+.annotation-manager-export-toggle[aria-expanded="true"] {
+    color: var(--sr-primary-text);
+    border-color: var(--sr-primary-border);
+    background: var(--sr-primary-soft);
+}
+
+.annotation-manager-export-toggle[aria-expanded="true"] > svg:last-child {
+    transform: rotate(180deg);
+}
+
+.annotation-manager-actions .annotation-manager-close {
+    width: 32px;
+    padding: 0;
+    background: transparent;
+    border-color: transparent;
+    color: var(--sr-text-muted);
+}
+
+.annotation-manager-toolbar {
+    min-width: 0;
+    border-bottom: 1px solid var(--sr-border);
+    padding: 12px var(--annotation-manager-gutter);
+}
+
+.annotation-manager-toolbar-content,
+.annotation-manager-content {
     width: 100%;
-    max-height: 220px;
-    overflow: auto;
+    max-width: var(--annotation-manager-width);
+    margin-inline: auto;
 }
 
-.notes-export-list label {
+.annotation-manager-toolbar-content {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
+    gap: 12px;
+}
+
+.annotation-manager-search {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
     gap: 8px;
-    padding: 6px 4px;
+    min-width: 0;
+    max-width: 460px;
+    min-height: 34px;
+    padding: 0 10px;
+    background: var(--sr-surface);
+    color: var(--sr-text-muted);
+    border: 1px solid var(--sr-border-strong);
+    border-radius: 8px;
+}
+
+.annotation-manager-search:focus-within {
+    border-color: var(--sr-primary);
+    box-shadow: 0 0 0 2px var(--sr-primary-soft);
+}
+
+.annotation-manager-search input {
+    min-width: 0;
+    width: 100%;
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--sr-text);
+    font-size: 13px;
+    outline: none !important;
+}
+
+.annotation-manager-search input::placeholder {
+    color: var(--sr-text-muted);
+}
+
+.annotation-manager-filter {
+    min-height: 34px;
+    max-width: 140px;
+    padding: 0 10px;
+    border: 1px solid var(--sr-border-strong);
+    border-radius: 8px;
+    background: var(--sr-surface);
+    color: var(--sr-text);
     font-size: 12px;
+}
+
+.annotation-manager-count {
+    flex: 0 0 auto;
+    margin-left: auto;
+    white-space: nowrap;
+    color: var(--sr-text-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.annotation-manager-scroll {
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    scrollbar-gutter: stable;
+    padding: 22px var(--annotation-manager-gutter) 28px;
+}
+
+.annotation-manager-groups {
+    display: grid;
+    gap: 25px;
+}
+
+.annotation-manager-document {
+    min-width: 0;
+}
+
+.annotation-manager-document-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--sr-border-strong);
+    color: var(--sr-text-muted);
+}
+
+.annotation-manager-document-heading h2 {
+    min-width: 0;
+    margin: 0;
+    color: var(--sr-text-strong);
+    overflow-wrap: anywhere;
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1.5;
+}
+
+.annotation-manager-document-heading > span {
+    flex-shrink: 0;
+    margin-left: auto;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.annotation-manager-entry {
+    min-width: 0;
+    display: grid;
+    gap: 7px;
+    padding: 16px 0 12px;
+    border-bottom: 1px solid var(--sr-border);
+}
+
+.annotation-manager-entry-header,
+.annotation-manager-entry-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.annotation-manager-entry-header {
+    justify-content: space-between;
+}
+
+.annotation-manager-entry-meta {
+    flex-wrap: wrap;
+    min-width: 0;
+    line-height: 1.5;
+    color: var(--sr-text-muted);
+    font-size: 12px;
+}
+
+.annotation-manager-entry-meta > :is(span, time) {
+    white-space: nowrap;
+}
+
+.annotation-manager-kind {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.annotation-manager-open {
+    flex-shrink: 0;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--sr-primary-text);
+    min-height: 28px;
+    padding: 3px 6px 3px 10px;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 550;
+    white-space: nowrap;
+}
+
+.annotation-manager-open:disabled {
+    color: var(--sr-text-muted);
+    opacity: 1;
+}
+
+.annotation-manager-note,
+.annotation-manager-quote,
+.annotation-manager-blank {
+    margin: 0;
+    color: var(--sr-text);
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
 
-.notes-export-list input {
-    flex-shrink: 0;
-    margin-top: 2px;
-    accent-color: var(--sr-primary);
+.annotation-manager-note {
+    font-size: 14px;
+    line-height: 1.65;
+    font-weight: 500;
 }
 
-.notes-export-list small {
-    display: block;
-    margin-top: 2px;
+.annotation-manager-quote,
+.annotation-manager-entry:not(:has(.annotation-manager-quote)) .annotation-manager-note {
+    border-left: 2px solid var(--annotation-ink, var(--sr-border-strong));
+    padding-left: 10px;
+}
+
+.annotation-manager-quote {
+    color: var(--sr-text-secondary);
+    font-family: var(--annotation-manager-serif);
+    font-size: 15px;
+    line-height: 1.65;
+}
+
+.annotation-manager-blank {
     color: var(--sr-text-muted);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.annotation-manager-empty {
+    margin: 0;
+    padding: 30px 0;
+    color: var(--sr-text-muted);
+    font-size: 13px;
+    line-height: 1.65;
+    text-align: center;
+}
+
+.annotation-manager-status,
+.annotation-manager-error {
+    margin: 0 0 16px;
+    padding: 10px 12px;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    line-height: 1.6;
+    border-radius: var(--sr-radius-sm);
+}
+
+.annotation-manager-status {
+    background: var(--sr-success-soft);
+    color: var(--sr-success-text);
+}
+
+.annotation-manager-error {
+    background: var(--sr-danger-soft);
+    color: var(--sr-danger-text);
+}
+
+.notes-export-panel {
+    min-width: 0;
+    display: grid;
+    gap: 10px;
+    margin-bottom: 24px;
+    padding: 16px 18px;
+    border: 1px solid var(--sr-border-strong);
+    border-radius: var(--sr-radius);
+    background: var(--sr-surface-muted);
+}
+
+.notes-export-panel[hidden] {
+    display: none;
+}
+
+.notes-export-heading,
+.notes-export-controls,
+.notes-export-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.notes-export-heading h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 1.5;
+}
+
+.notes-export-heading > span {
+    color: var(--sr-text-muted);
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.notes-export-description,
+.notes-export-notice {
+    margin: 0;
+    color: var(--sr-text-secondary);
+    font-size: 12px;
+    line-height: 1.65;
+}
+
+.notes-export-notice {
+    color: var(--sr-text-muted);
+}
+
+.notes-export-controls {
+    flex-wrap: wrap;
+}
+
+.notes-export-search {
+    max-width: 340px;
+}
+
+.notes-export-controls > button,
+.notes-export-actions > button {
+    padding: 0 12px;
+    font-size: 12px;
+}
+
+.notes-export-actions {
+    justify-content: flex-end;
+}
+
+.notes-export-actions > button {
+    flex-shrink: 0;
+}
+
+.notes-export-actions > :is(.annotation-manager-error, .annotation-manager-status) {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    padding: 6px 8px;
+}
+
+.notes-export-panel .annotation-manager-error,
+.notes-export-panel .annotation-manager-empty {
+    margin: 0;
+}
+
+.notes-export-panel .annotation-manager-empty {
+    padding: 14px 0;
+    text-align: left;
+}
+
+.notes-export-list {
+    min-width: 0;
+    max-height: min(28vh, 220px);
+    overflow: auto;
+    border-radius: var(--sr-radius-sm);
+    border: 1px solid var(--sr-border-strong);
+    background: var(--sr-surface);
+}
+
+.notes-export-list .book-list-table-wrap {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.notes-export-list .book-list-table {
+    table-layout: fixed;
+}
+
+.notes-export-list .book-list-name-content {
+    flex: 1 1 auto;
+    cursor: pointer;
+}
+
+.notes-export-list .book-list-pdf {
+    width: 24px;
+    height: 27px;
+    background: var(--sr-surface-muted);
+    color: var(--sr-text-muted);
+    box-shadow: none;
+}
+
+.notes-export-list .book-list-name-content small {
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.notes-export-list input[type="checkbox"] {
+    cursor: pointer;
+}
+
+@media (max-height: 640px) {
+    .annotation-manager-header {
+        min-height: 54px;
+        padding-block: 9px;
+    }
+
+    .annotation-manager-toolbar {
+        padding-block: 8px;
+    }
+
+    .annotation-manager-scroll {
+        padding-top: 16px;
+    }
+
+    .notes-export-panel {
+        gap: 8px;
+        padding: 12px 14px;
+    }
+
+    .notes-export-list {
+        max-height: 22vh;
+    }
+}
+
+@media (max-width: 640px) {
+    .tool-workspace.annotation-manager {
+        --annotation-manager-gutter: 14px;
+    }
+
+    .annotation-manager-toolbar-content {
+        gap: 8px;
+        flex-wrap: wrap;
+    }
+
+    .annotation-manager-search {
+        flex-basis: 200px;
+        max-width: none;
+    }
+
+    .annotation-manager-header h1 {
+        font-size: 20px;
+    }
+
+    .annotation-manager-actions {
+        gap: 4px;
+    }
+
+    .annotation-manager-entry-header,
+    .annotation-manager-entry-meta {
+        gap: 6px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .annotation-manager button,
+    .annotation-manager-export-toggle > svg:last-child {
+        transition: none;
+    }
+}
+
+/* The shared app navigation frames the notes manager in all three themes. */
+.app-shell:has(.annotation-manager) .home-nav-heading,
+.app-shell:has(.annotation-manager) .global-search-trigger input::placeholder {
+    color: var(--sr-text-muted);
+    opacity: 1;
 }

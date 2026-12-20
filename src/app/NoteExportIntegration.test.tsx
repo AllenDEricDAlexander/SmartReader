@@ -47,6 +47,7 @@ describe('note export integration', () => {
         render(<App research={{library, ai}} persistence={persistence}
                     bridge={{openNativePdf: vi.fn(), readDesktopPdf: vi.fn()}}/>);
         fireEvent.click(screen.getByRole('button', {name: '笔记管理'}));
+        fireEvent.click(await screen.findByRole('button', {name: '导出笔记 PDF'}));
         fireEvent.click(await screen.findByRole('checkbox', {name: '选择导出 认知研究'}));
         fireEvent.click(await screen.findByRole('checkbox', {name: '选择导出 old.pdf'}));
         fireEvent.click(screen.getByRole('button', {name: '导出笔记 PDF（2）'}));
@@ -73,6 +74,7 @@ describe('note export integration', () => {
         render(<App research={{library, ai}} persistence={createPersistenceApi(invoke)}
                     bridge={{openNativePdf: vi.fn(), readDesktopPdf: vi.fn()}}/>);
         fireEvent.click(screen.getByRole('button', {name: '笔记管理'}));
+        fireEvent.click(await screen.findByRole('button', {name: '导出笔记 PDF'}));
         fireEvent.click(await screen.findByRole('checkbox', {name: '选择导出 认知研究'}));
         fireEvent.click(screen.getByRole('button', {name: '导出笔记 PDF（1）'}));
         fireEvent.click(screen.getByRole('button', {name: '我的文献'}));
