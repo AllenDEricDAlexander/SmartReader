@@ -8,8 +8,10 @@ import {
 import {EventBus, PDFFindController, PDFLinkService, PDFViewer,} from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import {type CSSProperties, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,} from 'react';
-import {createPortal} from 'react-dom';
-import {annotationColors, defaultAnnotationColor, type ReaderAnnotation,} from '../annotations/annotationModels';
+import {PdfHighlights} from './PdfHighlights';
+import {annotationKey, type AnnotationKey, type AnnotationTarget, type ReaderAnnotation} from '../annotations/annotationModels';
+import {noteAtPoint} from '../annotations/annotationAnchors';
+import {SelectionMarkupMenu} from './SelectionMarkupMenu';
 import {pdfDocumentAssets} from '../platform/pdfAssets';
 import {PdfPasswordPrompt} from './PdfPasswordPrompt';
 import {loadPdfOutline, type PdfOutlineDocument} from './pdfOutline';
@@ -26,7 +28,6 @@ import {
     type ViewerProgress,
     type ViewerRestoreState,
     type ViewerSearchState,
-    type ViewerSelectionKind,
     type ViewerSource,
 } from './viewerTypes';
 import {maxZoom, minZoom} from './zoomLevels';
@@ -46,6 +47,8 @@ type PdfBridgeDocument = PDFDocumentProxy & PdfOutlineDocument;
 export type PdfRendererProps = {
     fileUrl: string;
     annotations: ReaderAnnotation[];
+    annotationTarget?: AnnotationTarget | null;
+    onOpenAnnotation?(id: AnnotationKey): void;
     onHighlightSelection?(selection: ViewerHighlightSelection): void;
     onPageChange(page: number, totalPages: number | null): void;
     onZoomChange(zoom: number): void;
@@ -58,6 +61,8 @@ export type PdfRenderer = (props: PdfRendererProps) => JSX.Element;
 export type PdfViewerBridgeProps = {
     source: ViewerSource | null;
     annotations?: ReaderAnnotation[];
+    annotationTarget?: AnnotationTarget | null;
+    onOpenAnnotation?(id: AnnotationKey): void;
     onHighlightSelection?(selection: ViewerHighlightSelection): void;
     onProgressChange(progress: ViewerProgress): void;
     loadingTimeoutMs?: number;
@@ -71,6 +76,8 @@ export type PdfViewerBridgeProps = {
 export function PdfViewerBridge({
                                     source,
                                     annotations = [],
+                                    annotationTarget,
+                                    onOpenAnnotation,
                                     onHighlightSelection,
                                     onProgressChange,
                                     loadingTimeoutMs = 15000,
@@ -89,6 +96,8 @@ export function PdfViewerBridge({
             key={`${source.sessionId}:${source.url}`}
             source={source}
             annotations={annotations}
+            annotationTarget={annotationTarget}
+            onOpenAnnotation={onOpenAnnotation}
             controller={controller}
             renderer={renderer}
             onHighlightSelection={onHighlightSelection}
@@ -104,6 +113,8 @@ export function PdfViewerBridge({
 function ActivePdfViewerBridge({
                                    source,
                                    annotations,
+                                   annotationTarget,
+                                   onOpenAnnotation,
                                    onHighlightSelection,
                                    onProgressChange,
                                    loadingTimeoutMs,
@@ -115,6 +126,8 @@ function ActivePdfViewerBridge({
                                }: {
     source: ViewerSource;
     annotations: ReaderAnnotation[];
+    annotationTarget?: AnnotationTarget | null;
+    onOpenAnnotation?(id: AnnotationKey): void;
     onHighlightSelection?(selection: ViewerHighlightSelection): void;
     onProgressChange(progress: ViewerProgress): void;
     loadingTimeoutMs: number;
@@ -265,6 +278,8 @@ function ActivePdfViewerBridge({
         return renderer({
             fileUrl: source.url,
             annotations,
+            annotationTarget,
+            onOpenAnnotation,
             onHighlightSelection: onHighlightSelection ? reportSelection : undefined,
             onPageChange: reportPage,
             onZoomChange: reportZoom,
@@ -278,6 +293,8 @@ function ActivePdfViewerBridge({
             fileUrl={source.url}
             restore={source.restore}
             annotations={annotations}
+            annotationTarget={annotationTarget}
+            onOpenAnnotation={onOpenAnnotation}
             controller={controller}
             onHighlightSelection={onHighlightSelection ? reportSelection : undefined}
             onPageChange={reportPage}
@@ -298,6 +315,8 @@ const PdfJsViewer = memo(function PdfJsViewer({
                                                   fileUrl,
                                                   restore,
                                                   annotations,
+                                                  annotationTarget,
+                                                  onOpenAnnotation,
                                                   onHighlightSelection,
                                                   controller,
                                                   onPageChange,
@@ -674,25 +693,45 @@ const PdfJsViewer = memo(function PdfJsViewer({
         };
     }, [fileUrl, sessionId, controller, reportDocumentInfo]);
 
-    const handleMouseUp = useCallback(() => {
-        if (!onHighlightSelectionRef.current || !viewerRef.current) {
-            return;
-        }
-        const snapshot = readViewerSelection(viewerRef.current);
-        setPendingSelection(snapshot);
-    }, []);
+    const revealed = useRef<AnnotationTarget | null>(null);
+    useLayoutEffect(() => {
+        if (!annotationTarget || revealed.current === annotationTarget) return;
+        const mark = viewerRef.current?.querySelector<HTMLElement>(`[data-annotation-id="${annotationTarget.id}"]`);
+        if (!mark) return;
+        revealed.current = annotationTarget;
+        const bounds = containerRef.current?.getBoundingClientRect();
+        const rect = mark.getBoundingClientRect();
+        const outside = bounds && (rect.bottom < bounds.top || rect.top > bounds.bottom);
+        if (outside && !annotationTarget.locate) return;
+        mark.scrollIntoView({block: outside ? 'center' : 'nearest', inline: 'nearest'});
+    }, [annotationTarget, annotations, pageElements]);
 
-    const handleMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-        const target = event.target as HTMLElement | null;
-        if (target?.closest('.selection-markup-menu')) {
-            return;
-        }
+    const dismissSelection = useCallback(() => {
+        window.getSelection()?.removeAllRanges();
         setPendingSelection(null);
     }, []);
 
-    const selectionTargetPage = pendingSelection
-        ? pageElements.get(pendingSelection.page) ?? null
-        : null;
+    const pointerStart = useRef<{x: number; y: number} | null>(null);
+    const handleMouseUp = (event: React.MouseEvent<HTMLDivElement>) => {
+        const start = pointerStart.current;
+        pointerStart.current = null;
+        if (event.button !== 0 || !onHighlightSelectionRef.current || !viewerRef.current) return;
+        const snapshot = readViewerSelection(viewerRef.current);
+        setPendingSelection(snapshot);
+
+        // Leave the PDF text layer in charge of dragging, links and selection.
+        // Only hit-test a collapsed click; the painted highlights stay transparent to input.
+        if (snapshot || !start || !onOpenAnnotation || !window.getSelection()?.isCollapsed
+            || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 4) return;
+        const target = event.target as HTMLElement;
+        if (target.closest('a, button, input, textarea, select, .annotationLayer')) return;
+        const page = target.closest<HTMLElement>('.page[data-page-number]');
+        if (!page) return;
+        const rect = page.getBoundingClientRect();
+        const note = noteAtPoint(annotations, Number(page.dataset.pageNumber) - 1,
+            (event.clientX - rect.left) / rect.width * 100, (event.clientY - rect.top) / rect.height * 100);
+        if (note) onOpenAnnotation(annotationKey(note));
+    };
 
     return (
         <div
@@ -731,140 +770,39 @@ const PdfJsViewer = memo(function PdfJsViewer({
             <div
                 ref={containerRef}
                 className="pdf-viewer-container"
-                onMouseDown={handleMouseDown}
+                onMouseDown={event => {
+                    pointerStart.current = {x: event.clientX, y: event.clientY};
+                    setPendingSelection(null);
+                }}
                 onMouseUp={handleMouseUp}
             >
                 <div ref={viewerRef} className="pdfViewer"/>
             </div>
 
-            {Array.from(pageElements.entries()).map(([pageNumber, pageElement]) => {
-                const pageAnnotations = annotations.flatMap((annotation) =>
-                    annotation.areas
-                        .filter((area) => area.pageIndex === pageNumber - 1)
-                        .map((area, index) => ({
-                            key: `${annotation.id}-${area.pageIndex}-${area.top}-${area.left}-${index}`,
-                            area,
-                            color: annotation.color,
-                            type: annotation.type,
-                        })),
-                );
-                if (pageAnnotations.length === 0) {
-                    return null;
-                }
-                return createPortal(
-                    <div className="reader-highlight-layer" aria-hidden="true">
-                        {pageAnnotations.map(({key, area, color, type}) => (
-                            <div
-                                key={key}
-                                className={`reader-highlight reader-highlight-${type}`}
-                                style={{
-                                    left: `${area.left}%`,
-                                    top: `${area.top}%`,
-                                    width: `${area.width}%`,
-                                    height: `${area.height}%`,
-                                    ...(type === 'underline'
-                                        ? {borderBottom: `2px solid ${color}`}
-                                        : {background: color}),
-                                }}
-                            />
-                        ))}
-                    </div>,
-                    pageElement,
-                    `highlights-${pageNumber}`,
-                );
-            })}
+            <PdfHighlights pages={pageElements} annotations={annotations} selectedId={annotationTarget?.id}/>
 
-            {pendingSelection && selectionTargetPage && onHighlightSelection &&
-                createPortal(
-                    <SelectionMarkupMenu
-                        left={pendingSelection.anchor.left}
-                        top={pendingSelection.anchor.top}
-                        onApply={(kind, color) => {
-                            onHighlightSelectionRef.current?.({
-                                selectedText: pendingSelection.selectedText,
-                                page: pendingSelection.page,
-                                areas: pendingSelection.areas,
-                                kind,
-                                color,
-                            });
-                            window.getSelection()?.removeAllRanges();
-                            setPendingSelection(null);
-                        }}
-                        onDismiss={() => {
-                            window.getSelection()?.removeAllRanges();
-                            setPendingSelection(null);
-                        }}
-                    />,
-                    selectionTargetPage,
-                    'selection-markup-menu',
-                )}
+            {pendingSelection && containerRef.current && onHighlightSelection && (
+                <SelectionMarkupMenu
+                    selection={pendingSelection}
+                    annotations={annotations}
+                    pages={pageElements}
+                    container={containerRef.current}
+                    onApply={(kind, color) => {
+                        onHighlightSelectionRef.current?.({
+                            selectedText: pendingSelection.selectedText,
+                            page: pendingSelection.page,
+                            areas: pendingSelection.areas,
+                            kind, color,
+                        });
+                        dismissSelection();
+                    }}
+                    onOpenNote={onOpenAnnotation && (id => {
+                        dismissSelection();
+                        onOpenAnnotation(id);
+                    })}
+                    onDismiss={dismissSelection}
+                />
+            )}
         </div>
     );
 });
-
-const selectionActions: { kind: ViewerSelectionKind; label: string }[] = [
-    {kind: 'highlight', label: '高亮'},
-    {kind: 'underline', label: '下划线'},
-    {kind: 'note', label: '笔记'},
-];
-
-function SelectionMarkupMenu({
-                                 left,
-                                 top,
-                                 onApply,
-                                 onDismiss,
-                             }: {
-    left: number;
-    top: number;
-    onApply(kind: ViewerSelectionKind, color: string): void;
-    onDismiss(): void;
-}) {
-    const [color, setColor] = useState(defaultAnnotationColor);
-
-    return (
-        <div
-            className="selection-markup-menu"
-            role="group"
-            aria-label="标注所选文本"
-            style={{left: `${left}%`, top: `${top}%`}}
-        >
-            <div className="selection-markup-colors">
-                {annotationColors.map((option) => (
-                    <button
-                        key={option.value}
-                        type="button"
-                        className={
-                            option.value === color
-                                ? 'selection-color-swatch selected'
-                                : 'selection-color-swatch'
-                        }
-                        style={{backgroundColor: option.value}}
-                        aria-label={option.label}
-                        aria-pressed={option.value === color}
-                        onClick={() => setColor(option.value)}
-                    />
-                ))}
-            </div>
-            <div className="selection-markup-actions">
-                {selectionActions.map((action) => (
-                    <button
-                        key={action.kind}
-                        type="button"
-                        className="selection-markup-action"
-                        onClick={() => onApply(action.kind, color)}
-                    >
-                        {action.label}
-                    </button>
-                ))}
-                <button
-                    type="button"
-                    className="selection-markup-action ghost"
-                    aria-label="取消标注"
-                    onClick={onDismiss}
-                >
-                    取消
-                </button>
-            </div>
-        </div>
-    );
-}

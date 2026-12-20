@@ -1,0 +1,75 @@
+.selection-markup-menu {
+    position: absolute;
+    z-index: 4;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+    justify-content: center;
+    max-width: calc(100% - 12px);
+    padding: 5px 7px;
+    border-radius: 14px;
+    background: var(--sr-surface-elevated);
+    box-shadow: 0 0 0 1px var(--sr-border), var(--sr-shadow-lg);
+}
+
+.selection-markup-colors, .selection-markup-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+.selection-markup-colors {
+    padding-right: 5px;
+    border-right: 1px solid var(--sr-border-strong);
+}
+
+.selection-markup-menu button {
+    padding: 0;
+    width: 30px;
+    height: 30px;
+    min-height: 0;
+    background: transparent;
+    border: 0;
+    color: var(--sr-text-secondary);
+}
+
+.selection-markup-menu .selection-markup-colors button {
+    width: 24px;
+}
+
+.selection-markup-colors span {
+    display: grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    color: #152033;
+}
+
+.selection-markup-menu .selection-write-note {
+    width: auto;
+    padding: 0 9px;
+    margin-inline: 3px;
+    gap: 5px;
+    color: var(--sr-primary-text);
+    font-weight: 600;
+    font-size: 13px;
+    background: var(--sr-primary-soft);
+}
+
+.selection-markup-menu button:hover:not(:disabled) {
+    background: var(--sr-hover-bg);
+    color: var(--sr-primary-text);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .selection-markup-menu {
+        animation: show-markup-tools 120ms ease-out;
+    }
+
+    @keyframes show-markup-tools {
+        from { opacity: 0; transform: translateY(3px); }
+    }
+}

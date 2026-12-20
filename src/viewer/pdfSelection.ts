@@ -4,11 +4,6 @@ export type PageSelectionSnapshot = {
     selectedText: string;
     page: number;
     areas: ViewerHighlightArea[];
-    anchor: {
-        /** Percentage coordinates relative to the page container. */
-        left: number;
-        top: number;
-    };
 };
 
 type RectLike = {
@@ -70,6 +65,7 @@ export function mergeLineRects(rects: readonly RectLike[], pageRect: RectLike): 
 }
 
 function findPageElement(node: Node | null, viewerRoot: HTMLElement): HTMLElement | null {
+    if (!viewerRoot.contains(node)) return null;
     let current: Node | null = node;
     while (current && current !== viewerRoot) {
         if (current instanceof HTMLElement && current.classList.contains('page') && current.dataset.pageNumber) {
@@ -98,43 +94,26 @@ export function readViewerSelection(viewerRoot: HTMLElement): PageSelectionSnaps
     const range = selection.getRangeAt(0);
     const startPage = findPageElement(range.startContainer, viewerRoot);
     const endPage = findPageElement(range.endContainer, viewerRoot);
-    const pageElement = startPage ?? endPage;
-    if (!pageElement) {
-        return null;
-    }
+    if (!startPage || !endPage) return null;
 
-    const pageNumber = Number.parseInt(pageElement.dataset.pageNumber ?? '', 10);
-    if (!Number.isInteger(pageNumber) || pageNumber < 1) {
-        return null;
-    }
+    const pages = startPage === endPage ? [startPage]
+        : Array.from(viewerRoot.querySelectorAll<HTMLElement>('.page[data-page-number]'))
+            .filter(page => range.intersectsNode(page));
+    const areas = pages.flatMap(page => {
+        const pageNumber = Number(page.dataset.pageNumber);
+        if (!Number.isInteger(pageNumber) || pageNumber < 1) return [];
+        const pageRange = range.cloneRange();
+        // A cross-page DOM range also contains the page containers and canvas.
+        // Clip it to each text layer so those boxes never turn into highlights.
+        if (pages.length > 1) {
+            const layer = page.querySelector('.textLayer');
+            if (!layer) return [];
+            if (page !== startPage) pageRange.setStart(layer, 0);
+            if (page !== endPage) pageRange.setEnd(layer, layer.childNodes.length);
+        }
+        return mergeLineRects(Array.from(pageRange.getClientRects()), page.getBoundingClientRect())
+            .map(area => ({...area, pageIndex: pageNumber - 1}));
+    });
 
-    const pageRect = pageElement.getBoundingClientRect();
-    const rawRects = Array.from(range.getClientRects()).filter(
-        (rect) =>
-            rect.right > pageRect.left &&
-            rect.left < pageRect.right &&
-            rect.bottom > pageRect.top &&
-            rect.top < pageRect.bottom,
-    );
-
-    const areas = mergeLineRects(rawRects, pageRect).map((area) => ({
-        ...area,
-        pageIndex: pageNumber - 1,
-    }));
-
-    if (areas.length === 0) {
-        return null;
-    }
-
-    const lastArea = areas[areas.length - 1];
-    const firstArea = areas[0];
-    return {
-        selectedText,
-        page: pageNumber,
-        areas,
-        anchor: {
-            left: Math.min(82, Math.max(4, firstArea.left)),
-            top: Math.min(92, lastArea.top + lastArea.height),
-        },
-    };
+    return areas.length ? {selectedText, page: areas[0].pageIndex + 1, areas} : null;
 }
