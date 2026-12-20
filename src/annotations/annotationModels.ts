@@ -50,3 +50,15 @@ export type ReaderAnnotation = {
     createdAt: string;
     updatedAt: string;
 };
+
+/** Saved annotations use a numeric id. A new note has no database id until
+ * the first explicit save and is identified within its document by creation time. */
+export type AnnotationKey = number | string;
+export const annotationKey = (item: ReaderAnnotation): AnnotationKey => item.id ?? item.createdAt;
+
+/** A new object also requests focus when the reader reopens the same note. */
+export type AnnotationTarget = {
+    documentKey: string;
+    id: AnnotationKey;
+    locate: boolean;
+};

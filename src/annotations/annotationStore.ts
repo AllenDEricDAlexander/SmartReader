@@ -1,4 +1,4 @@
-import type {Bookmark, ReaderAnnotation} from './annotationModels';
+import {annotationKey, type AnnotationKey, type Bookmark, type ReaderAnnotation} from './annotationModels';
 
 export function addOrReplaceBookmark(bookmarks: Bookmark[], bookmark: Bookmark): Bookmark[] {
     const withoutExisting =
@@ -25,18 +25,18 @@ export function addOrReplaceAnnotation(
     );
 }
 
-export function removeAnnotation(annotations: ReaderAnnotation[], id: number): ReaderAnnotation[] {
-    return annotations.filter((annotation) => annotation.id !== id);
+export function removeAnnotation(annotations: ReaderAnnotation[], id: AnnotationKey): ReaderAnnotation[] {
+    return annotations.filter((annotation) => annotationKey(annotation) !== id);
 }
 
 export function setAnnotationTag(
     annotations: ReaderAnnotation[],
-    annotationId: number,
+    annotationId: AnnotationKey,
     tagId: number,
     selected: boolean,
 ): ReaderAnnotation[] {
     return annotations.map((annotation) => {
-        if (annotation.id !== annotationId) {
+        if (annotationKey(annotation) !== annotationId) {
             return annotation;
         }
 
