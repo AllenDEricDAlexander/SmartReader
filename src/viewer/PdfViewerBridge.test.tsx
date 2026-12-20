@@ -2,6 +2,7 @@ import {act, fireEvent, render, screen} from '@testing-library/react';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
+import {NoteDrafts} from '../reader/annotations/NoteDrafts';
 import {type PdfRenderer, PdfViewerBridge} from './PdfViewerBridge';
 import {ViewerController} from './viewerController';
 import {emptySearchState} from './viewerTypes';
@@ -175,6 +176,58 @@ describe('PdfViewerBridge', () => {
         pdfJsMock.lastFindDispatch = null;
         pdfJsMock.passwordSubmit.mockClear();
         pdfJsMock.resetListeners();
+    });
+
+    it('opens styling and remarks on the clicked fragment without creating a selection or following a drag', async () => {
+        const onChangeMarkup = vi.fn().mockResolvedValue(undefined);
+        const onOpenAnnotation = vi.fn();
+        const onHighlightSelection = vi.fn();
+        const area = {pageIndex: 0, top: 10, left: 10, width: 20, height: 3};
+        const mark = {
+            id: -7, documentKey: 'paper:sample', type: 'underline' as const, color: '#4ade80',
+            page: 1, areas: [area, {...area, pageIndex: 1}], quote: '跨页划线', text: null,
+            createdAt: '2026-07-10', updatedAt: '2026-07-10',
+        };
+        const {container} = render(
+            <NoteDrafts sessions={[]} onChangeMarkup={onChangeMarkup}>
+                <PdfViewerBridge source={{sessionId: 'sample', url: 'blob:sample'}} annotations={[mark]}
+                                 onProgressChange={vi.fn()} onOpenAnnotation={onOpenAnnotation}
+                                 onHighlightSelection={onHighlightSelection}/>
+            </NoteDrafts>,
+        );
+        await flushMicrotasks();
+        const page = document.createElement('div');
+        page.className = 'page';
+        page.dataset.pageNumber = '2';
+        const link = document.createElement('a');
+        page.append(link);
+        const viewer = container.querySelector<HTMLElement>('.pdfViewer')!;
+        viewer.append(page);
+        const bounds = new DOMRect(0, 0, 500, 800);
+        page.getBoundingClientRect = viewer.parentElement!.getBoundingClientRect = () => bounds;
+        act(() => pdfJsMock.emit('pagerendered', {pageNumber: 2, source: {div: page}}));
+        const point = {clientX: 100, clientY: 103};
+        fireEvent.mouseDown(link, point);
+        fireEvent.mouseUp(link, point);
+        fireEvent.mouseDown(page, {...point, clientX: 70});
+        fireEvent.mouseUp(page, point);
+        expect(screen.queryByRole('group', {name: '编辑标记'})).toBeNull();
+
+        fireEvent.mouseDown(page, point);
+        fireEvent.mouseUp(page, point);
+        expect(screen.getByRole('button', {name: '下划线'})).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByRole('button', {name: '绿色'})).toHaveAttribute('aria-pressed', 'true');
+        expect(onOpenAnnotation).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', {name: '高亮'}));
+        await flushMicrotasks();
+        expect(onChangeMarkup).toHaveBeenCalledWith(mark, {type: 'highlight'});
+        fireEvent.click(screen.getByRole('button', {name: '蓝色'}));
+        await flushMicrotasks();
+        expect(onChangeMarkup).toHaveBeenCalledWith(mark, {color: '#60a5fa'});
+        fireEvent.click(screen.getByRole('button', {name: '添加备注'}));
+        expect(onOpenAnnotation).toHaveBeenCalledWith(-7);
+        expect(screen.queryByRole('group', {name: '编辑标记'})).toBeNull();
+        expect(onHighlightSelection).not.toHaveBeenCalled();
     });
 
     it('publishes resolved PDF chapters with document metadata', async () => {

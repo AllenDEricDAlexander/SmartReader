@@ -1,14 +1,14 @@
 import {Check, Highlighter, NotebookPen, PencilLine, Underline, X} from 'lucide-react';
 import {useLayoutEffect, useRef, useState} from 'react';
-import {selectionAnnotation} from '../annotations/annotationAnchors';
-import {annotationColors, annotationKey, defaultAnnotationColor, type AnnotationKey, type ReaderAnnotation} from '../annotations/annotationModels';
+import {useMarkupEditor} from '../reader/annotations/NoteDrafts';
+import {annotationColors, annotationKey, defaultAnnotationColor, type AnnotationKey, type MarkupChange, type ReaderAnnotation} from '../annotations/annotationModels';
 import type {PageSelectionSnapshot} from './pdfSelection';
 import type {ViewerSelectionKind} from './viewerTypes';
 import './selectionMarkup.css';
 
 type SelectionMarkupMenuProps = {
     selection: PageSelectionSnapshot;
-    annotations: ReaderAnnotation[];
+    existing?: ReaderAnnotation;
     pages: Map<number, HTMLElement>;
     container: HTMLElement;
     onApply(kind: ViewerSelectionKind, color: string): void;
@@ -17,12 +17,27 @@ type SelectionMarkupMenuProps = {
 };
 
 export function SelectionMarkupMenu({
-    selection, annotations, pages, container, onApply, onOpenNote, onDismiss,
+    selection, existing, pages, container, onApply, onOpenNote, onDismiss,
 }: SelectionMarkupMenuProps) {
-    const existing = selectionAnnotation(annotations, {
-        page: selection.page, areas: selection.areas, type: 'note', quote: selection.selectedText,
-    });
-    const [color, setColor] = useState(existing?.color ?? defaultAnnotationColor);
+    const editor = useMarkupEditor(existing);
+    const [newColor, setNewColor] = useState(defaultAnnotationColor);
+    const color = existing?.color ?? newColor;
+    const style = existing && (existing.type === 'underline' ? 'underline' : 'highlight');
+    const disabled = Boolean(existing && (!editor || editor.busy));
+    const noteLabel = existing?.type === 'note' || existing?.id === null ? '编辑笔记'
+        : editor?.hasText ? '编辑备注' : '添加备注';
+
+    function changeMarkup(change: MarkupChange) {
+        // After a re-selection the native blue selection masks the new colour.
+        window.getSelection()?.removeAllRanges();
+        void editor?.change(change);
+    }
+
+    function applyStyle(type: 'highlight' | 'underline') {
+        if (!existing) onApply(type, color);
+        else if (style !== type) changeMarkup({type});
+    }
+
     const menu = useRef<HTMLDivElement>(null);
 
     useLayoutEffect(() => {
@@ -73,12 +88,16 @@ export function SelectionMarkupMenu({
     }, [container, onDismiss, pages, selection]);
 
     return (
-        <div ref={menu} className="selection-markup-menu" role="group" aria-label="标注所选文本"
+        <div ref={menu} className="selection-markup-menu" role="group" aria-label={existing ? '编辑标记' : '标注所选文本'}
+             aria-busy={editor?.busy}
              onMouseDown={event => event.preventDefault()}>
             <div className="selection-markup-colors">
                 {annotationColors.map(option => (
                     <button key={option.value} type="button" aria-label={option.label} title={option.label}
-                            aria-pressed={option.value === color} onClick={() => setColor(option.value)}>
+                            aria-pressed={option.value === color} disabled={disabled} onClick={() => {
+                                if (!existing) setNewColor(option.value);
+                                else if (option.value !== color) changeMarkup({color: option.value});
+                            }}>
                         <span style={{backgroundColor: option.value}}>
                             {option.value === color && <Check size={12} strokeWidth={3}/>}
                         </span>
@@ -86,25 +105,28 @@ export function SelectionMarkupMenu({
                 ))}
             </div>
             <div className="selection-markup-actions">
-                <button type="button" title="高亮" aria-label="高亮" onClick={() => onApply('highlight', color)}>
-                    <Highlighter size={16}/>
+                <button type="button" className="selection-style" title="高亮" aria-label="高亮"
+                        aria-pressed={style && style === 'highlight'} disabled={disabled} onClick={() => applyStyle('highlight')}>
+                    <Highlighter size={16}/>{existing && '高亮'}
                 </button>
-                <button type="button" title="下划线" aria-label="下划线" onClick={() => onApply('underline', color)}>
-                    <Underline size={16}/>
+                <button type="button" className="selection-style" title="下划线" aria-label="下划线"
+                        aria-pressed={style && style === 'underline'} disabled={disabled} onClick={() => applyStyle('underline')}>
+                    <Underline size={16}/>{existing && '下划线'}
                 </button>
                 {existing && onOpenNote ? (
                     <button type="button" className="selection-write-note" onClick={() => onOpenNote(annotationKey(existing))}>
-                        <PencilLine size={15}/>编辑笔记
+                        <PencilLine size={15}/>{noteLabel}
                     </button>
                 ) : (
                     <button type="button" className="selection-write-note" onClick={() => onApply('note', color)}>
                         <NotebookPen size={15}/>写笔记
                     </button>
                 )}
-                <button type="button" aria-label="取消标注" title="取消标注 (Esc)" onClick={onDismiss}>
+                <button type="button" aria-label={existing ? '关闭标记工具' : '取消标注'} title="关闭 (Esc)" onClick={onDismiss}>
                     <X size={15}/>
                 </button>
             </div>
+            {editor?.error && <div className="selection-markup-error" role="alert">{editor.error}</div>}
         </div>
     );
 }

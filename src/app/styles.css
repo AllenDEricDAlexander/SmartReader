@@ -3034,11 +3034,10 @@ select {
 
 .reader-highlight[data-selected="true"]:not(.reader-highlight-underline) {
     opacity: 0.5;
-    box-shadow: 0 2px currentColor;
 }
 
 .reader-highlight-underline[data-selected="true"] {
-    background: color-mix(in srgb, currentColor 16%, transparent);
+    border-bottom-width: 3px;
 }
 
 @media (prefers-reduced-motion: no-preference) {

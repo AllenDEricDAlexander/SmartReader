@@ -21,10 +21,14 @@ function covered(area: HighlightAreaRecord, fragments: HighlightAreaRecord[]) {
     return width >= area.width * 0.8;
 }
 
+// A drag in the viewer has no style yet. A write, on the other hand, has a
+// specific kind and must still match that kind for idempotent creation.
+type SelectionQuery = Omit<SelectionAnchor, 'type'> & {type?: ReaderAnnotation['type']};
+
 /** Compare within one document. Requiring coverage in both directions avoids
  * treating a short excerpt inside a longer passage as the same selection. */
-export function sameSelection(left: SelectionAnchor, right: SelectionAnchor) {
-    if (left.page !== right.page || left.type !== right.type || !left.areas.length || !right.areas.length) return false;
+export function sameSelection(left: SelectionAnchor, right: SelectionQuery) {
+    if (left.page !== right.page || (right.type && left.type !== right.type) || !left.areas.length || !right.areas.length) return false;
     const quote = quoteKey(left.quote);
     return Boolean(quote) && quote === quoteKey(right.quote)
         && left.areas.every(area => covered(area, right.areas))
@@ -41,7 +45,7 @@ function preferred(matches: ReaderAnnotation[]) {
     }, undefined);
 }
 
-export function selectionAnnotation(annotations: ReaderAnnotation[], anchor: SelectionAnchor) {
+export function selectionAnnotation(annotations: ReaderAnnotation[], anchor: SelectionQuery) {
     const match = preferred(annotations.filter(item => sameSelection(item, anchor)));
     if (match || !anchor.areas.some(area => area.pageIndex !== anchor.page - 1)) return match;
 
@@ -51,9 +55,23 @@ export function selectionAnnotation(annotations: ReaderAnnotation[], anchor: Sel
     return preferred(annotations.filter(item => item.id !== null && sameSelection(item, firstPage)));
 }
 
-export function noteAtPoint(annotations: ReaderAnnotation[], pageIndex: number, x: number, y: number) {
-    return preferred(annotations.filter(item => item.type === 'note' && item.areas.some(area =>
-        area.pageIndex === pageIndex && x >= area.left && x <= area.left + area.width
-        && y >= area.top && y <= area.top + area.height,
-    )));
+/** Return the clicked fragment for positioning, but edit the entire record.
+ * Give the painted baseline a small hit margin without stealing adjacent text. */
+export function annotationAtPoint(
+    annotations: ReaderAnnotation[], pageIndex: number, x: number, y: number, margin = 0,
+) {
+    const hits = new Map<ReaderAnnotation, HighlightAreaRecord>();
+    const lines: ReaderAnnotation[] = [];
+    for (const item of annotations) {
+        for (const area of item.areas) {
+            if (area.pageIndex !== pageIndex || x < area.left || x > area.left + area.width || y < area.top) continue;
+            const distance = area.top + area.height - y;
+            if (item.type === 'underline' && Math.abs(distance) <= margin) lines.push(item);
+            else if (distance < 0) continue;
+            hits.set(item, area);
+            break;
+        }
+    }
+    const annotation = preferred(lines.length ? lines : [...hits.keys()]);
+    return annotation && {annotation, area: hits.get(annotation)!};
 }

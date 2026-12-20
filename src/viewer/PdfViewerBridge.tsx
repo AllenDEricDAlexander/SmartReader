@@ -10,7 +10,7 @@ import 'pdfjs-dist/web/pdf_viewer.css';
 import {type CSSProperties, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,} from 'react';
 import {PdfHighlights} from './PdfHighlights';
 import {annotationKey, type AnnotationKey, type AnnotationTarget, type ReaderAnnotation} from '../annotations/annotationModels';
-import {noteAtPoint} from '../annotations/annotationAnchors';
+import {annotationAtPoint, selectionAnnotation} from '../annotations/annotationAnchors';
 import {SelectionMarkupMenu} from './SelectionMarkupMenu';
 import {pdfDocumentAssets} from '../platform/pdfAssets';
 import {PdfPasswordPrompt} from './PdfPasswordPrompt';
@@ -347,7 +347,7 @@ const PdfJsViewer = memo(function PdfJsViewer({
         submit(password: string): void;
     } | null>(null);
     const [pageElements, setPageElements] = useState<Map<number, HTMLElement>>(() => new Map());
-    const [pendingSelection, setPendingSelection] = useState<PageSelectionSnapshot | null>(null);
+    const [pendingSelection, setPendingSelection] = useState<(PageSelectionSnapshot & {targetId?: AnnotationKey}) | null>(null);
 
     const onSearchStateChangeRef = useRef(onSearchStateChange);
     const onHighlightSelectionRef = useRef(onHighlightSelection);
@@ -711,26 +711,41 @@ const PdfJsViewer = memo(function PdfJsViewer({
         setPendingSelection(null);
     }, []);
 
+    const targetId = pendingSelection?.targetId;
+    const editing = targetId === undefined ? undefined : annotations.find(item => annotationKey(item) === targetId);
     const pointerStart = useRef<{x: number; y: number} | null>(null);
     const handleMouseUp = (event: React.MouseEvent<HTMLDivElement>) => {
         const start = pointerStart.current;
         pointerStart.current = null;
         if (event.button !== 0 || !onHighlightSelectionRef.current || !viewerRef.current) return;
         const snapshot = readViewerSelection(viewerRef.current);
-        setPendingSelection(snapshot);
+        if (snapshot) {
+            const match = onOpenAnnotation && selectionAnnotation(annotations, {
+                page: snapshot.page, areas: snapshot.areas, quote: snapshot.selectedText,
+            });
+            setPendingSelection(match ? {...snapshot, targetId: annotationKey(match)} : snapshot);
+            return;
+        }
+        setPendingSelection(null);
 
         // Leave the PDF text layer in charge of dragging, links and selection.
         // Only hit-test a collapsed click; the painted highlights stay transparent to input.
-        if (snapshot || !start || !onOpenAnnotation || !window.getSelection()?.isCollapsed
+        if (!start || !onOpenAnnotation || !window.getSelection()?.isCollapsed
             || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 4) return;
         const target = event.target as HTMLElement;
         if (target.closest('a, button, input, textarea, select, .annotationLayer')) return;
         const page = target.closest<HTMLElement>('.page[data-page-number]');
         if (!page) return;
         const rect = page.getBoundingClientRect();
-        const note = noteAtPoint(annotations, Number(page.dataset.pageNumber) - 1,
-            (event.clientX - rect.left) / rect.width * 100, (event.clientY - rect.top) / rect.height * 100);
-        if (note) onOpenAnnotation(annotationKey(note));
+        if (!rect.width || !rect.height) return;
+        const hit = annotationAtPoint(annotations, Number(page.dataset.pageNumber) - 1,
+            (event.clientX - rect.left) / rect.width * 100, (event.clientY - rect.top) / rect.height * 100,
+            3 / rect.height * 100);
+        if (!hit) return;
+        const {annotation, area} = hit;
+        const id = annotationKey(annotation);
+        setPendingSelection({page: area.pageIndex + 1, areas: [area], selectedText: annotation.quote ?? '', targetId: id});
+        if (annotation.type === 'note' || annotation.id === null) onOpenAnnotation(id);
     };
 
     return (
@@ -779,12 +794,12 @@ const PdfJsViewer = memo(function PdfJsViewer({
                 <div ref={viewerRef} className="pdfViewer"/>
             </div>
 
-            <PdfHighlights pages={pageElements} annotations={annotations} selectedId={annotationTarget?.id}/>
+            <PdfHighlights pages={pageElements} annotations={annotations} selectedId={targetId ?? annotationTarget?.id}/>
 
-            {pendingSelection && containerRef.current && onHighlightSelection && (
+            {pendingSelection && (targetId === undefined || editing) && containerRef.current && onHighlightSelection && (
                 <SelectionMarkupMenu
                     selection={pendingSelection}
-                    annotations={annotations}
+                    existing={editing}
                     pages={pageElements}
                     container={containerRef.current}
                     onApply={(kind, color) => {

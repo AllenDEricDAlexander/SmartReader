@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {noteAtPoint, sameSelection, selectionAnnotation} from './annotationAnchors';
+import {annotationAtPoint, sameSelection, selectionAnnotation} from './annotationAnchors';
 import type {ReaderAnnotation} from './annotationModels';
 
 const line = {top: 16, left: 10, width: 20, height: 2, pageIndex: 0};
@@ -25,7 +25,7 @@ describe('annotation selection anchors within a PDF', () => {
         expect(sameSelection(multiline, {...note, areas: [next, second, line]})).toBe(true);
         expect(sameSelection(multiline, {...note, areas: [line, second]})).toBe(false);
         expect(sameSelection(multiline, {...note, areas: [line, {...second, left: 35}, next]})).toBe(false);
-        expect(noteAtPoint([multiline], 1, 13, 4)).toBe(multiline);
+        expect(annotationAtPoint([multiline], 1, 13, 4)).toEqual({annotation: multiline, area: next});
     });
 
     it('recognizes a legacy cross-page note only with the same complete quote and first page', () => {
@@ -44,13 +44,27 @@ describe('annotation selection anchors within a PDF', () => {
         ]) expect(sameSelection(note, {...note, ...change})).toBe(false);
     });
 
+    it('edits any style on a direct hit or matching re-selection and favours the painted line', () => {
+        const underline = {...note, id: -2, type: 'underline' as const, text: null};
+        const highlight = {...note, id: -3, type: 'highlight' as const};
+        const query = {page: 1, areas: [line], quote: note.quote};
+        for (const item of [underline, highlight]) {
+            expect(annotationAtPoint([item], 0, 15, 17)?.annotation).toBe(item);
+            expect(selectionAnnotation([item], query)).toBe(item);
+        }
+        expect(annotationAtPoint([highlight, underline], 0, 15, 17.9, 0.3)?.annotation).toBe(underline);
+        expect(annotationAtPoint([underline], 0, 15, 18.2, 0.3)?.annotation).toBe(underline);
+        expect(annotationAtPoint([highlight], 0, 15, 18.2, 0.3)).toBeUndefined();
+        expect(annotationAtPoint([underline], 0, 15, 18.4, 0.3)).toBeUndefined();
+    });
+
     it('prefers a written historical note to a newer empty duplicate without changing either', () => {
         const blank = {...note, id: -2, text: null, updatedAt: '2026-08-01'};
         const marks = [blank, note];
         expect(selectionAnnotation(marks, note)).toBe(note);
-        expect(noteAtPoint(marks, 0, 12, 17)).toBe(note);
-        expect(noteAtPoint(marks, 1, 12, 17)).toBeUndefined();
-        expect(noteAtPoint(marks, 0, 12, 20)).toBeUndefined();
+        expect(annotationAtPoint(marks, 0, 12, 17)?.annotation).toBe(note);
+        expect(annotationAtPoint(marks, 1, 12, 17)).toBeUndefined();
+        expect(annotationAtPoint(marks, 0, 12, 20)).toBeUndefined();
         expect(marks).toEqual([blank, note]);
     });
 });
