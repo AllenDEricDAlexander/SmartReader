@@ -2233,6 +2233,33 @@ describe('App', () => {
         },
     );
 
+    it('protects draft remarks but deletes a bare mark from the sidebar immediately', async () => {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:delete-mark');
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+        const persistence = createEmptyPersistence();
+        vi.mocked(persistence.saveAnnotation).mockImplementation(async input => ({...input, id: 7}));
+        renderApp(<App bridge={{openNativePdf: vi.fn(), readDesktopPdf: vi.fn()}}
+                       persistence={persistence} viewerRenderer={testViewerRenderer}/>);
+        fireEvent.change(screen.getByLabelText('选择 PDF 文件'), {
+            target: {files: [new File(['%PDF-1.7'], 'mark.pdf', {type: 'application/pdf'})]},
+        });
+        await screen.findByRole('tab', {name: 'mark.pdf'});
+        fireEvent.click(screen.getByLabelText('模拟标注 highlight'));
+        fireEvent.click(await screen.findByText('模拟添加备注'));
+        const editor = await screen.findByLabelText('标记备注');
+        fireEvent.change(editor, {target: {value: '还没保存的想法'}});
+        fireEvent.click(screen.getByLabelText('删除批注'));
+        expect(screen.getByText('确认删除')).toBeVisible();
+        expect(persistence.deleteAnnotation).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', {name: '取消'}));
+        expect(editor).toHaveValue('还没保存的想法');
+        fireEvent.change(editor, {target: {value: '   '}});
+        fireEvent.click(screen.getByLabelText('删除批注'));
+        expect(persistence.deleteAnnotation).toHaveBeenCalledWith(7);
+        expect(screen.queryByText('确认删除')).toBeNull();
+        await waitFor(() => expect(editor).not.toBeInTheDocument());
+    });
+
     it('anchors a note to the selected text and focuses it for editing', async () => {
         vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:selection-note');
         vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);

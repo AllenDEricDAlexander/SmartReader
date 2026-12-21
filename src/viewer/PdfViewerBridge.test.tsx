@@ -217,6 +217,25 @@ describe('PdfViewerBridge', () => {
             onDeleteAnnotation, removeMark: () => rerender(view([]))};
     }
 
+    it.each([null, '', '  \n '])('deletes without confirmation when the only text is the quote (remark %j)', async text => {
+        const {page, point, onDeleteAnnotation, removeMark} = await renderMarkedPage(text);
+        fireEvent.mouseDown(page, point);
+        fireEvent.mouseUp(page, point);
+        const trash = screen.getByRole('button', {name: '删除标记'});
+        onDeleteAnnotation.mockRejectedValueOnce(new Error('write failed'));
+        fireEvent.click(trash);
+        expect(onDeleteAnnotation).toHaveBeenCalledWith('paper:sample', -7);
+        expect(trash).toBeDisabled();
+        expect(screen.queryByText('确认删除')).toBeNull();
+        await flushMicrotasks();
+        expect(screen.getByRole('alert')).toHaveTextContent('删除失败，请重试。');
+        fireEvent.click(trash);
+        await flushMicrotasks();
+        expect(onDeleteAnnotation).toHaveBeenCalledTimes(2);
+        removeMark();
+        expect(screen.queryByRole('group', {name: '编辑标记'})).toBeNull();
+    });
+
     it('confirms deleting the full mark from a second-page fragment and keeps a failed deletion retryable', async () => {
         const {page, point, onDeleteAnnotation, onOpenAnnotation, removeMark} = await renderMarkedPage('我的备注');
         const button = (name: string) => screen.getByRole('button', {name});

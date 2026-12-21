@@ -93,6 +93,11 @@ export function useNoteDrafts() {
     return drafts;
 }
 
+// Clearing the editor does not remove the saved remark until the next save.
+export function needsDeleteConfirmation(annotation: ReaderAnnotation, draftText?: string) {
+    return Boolean(annotation.text?.trim() || draftText?.trim());
+}
+
 // The floating toolbar and sidebar share one write lock per annotation.
 export function useMarkupEditor(annotation?: ReaderAnnotation) {
     const drafts = useContext(DraftContext);
@@ -104,6 +109,7 @@ export function useMarkupEditor(annotation?: ReaderAnnotation) {
         busy: draft?.busy,
         error: draft?.error,
         hasText: Boolean((draft?.text ?? annotation.text)?.trim()),
+        needsDeleteConfirmation: needsDeleteConfirmation(annotation, draft?.text),
         hasUnsavedText: draft?.text !== undefined && draft.text !== (annotation.text ?? ''),
         remove: remove && (() => drafts.perform(annotation, async () => {
             await remove(annotation.documentKey, annotationKey(annotation));

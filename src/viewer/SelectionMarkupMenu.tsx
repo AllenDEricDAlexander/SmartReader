@@ -33,7 +33,7 @@ export function SelectionMarkupMenu({
     const deleteLabel = draft ? '放弃草稿' : '删除标记';
     const deletePrompt = draft ? '放弃这条笔记草稿？'
         : editor?.hasUnsavedText ? '删除标记及备注？未保存的修改也会丢失。'
-        : editor?.hasText ? '删除标记及其备注？' : '删除这条标记？';
+        : '删除标记及其备注？';
 
     function cancelDelete() {
         setConfirmDelete(false);
@@ -143,8 +143,12 @@ export function SelectionMarkupMenu({
                 )}
                 {editor?.remove && (
                     <button type="button" ref={trash} className="selection-delete" disabled={disabled}
-                            title={deleteLabel} aria-label={deleteLabel} aria-expanded={confirmDelete}
-                            onClick={() => setConfirmDelete(value => !value)}>
+                            title={deleteLabel} aria-label={deleteLabel}
+                            aria-expanded={editor.needsDeleteConfirmation ? confirmDelete : undefined}
+                            onClick={() => {
+                                if (editor.needsDeleteConfirmation) setConfirmDelete(value => !value);
+                                else void editor.remove?.();
+                            }}>
                         <Trash2 size={15}/>
                     </button>
                 )}

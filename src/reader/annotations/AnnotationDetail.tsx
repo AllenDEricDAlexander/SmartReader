@@ -3,7 +3,7 @@ import {type CSSProperties, useLayoutEffect, useRef, useState} from 'react';
 import type {AnnotationKey, AnnotationTarget, ReaderAnnotation} from '../../annotations/annotationModels';
 import {TagPicker} from '../../tags/TagPicker';
 import type {Tag} from '../../tags/tagModels';
-import {useNoteDrafts} from './NoteDrafts';
+import {needsDeleteConfirmation, useNoteDrafts} from './NoteDrafts';
 
 export type AnnotationActions = {
     tags: Tag[];
@@ -75,6 +75,13 @@ export function AnnotationDetail({
         }, note ? '笔记保存失败，内容已保留，请重试。' : '备注保存失败，内容已保留，请重试。');
     }
 
+    function remove() {
+        void perform(async () => {
+            await onDeleteAnnotation(target.id);
+            drafts.change(annotation, undefined);
+        }, '删除失败，请重试。');
+    }
+
     function collapse() {
         if (pending && !text.trim() && !busy) drafts.change(annotation, undefined);
         onSelectAnnotation(null);
@@ -121,12 +128,11 @@ export function AnnotationDetail({
                                              '标签更新失败，请重试。')}/>}
             {confirmDelete ? (
                 <div className="annotation-confirm">
-                    <span>{pending ? '放弃草稿？' : `删除此${label}？`}</span>
+                    <span>{pending ? '放弃草稿？' : note ? `删除此${label}？` : '删除标记及其备注？'}</span>
                     <button type="button" disabled={busy} onClick={() => setConfirmDelete(false)}>取消</button>
-                    <button type="button" className="danger-action" disabled={busy} onClick={() => void perform(async () => {
-                        await onDeleteAnnotation(target.id);
-                        drafts.change(annotation, undefined);
-                    }, '删除失败，请重试。')}>{pending ? '确认放弃' : '确认删除'}</button>
+                    <button type="button" className="danger-action" disabled={busy} onClick={remove}>
+                        {pending ? '确认放弃' : '确认删除'}
+                    </button>
                 </div>
             ) : (
                 <div className="annotation-actions">
@@ -138,8 +144,9 @@ export function AnnotationDetail({
                     <button type="button" title={pending ? '放弃草稿' : '删除批注'}
                             aria-label={pending ? '放弃草稿' : '删除批注'} disabled={busy}
                             onClick={() => {
-                                if (pending && !dirty) return collapse();
-                                setConfirmDelete(true);
+                                if (needsDeleteConfirmation(annotation, draft?.text)) setConfirmDelete(true);
+                                else if (pending) collapse();
+                                else remove();
                             }}><Trash2 size={14}/></button>
                     <span role="status">{status}</span>
                     <button type="button" className="primary-action" title={`${saveLabel} (⌘ / Ctrl + Enter)`}
