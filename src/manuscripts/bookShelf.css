@@ -1,0 +1,72 @@
+.book-shelf {
+    --edge:clamp(18px,3.4vw,48px);
+    container:book-list / inline-size;
+    height:100%;
+    display:flex;
+    flex-direction:column;
+    color:var(--sr-text);
+    background:var(--sr-surface);
+}
+.book-shelf-heading,.book-shelf-filter,.book-actions,.book-row,.book-shelf-error {
+    display:flex;align-items:center;gap:10px;
+}
+.book-shelf-heading,.book-shelf-filter,.book-shelf-error {padding:14px var(--edge);justify-content:space-between;flex-wrap:wrap}
+.book-shelf-heading {min-height:68px;border-bottom:1px solid var(--sr-border)}
+.book-shelf h1,.book-empty h2 {margin:0;font:650 25px/1.35 "Songti SC","STSong",serif;letter-spacing:.02em}
+.book-actions {flex-wrap:wrap}
+.book-shelf-filter {color:var(--sr-text-muted);font-size:13px}
+.book-shelf .book-search {width:min(500px,70%);height:38px; font-size:14px}
+.book-recent {flex:1;min-height:0;padding:0 calc(var(--edge) - 8px) 75px;overflow:auto}
+.book-row {position:relative;border-bottom:1px solid var(--sr-border);margin:0 8px;gap:16px}
+.book-row .book-list-open {
+    display:grid;grid-template-columns:42px minmax(0,1fr) 82px 135px;
+    padding:10px 8px;margin:0 -8px;flex:1;font-weight:400;min-width:0;gap:18px;
+    text-align:left;background:transparent;border:0;
+}
+.book-list-open .book-list-title {min-width:0;display:grid;gap:4px}
+.book-list-title strong,.book-list-title small span {
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.book-list-title strong {font-size:15px;font-weight:600}
+.book-list-title small {display:flex;align-items:center;gap:5px;min-width:0}
+.book-list-title svg {flex-shrink:0}
+.book-list-title small,.book-row time,.book-row-menu small {color:var(--sr-text-muted);font-size:12px}
+.book-row time {font-variant-numeric:tabular-nums;text-align:right}
+.book-list-format {justify-self:start;background:var(--sr-surface-muted);color:var(--sr-text-secondary);font-size:12px;padding:3px 7px;border-radius:6px}
+.book-cover {
+    --paper:#d4e4f7; --ink:#284a76;
+    position:relative;display:block;overflow:hidden;width:41px;height:52px;
+    border-radius:3px 5px 5px 3px;background:linear-gradient(90deg,#0002,transparent 6%,#0001 10%,transparent 13%),var(--paper);
+    color:var(--ink);box-shadow:0 1px 3px #17214021, inset 0 0 0 1px #0001;
+}
+.book-cover-1 {--paper:#f0e6d5;--ink:#6e4823}
+.book-cover-2 {--paper:#d8e7de;--ink:#2d5645}
+.book-cover-3 {--paper:#485e80;--ink:#f5f7fc}
+.book-cover-4 {--paper:#e5e0ef;--ink:#4f4074}
+.book-cover-5 {--paper:#efdcd5;--ink:#793e31}
+.book-cover span {position:absolute;top:5px;right:5px;writing-mode:vertical-rl;font:600 9px/1 "Songti SC",serif;letter-spacing:.05em}
+.book-cover svg {position:absolute;bottom:-3px;left:0;width:100%;opacity:.38}
+.book-row-tools {position:relative}
+.book-row-menu {position:absolute;z-index:2;right:0;top:100%;background:var(--sr-surface-elevated);padding:6px;border:1px solid var(--sr-border);border-radius:10px;box-shadow:var(--sr-shadow-md);white-space:nowrap}
+.book-row-menu button {background:transparent;border:0;font-size:13px}
+.book-row-menu small {display:block;margin:3px 7px}
+.book-empty {margin:auto;display:flex;align-items:center;flex-direction:column;text-align:center;overflow:auto;max-height:100%;padding:22px}
+.book-empty h2 {font-size:22px;margin:22px 0 6px}
+.book-empty p,.book-no-result {color:var(--sr-text-muted);font-size:14px;line-height:1.7;margin:0 0 20px}
+.book-empty button {background:var(--sr-primary-soft);color:var(--sr-primary-text);border:0;font-size:14px;padding:0 15px;min-height:36px}
+.book-empty-art {display:flex;gap:5px;align-items:flex-end;padding:10px 0}
+.book-empty-art .book-cover {transform:rotate(-10deg) translateY(6px) scale(1.25)}
+.book-empty-art .book-cover:last-child {transform:rotate(10deg) translateY(6px) scale(1.25)}
+.book-empty-art .book-cover:nth-child(2) {transform:scale(1.4);z-index:1}
+.book-shelf-error {padding-block:8px;font-size:13px;background:var(--sr-danger-soft)}
+.book-folder-button {font-size:13px;min-height:38px;padding:8px;justify-content:flex-start;overflow-wrap:anywhere;min-width:0;text-align:left}
+.book-folder-button svg {flex-shrink:0}
+@container book-list (max-width:680px) {
+    .book-shelf-heading,.book-shelf-filter {padding:12px 18px}
+    .book-actions {gap:6px}
+    .book-actions button {padding:0 9px}
+    .book-shelf h1 {font-size:22px}
+    .book-row .book-list-open {gap:12px;grid-template-columns:40px minmax(0,1fr) 74px}
+    .book-row time {display:none}
+    .book-recent {padding-inline:10px}
+}
