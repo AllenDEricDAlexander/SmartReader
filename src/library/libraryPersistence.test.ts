@@ -499,6 +499,22 @@ describe('library reader persistence adapter', () => {
         });
     });
 
+    it('drops a background tab locked during a pending session save without losing other tabs', async () => {
+        const {api, library, base, key, encrypt} = await fixture();
+        const vault = await encrypt();
+        const update = library.updatePaper.bind(library);
+        vi.spyOn(library, 'updatePaper').mockImplementationOnce(async (id, change) => {
+            await update(id, change);
+            await library.lockVault(vault.id);
+        });
+        const tab = {documentKey: legacyDocument.documentKey, tabOrder: 0, page: 2, zoom: 1,
+            history: {currentPage: 2, backStack: [], forwardStack: []}};
+        await api.saveReaderSession({activeDocumentKey: key, sidebarOpen: true,
+            tabs: [tab, {...tab, documentKey:key, tabOrder:1}]});
+        expect(base.saveReaderSession).toHaveBeenCalledWith({activeDocumentKey: null, sidebarOpen: true, tabs:[tab]});
+        expect(library.getView().snapshot.readerSession).toEqual({openPaperIds: [], activePaperId: null});
+    });
+
     it('keeps a legacy active tab selected when managed papers are open in the background', async () => {
         const {api, key} = await fixture();
         const session: PersistedReaderSession = {

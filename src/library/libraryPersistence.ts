@@ -201,18 +201,23 @@ export function createLibraryPersistence(base: PersistenceApi, library: LibraryS
             });
         },
         saveReaderSession(session) {
+            const access = library.captureAccess();
             return write(async () => {
-                const libraryTabs = session.tabs.filter((tab) => managed(tab.documentKey));
-                for (const tab of libraryTabs) {
+                const savedIds = new Set<string>();
+                for (const tab of session.tabs) {
+                    const id = paperIdFromDocumentKey(tab.documentKey);
+                    if (id === null || !library.canAccess(id, access)) continue;
                     const paper = requirePaper(tab.documentKey);
                     await library.updatePaper(paper.id, {
                         lastPage: boundedPage(tab.page, paper.pageCount),
                         zoom: Number.isFinite(tab.zoom) && tab.zoom > 0 ? tab.zoom : paper.zoom,
                     });
+                    savedIds.add(id);
                 }
-                const openPaperIds = [...new Set(libraryTabs.map((tab) => requirePaper(tab.documentKey).id))];
-                const activeId = session.activeDocumentKey && managed(session.activeDocumentKey)
-                    ? requirePaper(session.activeDocumentKey).id : null;
+                // A vault can lock while a background tab's progress is being
+                // persisted. Never reopen a tab invalidated during that await.
+                const openPaperIds = [...savedIds].filter(id => library.canAccess(id, access));
+                const activeId = session.activeDocumentKey ? paperIdFromDocumentKey(session.activeDocumentKey) : null;
                 await library.saveReaderSession({
                     activePaperId: activeId && openPaperIds.includes(activeId) ? activeId : null,
                     openPaperIds
