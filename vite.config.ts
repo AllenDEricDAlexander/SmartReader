@@ -9,6 +9,9 @@ export default defineConfig({
     port: 1420,
   },
   envPrefix: ['VITE_', 'TAURI_'],
+  // The compiler is discovered only when the PDF Worker starts. Without this
+  // entry Vite reloads the editor midway through the first development export.
+  optimizeDeps: {include: ['@myriaddreamin/typst-ts-web-compiler']},
   build: {
     target: 'es2022',
     minify: !process.env.TAURI_ENV_DEBUG ? 'esbuild' : false,

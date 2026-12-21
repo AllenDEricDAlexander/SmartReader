@@ -32,6 +32,11 @@
     "macOS": {
       "signingIdentity": "-"
     },
+    "resources": {
+      "../src/library/assets/OFL-NotoSansSC.txt": "licenses/OFL-NotoSansSC.txt",
+      "../src/manuscripts/pdf/assets/OFL-JetBrainsMono.txt": "licenses/OFL-JetBrainsMono.txt",
+      "../src/manuscripts/pdf/assets/NOTICE-NewCM.txt": "licenses/NOTICE-NewCM.txt"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

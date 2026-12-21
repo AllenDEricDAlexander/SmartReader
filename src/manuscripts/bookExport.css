@@ -1,0 +1,13 @@
+.book-dialog.book-export {width:min(448px,94vw)}
+.book-export .book-choice > button {padding:15px 5px;gap:6px}
+.book-export-done {display:flex;gap:8px;align-items:flex-start;margin-bottom:22px!important}
+.book-export-done svg {color:var(--sr-success-text);flex:none;margin-top:2px}
+.book-export-meta {display:flex;gap:10px;justify-content:space-between;font-size:13px;color:var(--sr-text-secondary);align-items:baseline}
+.book-export-meta strong {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.book-export-meta span {color:var(--sr-text-muted);flex:none}
+.book-export-warnings {padding:10px 12px;font-size:13px;color:var(--sr-warning-text);background:var(--sr-warning-soft);border-radius:8px;overflow:auto;max-height:21vh}
+.book-export-warnings ul {padding-inline-start:18px;margin:4px 0 0;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:no-preference) {
+    .book-export footer .primary-action svg {animation:book-spin 1s linear infinite}
+    @keyframes book-spin {to{transform:rotate(360deg)}}
+}
