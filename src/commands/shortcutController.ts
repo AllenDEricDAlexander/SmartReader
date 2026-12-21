@@ -1,4 +1,4 @@
-import type {CommandRegistry} from './commandRegistry';
+import type {CommandId, CommandRegistry} from './commandRegistry';
 
 export function getShortcutFromKeyboardEvent(event: KeyboardEvent): string {
     const keys: string[] = [];
@@ -23,11 +23,11 @@ export function getShortcutFromKeyboardEvent(event: KeyboardEvent): string {
     return keys.join('+');
 }
 
-export function handleShortcutEvent(event: KeyboardEvent, registry: CommandRegistry): boolean {
+export function handleShortcutEvent(event: KeyboardEvent, registry: CommandRegistry, allowed?: ReadonlySet<CommandId>): boolean {
     const shortcut = getShortcutFromKeyboardEvent(event);
     const command = findCommandByShortcut(registry, shortcut);
 
-    if (!command) {
+    if (!command || (allowed && !allowed.has(command.id))) {
         return false;
     }
 

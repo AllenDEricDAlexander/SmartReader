@@ -20,6 +20,7 @@ function renderSidebar(overrides: Partial<ComponentProps<typeof HomeSidebar>> = 
         onOpenFolders: vi.fn(),
         onOpenTags: vi.fn(),
         onOpenNotes: vi.fn(),
+        onOpenManuscripts: vi.fn(),
         onOpenFullTextSearch: vi.fn(),
         onOpenAnnotations: vi.fn(),
         onOpenBookmarks: vi.fn(),
@@ -53,6 +54,7 @@ describe('HomeSidebar', () => {
             '文件夹',
             '标签管理',
             '笔记管理',
+            '我的书稿',
             '全文搜索',
             '批注管理',
             '书签管理',
@@ -80,6 +82,7 @@ describe('HomeSidebar', () => {
         fireEvent.click(screen.getByRole('button', {name: '文件夹'}));
         fireEvent.click(screen.getByRole('button', {name: '标签管理'}));
         fireEvent.click(screen.getByRole('button', {name: '笔记管理'}));
+        fireEvent.click(screen.getByRole('button', {name: '我的书稿'}));
         fireEvent.click(screen.getByRole('button', {name: '全文搜索'}));
         fireEvent.click(screen.getByRole('button', {name: '批注管理'}));
         fireEvent.click(screen.getByRole('button', {name: '书签管理'}));
@@ -94,6 +97,7 @@ describe('HomeSidebar', () => {
         expect(props.onOpenFolders).toHaveBeenCalledTimes(1);
         expect(props.onOpenTags).toHaveBeenCalledTimes(1);
         expect(props.onOpenNotes).toHaveBeenCalledTimes(1);
+        expect(props.onOpenManuscripts).toHaveBeenCalledTimes(1);
         expect(props.onOpenFullTextSearch).toHaveBeenCalledTimes(1);
         expect(props.onOpenAnnotations).toHaveBeenCalledTimes(1);
         expect(props.onOpenBookmarks).toHaveBeenCalledTimes(1);

@@ -8,6 +8,7 @@ import type {StartupPreferences} from '../preferences/startupPreferences';
 export type AppWorkspace =
     | 'home'
     | 'reader'
+    | 'manuscript'
     | 'settings'
     | 'tags'
     | 'import'

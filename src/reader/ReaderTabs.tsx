@@ -1,4 +1,4 @@
-import {FilePlus2, FileText, House, Settings, X} from 'lucide-react';
+import {BookOpenText, FilePlus2, FileText, House, Settings, X} from 'lucide-react';
 import {type ChangeEventHandler, useCallback, useEffect, useRef} from 'react';
 import type {DocumentSession} from '../documents/documentModels';
 
@@ -6,6 +6,8 @@ export type ReaderTabsProps = {
     sessions: DocumentSession[];
     activeSessionId: string | null;
     homeActive: boolean;
+    books?: {id: string; title: string; select(): void; close(): void}[];
+    activeBookId?: string;
     settingsOpen?: boolean;
     settingsActive?: boolean;
     onOpenSettings?(): void;
@@ -22,6 +24,8 @@ export function ReaderTabs({
                                sessions,
                                activeSessionId,
                                homeActive,
+                               books = [],
+                               activeBookId,
                                settingsOpen = false,
                                settingsActive = false,
                                onOpenSettings,
@@ -77,7 +81,7 @@ export function ReaderTabs({
     useEffect(() => {
         const settingsClosed = previousSettingsOpenRef.current && !settingsOpen;
         previousSettingsOpenRef.current = settingsOpen;
-        const activeTab = settingsActive ? settingsButtonRef.current
+        const activeTab = activeBookId ? tabRefs.current.get(activeBookId) : settingsActive ? settingsButtonRef.current
             : activeSessionId ? tabRefs.current.get(activeSessionId) : null;
         if (!homeActive) activeTab?.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
 
@@ -85,7 +89,9 @@ export function ReaderTabs({
             return;
         }
 
-        if (settingsActive) {
+        if (activeBookId) {
+            activeTab?.focus();
+        } else if (settingsActive) {
             settingsButtonRef.current?.focus();
         } else if (homeActive || sessions.length === 0) {
             homeButtonRef.current?.focus();
@@ -96,7 +102,7 @@ export function ReaderTabs({
             focusTarget?.focus();
         }
         pendingFocusRef.current = false;
-    }, [activeSessionId, homeActive, sessions, settingsActive, settingsOpen]);
+    }, [activeBookId, activeSessionId, books.length, homeActive, sessions, settingsActive, settingsOpen]);
 
     return (
         <header className="reader-tabs" aria-label="文档导航栏">
@@ -113,7 +119,7 @@ export function ReaderTabs({
 
             <div className="reader-tab-list" role="tablist" aria-label="已打开文档">
                 {sessions.map((session) => {
-                    const active = !homeActive && !settingsActive && session.id === activeSessionId;
+                    const active = !homeActive && !settingsActive && !activeBookId && session.id === activeSessionId;
                     const pageHint = session.totalPages
                         ? `${session.page}/${session.totalPages}`
                         : `p.${session.page}`;
@@ -153,6 +159,27 @@ export function ReaderTabs({
                         </div>
                     );
                 })}
+                {books.map(book => (
+                    <div key={book.id} className="reader-tab-shell">
+                        <button type="button" role="tab" aria-selected={book.id === activeBookId}
+                                ref={element => {
+                                    if (element) tabRefs.current.set(book.id, element);
+                                    else tabRefs.current.delete(book.id);
+                                }}
+                                title={book.id} className={book.id === activeBookId ? 'tab active' : 'tab'}
+                                onClick={book.select}>
+                            <BookOpenText size={14} aria-hidden="true"/>
+                            <span className="tab-title">{book.title}</span>
+                        </button>
+                        <button type="button" className="reader-tab-close" title="关闭书稿"
+                                aria-label={`关闭书稿 ${book.title}`} onClick={() => {
+                                    pendingFocusRef.current = true;
+                                    book.close();
+                                }}>
+                            <X size={14} aria-hidden="true"/>
+                        </button>
+                    </div>
+                ))}
                 {settingsOpen ? (
                     <div className="reader-tab-shell">
                         <button
@@ -186,11 +213,11 @@ export function ReaderTabs({
                 <button
                     type="button"
                     className="reader-new-file-button"
-                    aria-label="打开新文件"
+                    aria-label={activeBookId ? '打开 PDF 文件' : '打开新文件'}
                     onClick={handleOpenPdf}
                 >
                     <FilePlus2 size={15} aria-hidden="true"/>
-                    <span>打开</span>
+                    <span>{activeBookId ? '打开 PDF' : '打开'}</span>
                 </button>
                 <input
                     ref={fileInputRef}

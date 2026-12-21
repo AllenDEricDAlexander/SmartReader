@@ -4,6 +4,8 @@ import {handleShortcutEvent, preventRegisteredShortcutDefault,} from '../../comm
 import type {DocumentSession} from '../../documents/documentModels';
 import type {ViewerActions} from '../../viewer/viewerController';
 
+const bookCommands = new Set<CommandId>(['file.open', 'tab.close', 'tab.previous', 'tab.next', 'preferences.open']);
+
 type UseReaderCommandsInput = {
     activeSession: DocumentSession | null;
     activeViewerController: ViewerActions;
@@ -18,6 +20,7 @@ type UseReaderCommandsInput = {
     setPreferencesOpen(open: boolean): void;
     setSidebarOpen: Dispatch<SetStateAction<boolean>>;
     shortcutsEnabled?: boolean;
+    writing?: boolean;
     shortcuts: Record<CommandId, string | null>;
     stepHistoryBack(): void;
     stepHistoryForward(): void;
@@ -37,6 +40,7 @@ export function useReaderCommands({
                                       setPreferencesOpen,
                                       setSidebarOpen,
                                       shortcutsEnabled = true,
+                                      writing = false,
                                       shortcuts,
                                       stepHistoryBack,
                                       stepHistoryForward,
@@ -180,12 +184,14 @@ export function useReaderCommands({
                 return;
             }
 
-            handleShortcutEvent(event, commandRegistry);
+            // Leave text formatting, search and navigation to the Markdown editor.
+            if (writing && (event.defaultPrevented || event.isComposing)) return;
+            handleShortcutEvent(event, commandRegistry, writing ? bookCommands : undefined);
         };
 
         window.addEventListener('keydown', listener);
         return () => window.removeEventListener('keydown', listener);
-    }, [commandRegistry, shortcutsEnabled]);
+    }, [commandRegistry, shortcutsEnabled, writing]);
 
     return {commandRegistry, hasActiveSession: Boolean(activeSession)};
 }

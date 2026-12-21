@@ -476,6 +476,7 @@ export function ReaderWorkspaceSwitch({
                     onOpenMyDocuments={() => openHomeSidebarPage('myDocuments')}
                     onOpenFolders={() => openHomeSidebarPage('folders')}
                     onOpenNotes={() => openHomeSidebarPage('notes')}
+                    onOpenManuscripts={() => openHomeSidebarPage('manuscripts')}
                     onOpenFullTextSearch={openGlobalSearch}
                     onOpenShortcutSettings={() => openSettingsWorkspace('shortcuts')}
                     onOpenSettings={() => openSettingsWorkspace()}

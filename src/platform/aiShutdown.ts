@@ -1,5 +1,6 @@
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
+import {flushBookWriters} from '../manuscripts/bookLifetime';
 import type {AiService} from '../ai/aiService';
 
 type ShutdownKind = 'close' | 'exit';
@@ -23,6 +24,13 @@ export async function installAiShutdownHandler(
     const stop = await dependencies.listen(async (kind) => {
         if (closing) return;
         closing = true;
+        try {
+            await flushBookWriters();
+        } catch {
+            // The affected book tab has already been focused with recovery actions.
+            closing = false;
+            return;
+        }
         try {
             await ai.flushAssistantSession();
             await dependencies.complete(kind);

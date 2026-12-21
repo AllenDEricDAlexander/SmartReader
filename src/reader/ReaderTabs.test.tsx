@@ -53,6 +53,20 @@ function renderTabs(overrides: Partial<ReaderTabsTestProps> = {}) {
 }
 
 describe('ReaderTabs shared document navigation', () => {
+    it('keeps manuscript tabs independent of the background PDF and settings', () => {
+        const book = {id: '/tmp/notes', title: '写作手册', select: vi.fn(), close: vi.fn()};
+        const view = renderTabs({settingsOpen: true, activeBookId: book.id, books: [book]});
+        expect(screen.getByRole('tab', {selected:true})).toHaveTextContent(book.title);
+        expect(screen.getByRole('button', {name: '打开 PDF 文件'})).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('tab', {name: book.title}));
+        fireEvent.click(screen.getByRole('button', {name: '关闭书稿 写作手册'}));
+        expect(book.select).toHaveBeenCalledOnce();
+        expect(book.close).toHaveBeenCalledOnce();
+        expect(view.props.onCloseSession).not.toHaveBeenCalled();
+        view.rerender(<ReaderTabsUnderTest {...view.props} activeBookId={undefined} books={[]} homeActive/>);
+        expect(screen.getByRole('button', {name: '首页'})).toHaveFocus();
+    });
+
     it('marks only settings as active while preserving every open PDF tab', () => {
         const onOpenSettings = vi.fn();
         const onCloseSettings = vi.fn();

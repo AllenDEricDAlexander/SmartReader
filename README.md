@@ -1,6 +1,6 @@
 # SmartReader
 
-SmartReader 是一款本地优先的桌面科研文献阅读器，基于 Tauri、React、TypeScript 和 SQLite。它将 PDF 阅读、文献索引、论文信息维护、分类、批注与可配置的 AI 助手连接在同一份本地文献库中。
+SmartReader 是一款本地优先的桌面科研文献阅读器，基于 Tauri、React、TypeScript 和 SQLite。它将 PDF 阅读、文献索引、论文信息维护、分类、批注与可配置的 AI 助手连接在同一份本地文献库中。还可以直接编辑本地 Markdown 书稿，导出 PDF 或离线 HTML。
 
 > 下载已发布的安装包请查看 [GitHub Releases](https://github.com/AllenDEricDAlexander/SmartReader/releases)。发行包按各自版本构建，功能可能与当前仓库源码不同；请同时阅读所下载版本的发布说明。
 
@@ -8,6 +8,7 @@ SmartReader 是一款本地优先的桌面科研文献阅读器，基于 Tauri�
 
 - [快速开始](#快速开始)
 - [当前能力](#当前能力)
+  - [我的书稿](#我的书稿)
 - [数据和加密边界](#数据和加密边界)
 - [技术栈与结构](#技术栈与结构)
 - [开发环境](#开发环境)
@@ -68,6 +69,26 @@ bun run tauri
 - 最近文件、收藏文件和文献库使用统一的文献表格，展示可用的作者、期刊、路径、最近打开时间、阅读进度、页码和标签；旧路径记录缺少的信息显示为空，库内文献显示“本地文献库”。首页最近阅读保留列表与卡片切换及其保存的视图偏好。
 - 完整表格默认每页 10 条，可选择每页 20 或 50 条；表头选择当前页，也可选择全部筛选结果，批量操作会提示不在当前显示范围的选中项。收藏文件支持批量取消收藏，部分失败时保留失败项并提示重试。
 - 设置以独立标签页打开，在首页、文献与设置之间切换时保留未保存的草稿；外部更新会合并到未编辑的设置项，关闭设置标签则放弃尚未保存的修改。可用 `Ctrl+Tab` 和 `Ctrl+Shift+Tab` 在文献与设置标签之间切换。
+
+### 我的书稿
+
+从首页侧栏进入「我的书稿」。选择「新建书稿」创建 GitBook 或 mdBook 工程，选择「打开文件夹」载入已有书稿。也可以用「打开 MD」单独编辑一篇文章，或选择 `SUMMARY.md`、`book.toml`、`.gitbook.yaml` 打开书稿目录。整个流程可以离线使用，无需登录。
+
+| 类型 | 识别和保存方式 |
+| --- | --- |
+| GitBook | 默认使用 `README.md` 和 `SUMMARY.md`，支持 `.gitbook.yaml` 的 `root`、`structure.readme` 和 `structure.summary`，以及分组、嵌套章节和相对路径。 |
+| mdBook | 从 `book.toml` 读取书名和 `[book].src`，默认使用 `src/SUMMARY.md`。支持前言、分卷、分隔线、子章节、草稿和后记。自定义目录建议打开工程根目录。 |
+| 普通 Markdown | 单篇文件只读写选定的正文。打开无目录的文件夹时先按文件层级显示，生成目录或调整结构时才创建目录文件。 |
+
+- 在「编辑」「源码」「预览」「分屏」间切换。使用 `⌘/Ctrl + F` 搜索全书，点击本章大纲跳转。支持表格、任务列表、代码、图片和相对章节链接。带有前置元数据、公式或其他扩展语法的章节自动使用源码编辑。
+- 在全书目录里新建、拖动、缩进、重命名或移出章节。调整位置和名称仅更新目录，原文件路径保持不变。移出的文件可以从「未收录」重新加入。遇到无法完整往返的目录语法，可以从「目录操作」进入源码调整。
+- 正文自动保存，`⌘/Ctrl + S` 立即保存。直接编辑目录源码时需手动保存或切换章节。检测到外部改动时会阻止覆盖，可先另存副本再重新载入。
+- 「导出」支持整本书、当前章节或包含子章节的范围。PDF 提供封面、可点击目录、书签和页码。单文件 HTML 内嵌本地图片、搜索和章节导航。导出请选择新文件名。遇到缺失章节、图片或断链时，可以先修正再导出。
+- 支持常见 GitBook 提示框、标签页、代码高亮、公式与 Mermaid 图表。不会执行 mdBook 的外部预处理器或下载远程图片。未转换的模板保留在源码里，部分复杂公式在 PDF 中以原始 TeX 显示。
+
+书稿和插图保存在所选文件夹中，使用普通文件，独立于 SQLite 文献库及加密文件夹。迁移文献库不会搬动书稿。最近打开列表在本机记录路径、格式、书名、章节和时间。从列表移除会保留磁盘文件。请单独备份书稿目录。
+
+当前仅支持 UTF-8 文本，单个文本文件上限 4 MiB，整本书最多 2,000 个文本文件、合计 32 MiB。单张图片上限 20 MiB，单次导出上限 256 MiB。读取与写入不会跟随书稿中的符号链接。
 
 ### 论文信息与预览
 
@@ -149,11 +170,12 @@ bun run tauri
 - 文献加密或删除时，同一 SQLite 事务清除对应公开向量缓存；私有向量仅驻留解锁会话，锁定后清除。
 - 一篇文献不能同时加入两个独立加密文件夹。加密目录的移动、合并或删除，以及将文献移出原加密范围，需要先解除相应加密；不会静默把文件降为明文。
 - `LibraryStorage` 仅预留可替换的存储接口、稳定文献 ID 和 revision 边界。当前未实现云同步、浏览器持久化或移动端界面。
-- 当前不包含 OCR、PDF 内容编辑/写回、文本或图片导出和打印。批注 JSON 导出与笔记 PDF 导出均不修改原始 PDF。
+- PDF 阅读器当前不包含 OCR、PDF 内容编辑/写回、从 PDF 导出文本或图片和打印。批注 JSON 导出与笔记 PDF 导出均不修改原始 PDF。
 
 ## 技术栈与结构
 
 - Bun、Vite、React 18、TypeScript、Vitest。
+- 书稿使用 Milkdown、CodeMirror 6 和 dnd-kit。预览与导出共享 unified、remark 和 rehype 渲染流程，使用 Shiki、KaTeX 和 Mermaid。PDF 在独立 Worker 中按需加载本地 Typst WebAssembly 编译器和字体，无需另外安装命令行工具。
 - Tauri v2、Rust、rusqlite/SQLite；桌面 AI HTTP 传输使用 reqwest/Tokio，流式回答通过 Tauri Channel 转发原始响应文本，SSE 分帧在前端解析。
 - `@react-pdf-viewer` 与 PDF.js 负责 PDF 阅读渲染；TypeScript 负责文献模型、索引、分类、加密和 AI 业务。
 
@@ -166,6 +188,7 @@ src/
   commands/      快捷键和命令注册
   documents/     标签页、阅读进度和导航历史
   library/       受管 PDF、元数据、全文索引、分类、加密、存储与文献库 UI
+  manuscripts/   Markdown 书架、目录、编辑、保存与 PDF、HTML 导出
   persistence/   既有 typed persistence API 与 debounce 写入
   platform/      原生选择器、目录导入、拖拽、Open With 和 Tauri bridge
   preferences/   阅读器偏好和快捷键配置
@@ -178,6 +201,7 @@ src/
 src-tauri/src/
   db.rs              SQLite 初始化、既有数据与迁移
   library_storage.rs 文献库状态、PDF BLOB、原子提交和 revision 校验
+  manuscript_files.rs 书稿文件、批量保存、图片及导出
   notes_export.rs    笔记 PDF 的独占创建、分块写入和失败清理
   ai_http.rs         桌面兼容 HTTP 请求、取消、限额和安全错误
   knowledge_vectors.rs 公开向量持久缓存、范围隔离与原生余弦 top-k 检索

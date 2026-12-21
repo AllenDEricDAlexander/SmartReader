@@ -1,5 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 import {installAiShutdownHandler} from './aiShutdown';
+import {registerBookWriter} from '../manuscripts/bookLifetime';
 
 function setup() {
     let request!: (kind: 'close' | 'exit') => Promise<void>;
@@ -17,6 +18,23 @@ function setup() {
 }
 
 describe('AI shutdown persistence', () => {
+    it('keeps unsaved manuscripts open and retries their writes before completing shutdown', async () => {
+        const app = setup();
+        const save = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('book conflict'));
+        const unregister = registerBookWriter(save);
+        try {
+            await installAiShutdownHandler(app.ai, app.dependencies);
+            await app.request('exit');
+            expect(app.ai.flushAssistantSession).not.toHaveBeenCalled();
+            expect(app.ai.reportShutdownFailure).not.toHaveBeenCalled();
+            expect(app.dependencies.complete).not.toHaveBeenCalled();
+            await app.request('exit');
+            expect(save).toHaveBeenCalledTimes(2);
+            expect(save.mock.invocationCallOrder[1]).toBeLessThan(app.ai.flushAssistantSession.mock.invocationCallOrder[0]);
+            expect(app.dependencies.complete).toHaveBeenCalledExactlyOnceWith('exit');
+        } finally { unregister(); }
+    });
+
     it.each(['close', 'exit'] as const)('waits for chat storage before completing %s and coalesces repeated requests', async (kind) => {
         const app = setup();
         let release!: () => void;

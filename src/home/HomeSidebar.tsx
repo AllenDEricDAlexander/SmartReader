@@ -1,6 +1,7 @@
 import {
     Bookmark,
     BookMarked,
+    BookOpenText,
     FileClock,
     FolderOpen,
     GitCompare,
@@ -15,6 +16,7 @@ import {
     Star,
     Tags,
 } from 'lucide-react';
+import {useEffect, useRef} from 'react';
 import {AccountCenter} from '../account/AccountCenter';
 
 type HomeSidebarPage =
@@ -26,6 +28,7 @@ type HomeSidebarPage =
     | 'folders'
     | 'tags'
     | 'notes'
+    | 'manuscripts'
     | 'fullTextSearch'
     | 'annotations'
     | 'bookmarks'
@@ -49,6 +52,7 @@ type HomeSidebarProps = {
     onOpenFolders(): void;
     onOpenTags(): void;
     onOpenNotes(): void;
+    onOpenManuscripts?(): void;
     onOpenFullTextSearch(): void;
     onOpenAnnotations(): void;
     onOpenBookmarks(): void;
@@ -68,8 +72,14 @@ type SidebarItem = {
 function SidebarNavItem({activePage, item}: { activePage: HomeSidebarPage; item: SidebarItem }) {
     const active = item.page === activePage;
 
+    const ref = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        if (activePage === item.page) ref.current?.scrollIntoView?.({block: 'nearest'});
+    }, [activePage, item.page]);
     return (
         <button
+            ref={ref}
+            title={item.label}
             type="button"
             className={active ? 'active' : undefined}
             aria-current={active ? 'page' : undefined}
@@ -119,6 +129,7 @@ export function HomeSidebar({
                                 onOpenFolders,
                                 onOpenTags,
                                 onOpenNotes,
+                                onOpenManuscripts,
                                 onOpenFullTextSearch,
                                 onOpenAnnotations,
                                 onOpenBookmarks,
@@ -181,6 +192,12 @@ export function HomeSidebar({
             Icon: NotebookPen,
             onClick: onOpenNotes,
         },
+        ...(onOpenManuscripts ? [{
+            page: 'manuscripts' as const,
+            label: '我的书稿',
+            Icon: BookOpenText,
+            onClick: onOpenManuscripts,
+        }] : []),
     ];
 
     const toolItems: SidebarItem[] = [

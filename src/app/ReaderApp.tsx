@@ -51,6 +51,7 @@ import {useReaderNavigation} from '../reader/hooks/useReaderNavigation';
 import {useReaderPersistence} from '../reader/hooks/useReaderPersistence';
 import {useSessionRestore} from '../reader/hooks/useSessionRestore';
 import {ReaderTabs} from '../reader/ReaderTabs';
+import {useBookTabs} from '../manuscripts/useBookTabs';
 import {GlobalSearchPanel} from '../search/GlobalSearchPanel';
 import {LibraryWorkspace} from '../library/LibraryWorkspace';
 import {exportDocumentNotesPdf, type NotesExportSource} from '../library/exportPaperNotes';
@@ -82,6 +83,8 @@ import {
     upsertRecentDocument,
 } from './readerAppMappers';
 
+const BookShelf = lazy(() => import('../manuscripts/BookShelf'));
+const ManuscriptWorkspace = lazy(() => import('../manuscripts/ManuscriptWorkspace'));
 const AiAssistant = lazy(() => import('../ai/AiAssistant').then(({AiAssistant}) => ({default: AiAssistant})));
 
 const emptyBookmarks: Bookmark[] = [];
@@ -135,7 +138,7 @@ export function ReaderApp({
     }, []);
     const [pageInput, setPageInput] = useState('');
     const [workspaceOverride, setWorkspaceOverride] = useState<AppWorkspace | null>('home');
-    const [workspaceReturnTarget, setWorkspaceReturnTarget] = useState<'home' | 'reader' | null>(
+    const [workspaceReturnTarget, setWorkspaceReturnTarget] = useState<'home' | 'reader' | 'manuscript' | null>(
         null,
     );
     const [homeSidebarPage, setHomeSidebarPage] = useState<HomeSidebarPage>('home');
@@ -265,6 +268,13 @@ export function ReaderApp({
     }, [activeDocumentKey, defaultSidebarOpen]);
     const activeWorkspace: AppWorkspace =
         workspaceOverride ?? (activeSession ? 'reader' : 'home');
+    const books = useBookTabs(activeWorkspace, () => {
+        setWorkspaceOverride('manuscript');
+        setWorkspaceReturnTarget(null);
+    }, () => {
+        setWorkspaceOverride('home');
+        setHomeSidebarPage('manuscripts');
+    });
     useReadingTime({
         library: research?.library, session: activeSession, active: activeWorkspace === 'reader',
         ready: Boolean(viewerSource && viewerSource.sessionId === activeSession?.id
@@ -862,7 +872,7 @@ export function ReaderApp({
     }, [refreshGlobalSearchCollections]);
 
     const recordToolReturnTarget = useCallback(() => {
-        if (activeWorkspace === 'home' || activeWorkspace === 'reader') {
+        if (activeWorkspace === 'home' || activeWorkspace === 'reader' || activeWorkspace === 'manuscript') {
             setWorkspaceReturnTarget(activeWorkspace);
         }
     }, [activeWorkspace]);
@@ -891,9 +901,10 @@ export function ReaderApp({
     }, [activeWorkspace, closeReaderSession, documents.sessions, openHomeWorkspace]);
 
     const closeToolWorkspace = useCallback(() => {
-        setWorkspaceOverride(workspaceReturnTarget === 'home' ? 'home' : null);
+        setWorkspaceOverride(workspaceReturnTarget === 'manuscript' && books.current
+            ? 'manuscript' : workspaceReturnTarget === 'home' ? 'home' : null);
         setWorkspaceReturnTarget(null);
-    }, [workspaceReturnTarget]);
+    }, [books.current, workspaceReturnTarget]);
 
     const closeSettingsWorkspace = useCallback(() => {
         setSettingsOpen(false);
@@ -902,8 +913,9 @@ export function ReaderApp({
 
     const closeActiveTab = useCallback(() => {
         if (activeWorkspace === 'settings') closeSettingsWorkspace();
+        else if (activeWorkspace === 'manuscript' && books.current) void books.close(books.current);
         else if (activeSession) handleCloseReaderSession(activeSession.id);
-    }, [activeSession, activeWorkspace, closeSettingsWorkspace, handleCloseReaderSession]);
+    }, [activeSession, activeWorkspace, books.current, books.close, closeSettingsWorkspace, handleCloseReaderSession]);
 
     const openShortcutWorkspace = useCallback(
         (workspace: Extract<AppWorkspace, 'import' | 'compare' | 'annotations' | 'bookmarks'>) => {
@@ -941,6 +953,23 @@ export function ReaderApp({
     }, [openPdf]);
 
     const selectAdjacentTab = useCallback((direction: number) => {
+        if (books.tabs.length) {
+            const tabs = [
+                ...displayDocuments.sessions.map(session => ({
+                    active: activeWorkspace === 'reader' && session.id === activeSession?.id,
+                    select: () => openReaderSession(session.id),
+                })),
+                ...books.tabs.map(book => ({
+                    active: activeWorkspace === 'manuscript' && book === books.current,
+                    select: () => books.select(book),
+                })),
+                ...(settingsOpen ? [{active: activeWorkspace === 'settings', select: () => openSettingsWorkspace()}] : []),
+            ];
+            const current = tabs.findIndex(tab => tab.active);
+            const index = current < 0 && direction < 0 ? tabs.length - 1 : (current + direction + tabs.length) % tabs.length;
+            tabs[index].select();
+            return;
+        }
         if (!settingsOpen) {
             if (direction > 0) selectNextReaderSession();
             else selectPreviousReaderSession();
@@ -952,7 +981,7 @@ export function ReaderApp({
         const nextIndex = (currentIndex + direction + sessions.length + 1) % (sessions.length + 1);
         if (nextIndex === sessions.length) openSettingsWorkspace();
         else openReaderSession(sessions[nextIndex].id);
-    }, [activeSession?.id, activeWorkspace, displayDocuments.sessions, openReaderSession, openSettingsWorkspace,
+    }, [activeSession?.id, activeWorkspace, books.tabs, books.current, books.select, displayDocuments.sessions, openReaderSession, openSettingsWorkspace,
         selectNextReaderSession, selectPreviousReaderSession, settingsOpen]);
 
     const selectAnnotation = useCallback((documentKey: string, id: AnnotationKey | null, locate: boolean) => {
@@ -1000,6 +1029,7 @@ export function ReaderApp({
         },
         setSidebarOpen,
         shortcutsEnabled: !globalSearchOpen,
+        writing: activeWorkspace === 'manuscript',
         stepHistoryBack,
         stepHistoryForward,
         shortcuts: readerPreferences.shortcuts,
@@ -1599,7 +1629,9 @@ export function ReaderApp({
         }} onOpenAiSettings={() => openSettingsWorkspace('ai')}
                           importing={importing} importProgress={importProgress}
                           initialFolderView={homeSidebarPage === 'folders'}/> : null;
-    const workspaceContent = research && (homeSidebarPage === 'myDocuments' || homeSidebarPage === 'folders') ? libraryWorkspace
+    const workspaceContent = homeSidebarPage === 'manuscripts'
+        ? <Suspense fallback={<div role="status">正在载入书稿…</div>}><BookShelf onOpen={books.open}/></Suspense>
+        : research && (homeSidebarPage === 'myDocuments' || homeSidebarPage === 'folders') ? libraryWorkspace
         : research && homeSidebarPage === 'ai' ? (
                 <Suspense fallback={<p role="status">正在加载 AI 研究助手…</p>}>
                     <AiAssistant library={research.library} ai={research.ai} theme={readerPreferences.theme}
@@ -1641,8 +1673,13 @@ export function ReaderApp({
                 }}>关闭
                 </button>
             </div> : null}
-            {activeWorkspace === 'home' || activeWorkspace === 'reader' || activeWorkspace === 'settings' ? (
+            {activeWorkspace === 'home' || activeWorkspace === 'reader' || activeWorkspace === 'settings' || activeWorkspace === 'manuscript' ? (
                 <ReaderTabs
+                    activeBookId={activeWorkspace === 'manuscript' ? books.current?.id : undefined}
+                    books={books.tabs.map(book => ({
+                        id: book.id, title: book.getSnapshot().project.title, select: () => books.select(book),
+                        close: () => void books.close(book),
+                    }))}
                     sessions={displayDocuments.sessions}
                     activeSessionId={displayDocuments.activeSessionId}
                     homeActive={activeWorkspace === 'home'}
@@ -1658,6 +1695,15 @@ export function ReaderApp({
                     onCloseSession={handleCloseReaderSession}
                 />
             ) : null}
+            {books.tabs.map(book => (
+                <section key={book.id} hidden={activeWorkspace !== 'manuscript' || books.current !== book}
+                         className="manuscript-panel" aria-label={book.getSnapshot().project.title}>
+                    <Suspense fallback={<div role="status">正在打开书稿…</div>}>
+                        <ManuscriptWorkspace session={book} active={activeWorkspace === 'manuscript' && books.current === book}
+                                             onShelf={() => openHomeSidebarPage('manuscripts')}/>
+                    </Suspense>
+                </section>
+            ))}
             <ReaderWorkspaceSwitch
                 themeSwitcher={
                     <ThemeSwitcher

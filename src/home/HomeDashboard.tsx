@@ -102,6 +102,7 @@ type HomeDashboardProps = {
     onOpenMyDocuments?(): void;
     onOpenFolders?(): void;
     onOpenNotes?(): void;
+    onOpenManuscripts?(): void;
     onOpenFullTextSearch?(): void;
     onOpenShortcutSettings?(): void;
     onSetupFileAssociation?(): void | Promise<void>;
@@ -166,6 +167,7 @@ export function HomeDashboard({
                                   onOpenMyDocuments = noop,
                                   onOpenFolders = noop,
                                   onOpenNotes = noop,
+                                  onOpenManuscripts,
                                   onOpenFullTextSearch = noop,
                                   onOpenShortcutSettings,
                                   onSetupFileAssociation,
@@ -442,6 +444,7 @@ export function HomeDashboard({
                     onOpenFolders={onOpenFolders}
                     onOpenTags={onOpenTags}
                     onOpenNotes={onOpenNotes}
+                    onOpenManuscripts={onOpenManuscripts}
                     onOpenFullTextSearch={onOpenFullTextSearch}
                     onOpenAnnotations={onOpenAnnotations}
                     onOpenBookmarks={onOpenBookmarks}
