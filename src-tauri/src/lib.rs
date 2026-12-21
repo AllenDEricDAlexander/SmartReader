@@ -7,6 +7,7 @@ mod file_commands;
 mod knowledge_hypergraph;
 mod knowledge_vectors;
 mod library_storage;
+mod manuscript_files;
 mod notes_export;
 mod sql;
 mod storage_location;
@@ -118,6 +119,13 @@ pub fn run() {
             file_commands::read_cached_pdf,
             file_commands::list_desktop_pdfs,
             file_commands::resolve_dropped_pdf_paths,
+            manuscript_files::open_manuscript,
+            manuscript_files::create_manuscript,
+            manuscript_files::save_manuscript,
+            manuscript_files::read_manuscript_asset,
+            manuscript_files::add_manuscript_image,
+            manuscript_files::choose_manuscript_export,
+            manuscript_files::write_manuscript_export,
             notes_export::begin_notes_export,
             notes_export::write_notes_export,
             notes_export::flush_notes_export,
