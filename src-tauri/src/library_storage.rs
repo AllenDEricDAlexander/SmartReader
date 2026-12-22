@@ -98,7 +98,12 @@ pub async fn write_library_storage(
     data: Value,
     blobs: Vec<LibraryBlobMutation>,
 ) -> Result<u64, LibraryStorageError> {
-    write_snapshot(&state.active.read().await.rb, expected_revision, data, blobs).await
+    let active = state.active.read().await;
+    // Serialize membership transitions with searches, including cold graph
+    // builds that deliberately run outside a database transaction.
+    let mut indexes = active.indexes.lock().await;
+    indexes.retain_public(&data);
+    write_snapshot(&active.rb, expected_revision, data, blobs).await
 }
 
 #[tauri::command]
@@ -107,13 +112,7 @@ pub async fn write_library_storage_binary(
     request: tauri::ipc::Request<'_>,
 ) -> Result<u64, LibraryStorageError> {
     let parsed = parse_binary_request(request.body())?;
-    write_snapshot(
-        &state.active.read().await.rb,
-        parsed.expected_revision,
-        parsed.data,
-        parsed.blobs,
-    )
-        .await
+    write_library_storage(state, parsed.expected_revision, parsed.data, parsed.blobs).await
 }
 
 #[tauri::command]
@@ -615,8 +614,8 @@ mod tests {
             delete_graphs, graph_stats, overview_graph, save_graph, search_graph,
         };
         use crate::knowledge_vectors::{
-            cache_status, chunk_cache_status, delete_chunks, read_cache, save_cache, save_chunks,
-            search_hybrid, search_scope,
+            build_and_save, cache_status, chunk_cache_status, delete_chunks, read_cache, save_chunks,
+            search_hybrid, search_scope, IndexCache,
         };
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -640,6 +639,7 @@ mod tests {
             "QA bridge only creates its own new temporary database"
         );
         let mut connection = open_database(&path).await.unwrap();
+        let mut indexes = tokio::sync::Mutex::new(IndexCache::default());
         let port = std::env::var("SMARTREADER_KNOWLEDGE_QA_PORT")
             .unwrap()
             .parse::<u16>()
@@ -696,8 +696,11 @@ mod tests {
                     "write_library_storage_binary" => {
                         let bytes = serde_json::from_value::<Vec<u8>>(args["frame"].clone())
                             .map_err(|e| e.to_string())?;
+                        let parsed = parse_binary_request(&tauri::ipc::InvokeBody::Raw(bytes))
+                            .map_err(|e| e.to_string())?;
+                        indexes.get_mut().retain_public(&parsed.data);
                         serde_json::to_value(
-                            write_binary_frame(&connection, tauri::ipc::InvokeBody::Raw(bytes)).await
+                            write_snapshot(&connection, parsed.expected_revision, parsed.data, parsed.blobs).await
                                 .map_err(|e| e.to_string())?,
                         )
                     }
@@ -713,8 +716,9 @@ mod tests {
                             .map_err(|e| e.to_string())?,
                     ),
                     "write_knowledge_cache" => {
-                        save_cache(
+                        build_and_save(
                             &connection,
+                            &indexes,
                             serde_json::from_value(args["cache"].clone()).unwrap(),
                         ).await
                             .map_err(|e| e.to_string())?;
@@ -722,6 +726,7 @@ mod tests {
                     }
                     "search_knowledge_scope" => serde_json::to_value(
                         search_scope(
+                            indexes.get_mut(),
                             &connection,
                             serde_json::from_value(args["scope"].clone()).unwrap(),
                         ).await
@@ -762,6 +767,7 @@ mod tests {
                     }
                     "search_knowledge_hybrid" => serde_json::to_value(
                         search_hybrid(
+                            indexes.get_mut(),
                             &connection,
                             serde_json::from_value(args["scope"].clone())
                                 .map_err(|e| e.to_string())?,
@@ -811,12 +817,49 @@ mod tests {
                             .map_err(|e| e.to_string())?,
                     ),
                     "_qa_reopen" => {
+                        *indexes.get_mut() = IndexCache::default();
                         drop(std::mem::take(&mut connection));
                         connection = open_database(&path).await.unwrap();
                         Ok(Value::Null)
                     }
+                    "_qa_hnsw_indexes" => {
+                        // Only the tiny synthetic fixtures used by this bridge are
+                        // read back. Compare bytes to prove native cache recovery
+                        // preserves the original vectors and fingerprints.
+                        let rows = sql::rows(&connection,
+                            "SELECT paper_id, model_key, content_key, dimension, chunk_count,
+                                    CAST(hex(vectors) AS BLOB) AS vectors_hex,
+                                    CASE WHEN hnsw_graph IS NOT NULL THEN CAST(hex(hnsw_graph) AS BLOB) END AS graph_hex,
+                                    CASE WHEN hnsw_digest IS NOT NULL THEN CAST(hex(hnsw_digest) AS BLOB) END AS digest_hex
+                             FROM knowledge_vector_cache ORDER BY paper_id, model_key, content_key",
+                            vec![]).await.unwrap();
+                        Ok(json!(rows.iter().map(|row| json!({
+                            "paperId": row.get::<String>(0).unwrap(),
+                            "modelKey": row.get::<String>(1).unwrap(),
+                            "contentKey": row.get::<String>(2).unwrap(),
+                            "dimension": row.get::<usize>(3).unwrap(),
+                            "chunkCount": row.get::<usize>(4).unwrap(),
+                            "vectors": row.get::<String>(5).unwrap(),
+                            "graph": row.get::<Option<String>>(6).unwrap(),
+                            "digest": row.get::<Option<String>>(7).unwrap(),
+                        })).collect::<Vec<_>>()))
+                    }
+                    "_qa_damage_hnsw" => {
+                        let query = match args["kind"].as_str() {
+                            Some("missing") => "UPDATE knowledge_vector_cache SET hnsw_graph=NULL, hnsw_digest=NULL WHERE paper_id=?1",
+                            // Correct magic followed by an invalid topology.
+                            Some("corrupt") => "UPDATE knowledge_vector_cache SET hnsw_graph=X'5352484E53573031FF' WHERE paper_id=?1",
+                            _ => return Err("Unsupported QA index damage".into()),
+                        };
+                        let updated = connection.exec(query, sql_params![args["paperId"].as_str().unwrap()])
+                            .await.map_err(|e| e.to_string())?;
+                        assert_eq!(updated.rows_affected, 1);
+                        Ok(Value::Null)
+                    }
                     "_qa_counts" => Ok(json!({
                         "caches": sql::scalar::<i64>(&connection, "SELECT count(*) FROM knowledge_vector_cache", vec![]).await.unwrap(),
+                        "hnswIndexes": sql::scalar::<i64>(&connection, "SELECT count(*) FROM knowledge_vector_cache WHERE typeof(hnsw_graph)='blob' AND substr(hnsw_graph, 1, 8)=X'5352484E53573031' AND length(hnsw_graph)>8 AND typeof(hnsw_digest)='blob' AND length(hnsw_digest)=32", vec![]).await.unwrap(),
+                        "hnswMigration": sql::scalar::<bool>(&connection, "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version='012_knowledge_hnsw')", vec![]).await.unwrap(),
                         "chunks": sql::scalar::<i64>(&connection, "SELECT count(*) FROM knowledge_chunks", vec![]).await.unwrap(),
                         "kgPapers": sql::scalar::<i64>(&connection, "SELECT count(*) FROM kg_paper_status", vec![]).await.unwrap(),
                         "kgEntities": sql::scalar::<i64>(&connection, "SELECT count(*) FROM kg_entities", vec![]).await.unwrap(),

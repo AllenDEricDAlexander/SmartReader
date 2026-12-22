@@ -1,7 +1,7 @@
 //! Keep the small location pointer at the original app-data path, even on external disks.
 mod cache_files;
 
-use crate::{db, sql};
+use crate::{db, knowledge_vectors::IndexCache, sql};
 use rbatis::RBatis;
 use rusqlite::{Connection, OpenFlags, MAIN_DB};
 use serde::Serialize;
@@ -28,6 +28,7 @@ pub struct DatabaseState {
 
 pub(crate) struct ActiveDatabase {
     pub(crate) rb: RBatis,
+    pub(crate) indexes: Mutex<IndexCache>,
     directory: PathBuf,
     identity: DatabaseIdentity,
     cleanup_pending: bool,
@@ -123,6 +124,7 @@ impl DatabaseState {
         Ok(Self {
             active: RwLock::new(ActiveDatabase {
                 rb,
+                indexes: Mutex::default(),
                 identity: database_identity(&path).map_err(|_| unavailable())?,
                 directory,
                 cleanup_pending: false,
@@ -178,6 +180,7 @@ impl DatabaseState {
             .map_err(|_| VERIFY)?;
         let next = ActiveDatabase {
             rb,
+            indexes: Mutex::default(),
             identity: database_identity(&target).map_err(|_| VERIFY)?,
             directory,
             cleanup_pending: false,

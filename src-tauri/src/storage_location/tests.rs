@@ -217,3 +217,74 @@ async fn migration_waits_for_existing_writer_and_routes_queued_updates_to_new_fi
         Some(json!({"page": 42}))
     );
 }
+
+#[tokio::test]
+async fn moving_storage_preserves_the_hnsw_partition_without_rebuilding_it() {
+    use crate::knowledge_vectors::{
+        build_and_save, search_scope, CacheKey, VectorCache, VectorScope,
+    };
+
+    let root = tempdir().unwrap();
+    let default = root.path().join("default");
+    let other = root.path().join("external");
+    fs::create_dir(&other).unwrap();
+    let state = DatabaseState::open(default.clone()).await.unwrap();
+    let id = "a".repeat(64);
+    let key = CacheKey {
+        paper_id: id.clone(),
+        model_key: "b".repeat(64),
+        content_key: "c".repeat(64),
+    };
+    let scope = || VectorScope {
+        query: vec![0.0, 1.0],
+        limit: 1,
+        model_key: key.model_key.clone(),
+        paper_ids: vec![id.clone()],
+        entries: vec![],
+    };
+    let digest = "SELECT hnsw_digest FROM knowledge_vector_cache";
+    let expected = {
+        let active = state.active.read().await;
+        active
+            .rb
+            .exec(
+                "UPDATE research_library_state SET data_json=?1 WHERE id=1",
+                sql_params![json!({"papers":[{"id":id,"kind":"plain"}]}).to_string()],
+            )
+            .await
+            .unwrap();
+        build_and_save(
+            &active.rb,
+            &active.indexes,
+            VectorCache {
+                key: key.clone(),
+                vectors: vec![vec![1.0, 0.0], vec![0.0, 2.0]],
+            },
+        )
+        .await
+        .unwrap();
+        sql::scalar::<Vec<u8>>(&active.rb, digest, vec![])
+            .await
+            .unwrap()
+    };
+    state.relocate(other).await.unwrap();
+    drop(state);
+    let reopened = DatabaseState::open(default).await.unwrap();
+    let active = reopened.active.read().await;
+    assert_eq!(
+        sql::scalar::<Vec<u8>>(&active.rb, digest, vec![])
+            .await
+            .unwrap(),
+        expected
+    );
+    active
+        .rb
+        .exec("PRAGMA query_only = ON", vec![])
+        .await
+        .unwrap();
+    let mut indexes = active.indexes.lock().await;
+    let hits = search_scope(&mut indexes, &active.rb, scope())
+        .await
+        .unwrap();
+    assert_eq!(hits[0].id, format!("{id}:1"));
+}

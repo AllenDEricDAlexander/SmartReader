@@ -1,17 +1,24 @@
+#[cfg(test)]
+mod benchmark;
+mod hnsw;
+mod index;
+
 use crate::db::DatabaseState;
 use crate::{sql, sql_params};
+use hnsw::{Hnsw, Vectors};
+pub(crate) use index::IndexCache;
+use index::{Encoded, Paper};
 use rbatis::{Executor, RBatis};
 use rbs::Value;
 use serde::{Deserialize, Serialize};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 use tauri::State;
+use tokio::sync::Mutex;
 
-/// Vector budget for one paper's durable cache, and for a whole retrieval scope.
-/// Scoped search reads straight from SQLite, so its budget is not bounded by an
-/// IPC payload the way session vectors from the webview are.
+/// Bound each resident paper and the complete session-only IPC payload.
 const MAX_VALUES: usize = 8 * 1024 * 1024;
-const MAX_SCOPE_VALUES: usize = 64 * 1024 * 1024;
 const MAX_LIMIT: usize = 64;
 const MAX_CHUNKS: usize = 20_000;
 const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
@@ -206,40 +213,7 @@ impl PartialOrd for Ranked {
     }
 }
 
-fn unit(vector: &[f32]) -> Vec<f32> {
-    // Normalizing in f64 keeps unusually scaled but valid provider vectors from
-    // overflowing or underflowing the f32 cosine calculation.
-    let norm = vector
-        .iter()
-        .map(|x| f64::from(*x).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    vector
-        .iter()
-        .map(|x| (f64::from(*x) / norm) as f32)
-        .collect()
-}
-
-/// Cosine similarity against an already normalized query.
-fn similarity(query: &[f32], vector: &[f32]) -> f32 {
-    let norm = vector
-        .iter()
-        .map(|x| f64::from(*x).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    if norm == 0.0 {
-        return 0.0;
-    }
-    let dot: f64 = query
-        .iter()
-        .zip(vector)
-        .map(|(a, b)| f64::from(*a) * f64::from(*b))
-        .sum();
-    (dot / norm).clamp(-1.0, 1.0) as f32
-}
-
-/// Bounded top-k over a stream of candidates, so a large scope never allocates
-/// a score or an identifier per chunk.
+/// Merge bounded HNSW results across papers and the ephemeral session graph.
 struct TopK {
     limit: usize,
     heap: BinaryHeap<Reverse<Ranked>>,
@@ -263,6 +237,16 @@ impl TopK {
         {
             self.heap.pop();
             self.heap.push(Reverse(candidate));
+        }
+    }
+
+    fn merge(&mut self, paper: usize, neighbors: Vec<(usize, f32)>) {
+        for (ordinal, score) in neighbors {
+            self.offer(Ranked {
+                paper,
+                ordinal,
+                score,
+            });
         }
     }
 
@@ -297,48 +281,130 @@ async fn public_paper(db: &dyn Executor, id: &str) -> Result<bool, KnowledgeErro
            AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0)",
         sql_params![id],
     )
-        .await?)
+    .await?)
 }
 
+/// A late embedding job must not displace a newer model or a new text revision.
+#[derive(PartialEq)]
+struct IndexSource {
+    content_key: Option<String>,
+    count: usize,
+    vector_revision: Option<i64>,
+}
+
+async fn index_source(db: &dyn Executor, paper: &str) -> Result<IndexSource, KnowledgeError> {
+    let row = sql::one(
+        db,
+        "SELECT min(content_key) AS content, count(*) AS chunks,
+                (SELECT vector_revision FROM knowledge_vector_cache WHERE paper_id=?1) AS revision
+         FROM knowledge_chunks WHERE paper_id=?1",
+        sql_params![paper],
+    )
+    .await?;
+    Ok(IndexSource {
+        content_key: row.get(0)?,
+        count: row.get(1)?,
+        vector_revision: row.get(2)?,
+    })
+}
+
+#[cfg(test)]
 pub(crate) async fn save_cache(rb: &RBatis, cache: VectorCache) -> Result<(), KnowledgeError> {
+    build_and_save(rb, &Mutex::default(), cache).await
+}
+
+pub(crate) async fn build_and_save(
+    rb: &RBatis,
+    indexes: &Mutex<IndexCache>,
+    cache: VectorCache,
+) -> Result<(), KnowledgeError> {
     validate_key(&cache.key)?;
     let dimension = cache.vectors.first().map(Vec::len).unwrap_or(0);
     if !(1..=4096).contains(&dimension)
-        || cache.vectors.len() > 20000
+        || cache.vectors.len() > MAX_CHUNKS
         || cache.vectors.len() * dimension > MAX_VALUES
         || cache.vectors.iter().any(|v| !valid_vector(v, dimension))
     {
         return Err(KnowledgeError::Invalid);
     }
+    // Building a graph is CPU-intensive. Keep both the Tokio workers and
+    // the single SQLite connection available until the short atomic write.
+    let count = cache.vectors.len();
+    let key = cache.key.clone();
+    let source = index_source(rb, &key.paper_id).await?;
+    if source
+        .content_key
+        .as_ref()
+        .is_some_and(|content| content != &key.content_key || source.count != count)
+    {
+        return Err(KnowledgeError::Invalid);
+    }
+    let (encoded, graph) =
+        tokio::task::spawn_blocking(move || Encoded::build(&key, dimension, cache.vectors))
+            .await
+            .map_err(|_| KnowledgeError::Storage)??;
+    let mut indexes = indexes.lock().await;
+    commit_cache(rb, &mut indexes, cache.key, source, encoded, graph).await
+}
+
+async fn commit_cache(
+    rb: &RBatis,
+    indexes: &mut IndexCache,
+    key: CacheKey,
+    source: IndexSource,
+    encoded: Encoded,
+    graph: Hnsw,
+) -> Result<(), KnowledgeError> {
+    let (count, dimension) = graph.shape();
+    let revision = source
+        .vector_revision
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(KnowledgeError::Invalid)?;
     let tx = sql::begin(rb).await?;
     let result = async {
         tx.exec("PRAGMA secure_delete = ON", vec![]).await?;
-        if !public_paper(&tx, &cache.key.paper_id).await? {
+        if !public_paper(&tx, &key.paper_id).await? {
             return Err(KnowledgeError::Locked);
+        }
+        if index_source(&tx, &key.paper_id).await? != source {
+            return Err(KnowledgeError::Invalid);
         }
         tx.exec(
             "DELETE FROM knowledge_vector_cache WHERE paper_id = ?1",
-            sql_params![cache.key.paper_id],
+            sql_params![key.paper_id],
         )
-            .await?;
-        let payload = cache.vectors.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
-        let mut args = sql_params![cache.key.paper_id, cache.key.model_key, cache.key.content_key, dimension, cache.vectors.len()];
-        args.push(Value::Binary(payload));
+        .await?;
+        let mut args = sql_params![
+            key.paper_id,
+            key.model_key,
+            key.content_key,
+            dimension,
+            count,
+            revision
+        ];
+        args.extend([
+            Value::Binary(encoded.raw),
+            Value::Binary(encoded.links),
+            Value::Binary(encoded.digest.clone()),
+        ]);
         tx.exec(
-            "INSERT INTO knowledge_vector_cache (paper_id, model_key, content_key, dimension, chunk_count, vectors)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO knowledge_vector_cache
+             (paper_id, model_key, content_key, dimension, chunk_count, vector_revision,
+              vectors, hnsw_graph, hnsw_digest)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             args,
         )
-            .await?;
+        .await?;
         Ok(())
     }
-        .await;
-    sql::finish(&tx, result).await
+    .await;
+    sql::finish(&tx, result).await?;
+    indexes.insert(&key.paper_id, graph, encoded.digest);
+    Ok(())
 }
 
-/// Reads one paper's durable vectors. Retrieval ranks inside SQLite through
-/// `search_scope`; this is for publishing a single paper to a cloud store, which
-/// is bounded by that paper's own chunk count.
+/// Publish one paper's original, unnormalized vectors to a cloud store.
 pub(crate) async fn read_cache(
     rb: &RBatis,
     key: CacheKey,
@@ -353,7 +419,7 @@ pub(crate) async fn read_cache(
                AND coalesce(json_extract(value, '$.paper.knowledgeExcluded'), 0) = 0)",
         sql_params![key.paper_id, key.model_key, key.content_key],
     )
-        .await?
+    .await?
     else {
         return Ok(None);
     };
@@ -362,7 +428,7 @@ pub(crate) async fn read_cache(
     let payload: Vec<u8> = row.get(2)?;
     if dimension == 0
         || dimension > 4096
-        || count > 20000
+        || count > MAX_CHUNKS
         || count * dimension > MAX_VALUES
         || payload.len() != count * dimension * 4
     {
@@ -372,8 +438,10 @@ pub(crate) async fn read_cache(
         .chunks_exact(dimension * 4)
         .map(|chunk| {
             chunk
-                .chunks_exact(4)
-                .map(|x| f32::from_le_bytes(x.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|x| f32::from_le_bytes(*x))
                 .collect()
         })
         .collect();
@@ -383,162 +451,188 @@ pub(crate) async fn read_cache(
     Ok(Some(VectorCache { key, vectors }))
 }
 
-/// Reads the durable vectors of the scoped public papers straight from SQLite,
-/// merges any session-only vectors, and returns the globally best chunks. Chunk
-/// identifiers follow the webview's `<paperId>:<ordinal>` chunk order, which is
-/// also the order the cache stores vectors in.
+/// Read membership and the exact cache identities in one snapshot. Do not
+/// hold the SQLite connection while loading, repairing or searching graphs.
 pub(crate) async fn search_scope(
+    cache: &mut IndexCache,
     rb: &RBatis,
     scope: VectorScope,
 ) -> Result<Vec<VectorHit>, KnowledgeError> {
-    let tx = sql::read(rb).await?;
-    let result = search_vectors(&tx, scope, None).await;
-    sql::finish(&tx, result).await
+    let plan = {
+        let tx = sql::read(rb).await?;
+        let result = vector_plan(&tx, scope, None).await;
+        sql::finish(&tx, result).await?
+    };
+    plan.search(rb, cache).await
 }
 
-async fn search_vectors(
+struct VectorPlan {
+    query: Vec<f32>,
+    limit: usize,
+    papers: Vec<Paper>,
+    session: Vec<VectorEntry>,
+}
+
+async fn vector_plan(
     db: &dyn Executor,
-    scope: VectorScope,
+    mut scope: VectorScope,
     fingerprints: Option<&HashMap<String, (String, usize)>>,
-) -> Result<Vec<VectorHit>, KnowledgeError> {
+) -> Result<VectorPlan, KnowledgeError> {
     let dimension = scope.query.len();
     let mut requested = HashSet::new();
+    let mut ids = HashSet::new();
     if !(1..=4096).contains(&dimension)
-        || !valid_vector(&scope.query, dimension)
+        || !hnsw::normalize(&mut scope.query)
         || !(1..=MAX_LIMIT).contains(&scope.limit)
         || !hex_identity(&scope.model_key)
-        || scope.paper_ids.len() > 20000
+        || scope.paper_ids.len() > MAX_CHUNKS
         || scope
-        .paper_ids
-        .iter()
-        .any(|id| !hex_identity(id) || !requested.insert(id.clone()))
+            .paper_ids
+            .iter()
+            .any(|id| !hex_identity(id) || !requested.insert(id))
+        || scope.entries.len() > MAX_CHUNKS
+        || scope.entries.len() * dimension > MAX_VALUES
+        || scope.entries.iter().any(|entry| {
+            entry.id.is_empty()
+                || entry.id.len() > 160
+                || !entry
+                    .id
+                    .bytes()
+                    .all(|x| x.is_ascii_alphanumeric() || b"_:-".contains(&x))
+                || !ids.insert(&entry.id)
+                || !valid_vector(&entry.vector, dimension)
+        })
     {
         return Err(KnowledgeError::Invalid);
     }
-    let normalized = unit(&scope.query);
-    let mut top = TopK::new(scope.limit);
-    let mut papers: Vec<String> = Vec::new();
-    let mut budget = 0usize;
+    let mut papers = Vec::new();
     if !requested.is_empty() {
         let public = public_papers(db).await?;
-        let mut scoped: Vec<&String> = requested.iter().collect();
-        scoped.sort();
-        // Scoping by primary key keeps a question off the other papers' rows,
-        // in batches that stay inside SQLite's bound-parameter limit.
-        for batch in scoped.chunks(500) {
-            let placeholders = (2..batch.len() + 2)
-                .map(|at| format!("?{at}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let args = std::iter::once(scope.model_key.as_str().into())
-                .chain(batch.iter().map(|id| id.as_str().into()))
-                .collect();
-            // An RBatis query collects its rows. Read bounded metadata first,
-            // then only one matching BLOB at a time to keep the search budget
-            // effective even when a scope includes many large caches.
-            let metadata = sql::rows(
-                db,
-                &format!(
-                    "SELECT paper_id, dimension, chunk_count, content_key, rowid, length(vectors) AS payload_bytes
-                     FROM knowledge_vector_cache
-                     WHERE model_key = ?1 AND paper_id IN ({placeholders}) ORDER BY paper_id"
-                ),
-                args,
-            )
-                .await?;
-            for row in metadata {
-                let paper_id: String = row.get(0)?;
-                if !public.contains(&paper_id) {
-                    continue;
-                }
-                let stored: usize = row.get(1)?;
-                let count: usize = row.get(2)?;
-                if let Some(fingerprints) = fingerprints {
-                    let content_key: String = row.get(3)?;
-                    if !fingerprints
+        let selected =
+            serde_json::to_string(&scope.paper_ids).map_err(|_| KnowledgeError::Invalid)?;
+        let rows = sql::rows(
+            db,
+            "SELECT paper_id, content_key, chunk_count, length(vectors) AS payload_bytes,
+                    CASE WHEN typeof(hnsw_digest)='blob' AND length(hnsw_digest)=32
+                         AND typeof(hnsw_graph)='blob' THEN hnsw_digest END AS digest
+             FROM knowledge_vector_cache
+             WHERE model_key=?1 AND dimension=?2 AND paper_id IN (SELECT value FROM json_each(?3))
+             ORDER BY paper_id",
+            sql_params![scope.model_key, dimension, selected],
+        )
+        .await?;
+        for row in rows {
+            let paper_id: String = row.get(0)?;
+            let content_key: String = row.get(1)?;
+            let count: usize = row.get(2)?;
+            if !public.contains(&paper_id)
+                || fingerprints.is_some_and(|keys| {
+                    !keys
                         .get(&paper_id)
-                        .is_some_and(|(expected, expected_count)| {
-                            *expected == content_key && *expected_count == count
-                        })
-                    {
-                        continue;
-                    }
-                }
-                // A cache written by another embedding dimension is stale, not
-                // corrupt; the webview re-indexes it after `cache_status` reports it.
-                if stored != dimension {
-                    continue;
-                }
-                let rowid: i64 = row.get(4)?;
-                let payload_bytes: usize = row.get(5)?;
-                if count == 0 || count > 20000 || payload_bytes != count * dimension * 4 {
-                    return Err(KnowledgeError::Invalid);
-                }
-                budget += count * dimension;
-                if budget > MAX_SCOPE_VALUES {
-                    return Err(KnowledgeError::Invalid);
-                }
-                let payload: Vec<u8> = sql::scalar(
-                    db,
-                    "SELECT vectors FROM knowledge_vector_cache WHERE rowid = ?1",
-                    sql_params![rowid],
-                )
-                    .await?;
-                let paper = papers.len();
-                papers.push(paper_id);
-                for (ordinal, chunk) in payload.chunks_exact(dimension * 4).enumerate() {
-                    let vector: Vec<f32> = chunk
-                        .chunks_exact(4)
-                        .map(|x| f32::from_le_bytes(x.try_into().unwrap()))
-                        .collect();
-                    if !valid_vector(&vector, dimension) {
-                        return Err(KnowledgeError::Invalid);
-                    }
-                    top.offer(Ranked {
-                        score: similarity(&normalized, &vector),
-                        paper,
-                        ordinal,
-                    });
-                }
+                        .is_some_and(|(key, n)| *key == content_key && *n == count)
+                })
+            {
+                continue;
             }
+            let paper = Paper {
+                key: CacheKey {
+                    paper_id,
+                    model_key: scope.model_key.clone(),
+                    content_key,
+                },
+                count,
+                dim: dimension,
+                digest: row.get(4)?,
+            };
+            paper.validate(row.get(3)?)?;
+            papers.push(paper);
         }
     }
-    let session = scope.entries;
-    let offset = papers.len();
-    let mut ids = HashSet::new();
-    if session.len() > 20000
-        || session.len() * dimension > MAX_VALUES
-        || session.iter().any(|entry| {
-        entry.id.is_empty()
-            || entry.id.len() > 160
-            || !entry
-            .id
-            .bytes()
-            .all(|x| x.is_ascii_alphanumeric() || b"_:-".contains(&x))
-            || !ids.insert(entry.id.clone())
-            || !valid_vector(&entry.vector, dimension)
+    Ok(VectorPlan {
+        query: scope.query,
+        limit: scope.limit,
+        papers,
+        session: scope.entries,
     })
-    {
-        return Err(KnowledgeError::Invalid);
+}
+
+impl VectorPlan {
+    async fn search(
+        self,
+        rb: &RBatis,
+        cache: &mut IndexCache,
+    ) -> Result<Vec<VectorHit>, KnowledgeError> {
+        let Self {
+            query,
+            limit,
+            papers,
+            session,
+        } = self;
+        let query = Arc::new(query);
+        // Consume hot partitions first. Sequentially loading a scope larger
+        // than the cache would otherwise evict every warm hit before use.
+        let mut warm = Vec::new();
+        let mut cold = Vec::new();
+        for (paper, metadata) in papers.iter().enumerate() {
+            if let Some(index) = cache.resident(metadata) {
+                warm.push((paper, index));
+            } else {
+                cold.push(paper);
+            }
+        }
+
+        let mut top = TopK::new(limit);
+        if !warm.is_empty() {
+            let query = Arc::clone(&query);
+            top = tokio::task::spawn_blocking(move || {
+                for (paper, index) in warm {
+                    top.merge(paper, index.search(&query, limit));
+                }
+                top
+            })
+            .await
+            .map_err(|_| KnowledgeError::Storage)?;
+        }
+        for paper in cold {
+            let index = cache.load_cold(rb, &papers[paper]).await?;
+            let query = Arc::clone(&query);
+            let neighbors = tokio::task::spawn_blocking(move || index.search(&query, limit))
+                .await
+                .map_err(|_| KnowledgeError::Storage)?;
+            top.merge(paper, neighbors);
+        }
+
+        let mut session_ids = Vec::new();
+        if !session.is_empty() {
+            // Build inside this request only. Neither the database nor the
+            // resident public index cache may outlive an unlock with this data.
+            let (ids, neighbors) = tokio::task::spawn_blocking(move || {
+                let mut ids = Vec::with_capacity(session.len());
+                let mut data = Vec::with_capacity(session.len() * query.len());
+                for entry in session {
+                    ids.push(entry.id);
+                    data.extend(entry.vector);
+                }
+                let matrix = Vectors::new(data, query.len()).ok_or(KnowledgeError::Invalid)?;
+                Ok::<_, KnowledgeError>((ids, Hnsw::build(matrix).search(&query, limit)))
+            })
+            .await
+            .map_err(|_| KnowledgeError::Storage)??;
+            session_ids = ids;
+            top.merge(papers.len(), neighbors);
+        }
+        Ok(top
+            .ranked()
+            .into_iter()
+            .map(|item| VectorHit {
+                id: match papers.get(item.paper) {
+                    Some(paper) => format!("{}:{}", paper.key.paper_id, item.ordinal),
+                    None => session_ids[item.ordinal].clone(),
+                },
+                score: item.score,
+            })
+            .collect())
     }
-    for (index, entry) in session.iter().enumerate() {
-        top.offer(Ranked {
-            score: similarity(&normalized, &entry.vector),
-            paper: offset + index,
-            ordinal: 0,
-        });
-    }
-    Ok(top
-        .ranked()
-        .into_iter()
-        .map(|item| VectorHit {
-            id: match papers.get(item.paper) {
-                Some(paper_id) => format!("{paper_id}:{}", item.ordinal),
-                None => session[item.paper - offset].id.clone(),
-            },
-            score: item.score,
-        })
-        .collect())
 }
 
 /// Reports which scoped papers already hold usable vectors, without moving any
@@ -551,8 +645,8 @@ pub(crate) async fn cache_status(
     let mut requested = HashSet::new();
     if paper_ids.len() > 20000
         || paper_ids
-        .iter()
-        .any(|id| !hex_identity(id) || !requested.insert(id.clone()))
+            .iter()
+            .any(|id| !hex_identity(id) || !requested.insert(id.clone()))
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -576,7 +670,7 @@ pub(crate) async fn cache_status(
          ORDER BY c.paper_id",
         sql_params![scope],
     )
-        .await?;
+    .await?;
     let mut status = Vec::new();
     for row in rows {
         status.push(CacheStatus {
@@ -614,8 +708,8 @@ fn valid_chunk_content(content: &ChunkContent) -> bool {
         && !content.child_text.trim().is_empty()
         && !content.parent_text.trim().is_empty()
         && [&content.title, &content.child_text, &content.parent_text]
-        .iter()
-        .all(|field| !field.contains('\0'))
+            .iter()
+            .all(|field| !field.contains('\0'))
 }
 
 fn text_size(content: &ChunkContent) -> usize {
@@ -643,15 +737,15 @@ pub(crate) async fn save_chunks(rb: &RBatis, batch: ChunkBatch) -> Result<(), Kn
         || batch.chunks.is_empty()
         || batch.chunks.len() > MAX_CHUNKS
         || batch.chunks.iter().enumerate().any(|(ordinal, chunk)| {
-        chunk_ordinal(&chunk.chunk_id, &batch.paper_id) != Some(ordinal)
-            || !valid_chunk_content(&chunk.content)
-    })
+            chunk_ordinal(&chunk.chunk_id, &batch.paper_id) != Some(ordinal)
+                || !valid_chunk_content(&chunk.content)
+        })
         || batch
-        .chunks
-        .iter()
-        .map(|chunk| text_size(&chunk.content))
-        .sum::<usize>()
-        > MAX_TEXT_BYTES
+            .chunks
+            .iter()
+            .map(|chunk| text_size(&chunk.content))
+            .sum::<usize>()
+            > MAX_TEXT_BYTES
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -696,8 +790,8 @@ pub(crate) async fn delete_chunks(
     let mut requested = HashSet::new();
     if paper_ids.len() > MAX_CHUNKS
         || paper_ids
-        .iter()
-        .any(|id| !hex_identity(id) || !requested.insert(id))
+            .iter()
+            .any(|id| !hex_identity(id) || !requested.insert(id))
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -712,10 +806,10 @@ pub(crate) async fn delete_chunks(
             "DELETE FROM knowledge_chunks WHERE paper_id IN (SELECT value FROM json_each(?1))",
             sql_params![ids],
         )
-            .await?;
+        .await?;
         Ok(())
     }
-        .await;
+    .await;
     sql::finish(&tx, result).await
 }
 
@@ -726,11 +820,11 @@ pub(crate) async fn chunk_cache_status(
     let mut requested = HashSet::new();
     if keys.len() > MAX_CHUNKS
         || keys.iter().any(|key| {
-        !hex_identity(&key.paper_id)
-            || !hex_identity(&key.content_key)
-            || !(1..=MAX_CHUNKS).contains(&key.chunk_count)
-            || !requested.insert(&key.paper_id)
-    })
+            !hex_identity(&key.paper_id)
+                || !hex_identity(&key.content_key)
+                || !(1..=MAX_CHUNKS).contains(&key.chunk_count)
+                || !requested.insert(&key.paper_id)
+        })
     {
         return Err(KnowledgeError::Invalid);
     }
@@ -759,7 +853,7 @@ pub(crate) async fn chunk_cache_status(
          ORDER BY r.ordinal",
         sql_params![scope],
     )
-        .await?;
+    .await?;
     Ok(rows
         .iter()
         .map(|row| row.get(0))
@@ -1046,6 +1140,7 @@ fn fuse_hits(
 }
 
 pub(crate) async fn search_hybrid(
+    cache: &mut IndexCache,
     rb: &RBatis,
     scope: HybridScope,
 ) -> Result<Vec<HybridHit>, KnowledgeError> {
@@ -1066,63 +1161,76 @@ pub(crate) async fn search_hybrid(
         || scope.paper_ids.len() > MAX_CHUNKS
         || scope.content_keys.len() != scope.paper_ids.len()
         || scope.paper_ids.iter().any(|id| {
-        !hex_identity(id)
-            || !requested.insert(id)
-            || !scope
-            .content_keys
-            .get(id)
-            .is_some_and(|key| hex_identity(key))
-    })
+            !hex_identity(id)
+                || !requested.insert(id)
+                || !scope
+                    .content_keys
+                    .get(id)
+                    .is_some_and(|key| hex_identity(key))
+        })
         || scope
-        .model_key
-        .as_ref()
-        .is_some_and(|key| !hex_identity(key))
+            .model_key
+            .as_ref()
+            .is_some_and(|key| !hex_identity(key))
         || scope.query.as_ref().is_some_and(|query| {
-        !(1..=4096).contains(&dimension)
-            || scope.model_key.is_none()
-            || !valid_vector(query, dimension)
-    })
+            !(1..=4096).contains(&dimension)
+                || scope.model_key.is_none()
+                || !valid_vector(query, dimension)
+        })
         || scope.entries.len() > MAX_CHUNKS
         || scope.entries.iter().any(|entry| {
-        !hex_identity(&entry.paper_id)
-            || requested.contains(&entry.paper_id)
-            || chunk_ordinal(&entry.id, &entry.paper_id).is_none()
-            || !session_ids.insert(&entry.id)
-            || !valid_chunk_content(&entry.content)
-            || entry
-            .vector
-            .as_ref()
-            .is_some_and(|vector| !valid_vector(vector, dimension))
-    })
+            !hex_identity(&entry.paper_id)
+                || requested.contains(&entry.paper_id)
+                || chunk_ordinal(&entry.id, &entry.paper_id).is_none()
+                || !session_ids.insert(&entry.id)
+                || !valid_chunk_content(&entry.content)
+                || entry
+                    .vector
+                    .as_ref()
+                    .is_some_and(|vector| !valid_vector(vector, dimension))
+        })
         || scope
-        .entries
-        .iter()
-        .map(|entry| text_size(&entry.content))
-        .sum::<usize>()
-        > MAX_TEXT_BYTES
+            .entries
+            .iter()
+            .map(|entry| text_size(&entry.content))
+            .sum::<usize>()
+            > MAX_TEXT_BYTES
         || scope
-        .entries
-        .iter()
-        .filter_map(|entry| entry.vector.as_ref().map(Vec::len))
-        .sum::<usize>()
-        > MAX_VALUES
+            .entries
+            .iter()
+            .filter_map(|entry| entry.vector.as_ref().map(Vec::len))
+            .sum::<usize>()
+            > MAX_VALUES
     {
         return Err(KnowledgeError::Invalid);
     }
 
-    // Keep native membership state and both index reads in a single snapshot.
-    let tx = sql::read(rb).await?;
-    let result = search_hybrid_snapshot(&tx, scope, k, vector_weight, bm25_weight).await;
-    sql::finish(&tx, result).await
+    let limit = scope.limit;
+    let (plan, lexical) = {
+        let tx = sql::read(rb).await?;
+        let result = search_hybrid_snapshot(&tx, scope, vector_weight, bm25_weight).await;
+        sql::finish(&tx, result).await?
+    };
+    let vectors = match plan {
+        Some(plan) => plan.search(rb, cache).await?,
+        None => Vec::new(),
+    };
+    Ok(fuse_hits(
+        vectors,
+        lexical,
+        limit,
+        k,
+        vector_weight,
+        bm25_weight,
+    ))
 }
 
 async fn search_hybrid_snapshot(
     db: &dyn Executor,
     scope: HybridScope,
-    k: usize,
     vector_weight: f64,
     bm25_weight: f64,
-) -> Result<Vec<HybridHit>, KnowledgeError> {
+) -> Result<(Option<VectorPlan>, Vec<LexicalHit>), KnowledgeError> {
     let public = public_papers(db).await?;
     let private = if scope.entries.is_empty() {
         HashSet::new()
@@ -1173,37 +1281,32 @@ async fn search_hybrid_snapshot(
                     .map(|row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
                     .collect::<Result<HashMap<_, _>, rbatis::Error>>()?
             };
-            search_vectors(
-                db,
-                VectorScope {
-                    query,
-                    model_key,
-                    limit: scope.limit,
-                    paper_ids: fingerprints.keys().cloned().collect(),
-                    entries: session
-                        .into_iter()
-                        .filter_map(|entry| {
-                            entry.vector.map(|vector| VectorEntry {
-                                id: entry.id,
-                                vector,
+            Some(
+                vector_plan(
+                    db,
+                    VectorScope {
+                        query,
+                        model_key,
+                        limit: scope.limit,
+                        paper_ids: fingerprints.keys().cloned().collect(),
+                        entries: session
+                            .into_iter()
+                            .filter_map(|entry| {
+                                entry.vector.map(|vector| VectorEntry {
+                                    id: entry.id,
+                                    vector,
+                                })
                             })
-                        })
-                        .collect(),
-                },
-                Some(&fingerprints),
+                            .collect(),
+                    },
+                    Some(&fingerprints),
+                )
+                .await?,
             )
-                .await?
         }
-        _ => Vec::new(),
+        _ => None,
     };
-    Ok(fuse_hits(
-        vectors,
-        lexical,
-        scope.limit,
-        k,
-        vector_weight,
-        bm25_weight,
-    ))
+    Ok((vectors, lexical))
 }
 
 #[tauri::command]
@@ -1219,7 +1322,9 @@ pub async fn save_knowledge_chunks(
     batch: ChunkBatch,
     database: State<'_, DatabaseState>,
 ) -> Result<(), KnowledgeError> {
-    save_chunks(&database.active.read().await.rb, batch).await
+    let active = database.active.read().await;
+    let _guard = active.indexes.lock().await;
+    save_chunks(&active.rb, batch).await
 }
 
 #[tauri::command]
@@ -1227,7 +1332,9 @@ pub async fn delete_knowledge_chunks(
     paper_ids: Vec<String>,
     database: State<'_, DatabaseState>,
 ) -> Result<(), KnowledgeError> {
-    delete_chunks(&database.active.read().await.rb, paper_ids).await
+    let active = database.active.read().await;
+    let _guard = active.indexes.lock().await;
+    delete_chunks(&active.rb, paper_ids).await
 }
 
 #[tauri::command]
@@ -1235,7 +1342,9 @@ pub async fn search_knowledge_hybrid(
     scope: HybridScope,
     database: State<'_, DatabaseState>,
 ) -> Result<Vec<HybridHit>, KnowledgeError> {
-    search_hybrid(&database.active.read().await.rb, scope).await
+    let active = database.active.read().await;
+    let mut cache = active.indexes.lock().await;
+    search_hybrid(&mut cache, &active.rb, scope).await
 }
 
 #[tauri::command]
@@ -1259,7 +1368,9 @@ pub async fn search_knowledge_scope(
     scope: VectorScope,
     database: State<'_, DatabaseState>,
 ) -> Result<Vec<VectorHit>, KnowledgeError> {
-    search_scope(&database.active.read().await.rb, scope).await
+    let active = database.active.read().await;
+    let mut cache = active.indexes.lock().await;
+    search_scope(&mut cache, &active.rb, scope).await
 }
 
 #[tauri::command]
@@ -1267,7 +1378,8 @@ pub async fn write_knowledge_cache(
     cache: VectorCache,
     database: State<'_, DatabaseState>,
 ) -> Result<(), KnowledgeError> {
-    save_cache(&database.active.read().await.rb, cache).await
+    let active = database.active.read().await;
+    build_and_save(&active.rb, &active.indexes, cache).await
 }
 
 #[cfg(test)]
@@ -1352,8 +1464,8 @@ mod tests {
             ]})
             .to_string()],
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         save_chunks(
             &db,
             chunks(
@@ -1365,8 +1477,8 @@ mod tests {
                 ],
             ),
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         save_chunks(&db, chunks(&b, &key, &["量子纠缠 ReRank ReRank ReRank"]))
             .await
             .unwrap();
@@ -1378,16 +1490,24 @@ mod tests {
             ("量子纠缠有什么用途？", 0),
             (r#"how does "ReRank" work?"#, 1),
         ] {
-            let hits = search_hybrid(&db, hybrid_scope(question, &[(&a, &key)]))
-                .await
-                .unwrap();
+            let hits = search_hybrid(
+                &mut IndexCache::default(),
+                &db,
+                hybrid_scope(question, &[(&a, &key)]),
+            )
+            .await
+            .unwrap();
             assert_eq!(hits.len(), 1, "{question}");
             assert_eq!(hits[0].id, format!("{a}:{ordinal}"));
             assert_eq!(hits[0].source, HitSource::Bm25);
         }
-        let hits = search_hybrid(&db, hybrid_scope("ReRank", &[(&a, &"d".repeat(64))]))
-            .await
-            .unwrap();
+        let hits = search_hybrid(
+            &mut IndexCache::default(),
+            &db,
+            hybrid_scope("ReRank", &[(&a, &"d".repeat(64))]),
+        )
+        .await
+        .unwrap();
         assert!(hits.is_empty());
         let status = chunk_cache_status(
             &db,
@@ -1397,8 +1517,8 @@ mod tests {
                 chunk_count: 2,
             }],
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert_eq!(status, vec![a.clone()]);
         let status = chunk_cache_status(
             &db,
@@ -1408,8 +1528,8 @@ mod tests {
                 chunk_count: 1,
             }],
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert!(status.is_empty());
 
         save_chunks(&db, chunks(&a, &"d".repeat(64), &["替换后的新词 newword"]))
@@ -1446,6 +1566,10 @@ mod tests {
                 vec![0.0, -1.0],
             ],
         };
+        // A previous embedding can predate the active chunk fingerprint.
+        let mut stale = records();
+        stale.key.content_key = stale_key;
+        save_cache(&db, stale).await.unwrap();
         save_chunks(
             &db,
             chunks(
@@ -1459,24 +1583,23 @@ mod tests {
                 ],
             ),
         )
-            .await
-            .unwrap();
-        let mut stale = records();
-        stale.key.content_key = stale_key;
-        save_cache(&db, stale).await.unwrap();
+        .await
+        .unwrap();
         let scope = || {
             let mut scope = hybrid_scope("photon", &[(&paper, &key)]);
             scope.query = Some(vec![1.0, 0.0]);
             scope.model_key = Some(model_key.clone());
             scope
         };
-        assert!(search_hybrid(&db, scope())
+        assert!(search_hybrid(&mut IndexCache::default(), &db, scope())
             .await
             .unwrap()
             .iter()
             .all(|hit| hit.source == HitSource::Bm25));
         save_cache(&db, records()).await.unwrap();
-        let hits = search_hybrid(&db, scope()).await.unwrap();
+        let hits = search_hybrid(&mut IndexCache::default(), &db, scope())
+            .await
+            .unwrap();
         assert_eq!(hits.len(), 3);
         assert_eq!(hits[0].id, format!("{paper}:0"));
         assert_eq!(hits[0].source, HitSource::Hybrid);
@@ -1519,14 +1642,20 @@ mod tests {
                 vector: Some(vec![1.0, 0.0]),
             })
             .collect();
-        let hits = search_hybrid(&db, isolated).await.unwrap();
+        let hits = search_hybrid(&mut IndexCache::default(), &db, isolated)
+            .await
+            .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, format!("{b}:0"));
         assert_eq!(hits[0].source, HitSource::Hybrid);
-        assert!(search_hybrid(&db, hybrid_scope("private", &[]))
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(search_hybrid(
+            &mut IndexCache::default(),
+            &db,
+            hybrid_scope("private", &[])
+        )
+        .await
+        .unwrap()
+        .is_empty());
         assert_eq!(
             sql::scalar::<i64>(&db, "SELECT count(*) FROM knowledge_chunks", vec![])
                 .await
@@ -1549,7 +1678,7 @@ mod tests {
         let mut wrong_scope = hybrid_scope("可检索", &[(&id, &key)]);
         wrong_scope.content_keys.clear();
         assert!(matches!(
-            search_hybrid(&db, wrong_scope).await,
+            search_hybrid(&mut IndexCache::default(), &db, wrong_scope).await,
             Err(KnowledgeError::Invalid)
         ));
     }
@@ -1568,6 +1697,7 @@ mod tests {
     async fn ranks_session_vectors_and_keeps_each_request_scope_isolated() {
         let connection = connection().await;
         let hits = search_scope(
+            &mut IndexCache::default(),
             &connection,
             session_scope(
                 vec![
@@ -1583,11 +1713,12 @@ mod tests {
                 vec![1.0, 0.0],
             ),
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert_eq!(hits[0].id, "paper_a:4");
         assert!((hits[0].score - 1.0).abs() < 0.0001);
         let next = search_scope(
+            &mut IndexCache::default(),
             &connection,
             session_scope(
                 vec![VectorEntry {
@@ -1597,8 +1728,8 @@ mod tests {
                 vec![1.0, 0.0],
             ),
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert_eq!(next.len(), 1);
         assert_eq!(next[0].id, "paper_b:0");
     }
@@ -1632,10 +1763,11 @@ mod tests {
                     vectors,
                 },
             )
-                .await
-                .unwrap();
+            .await
+            .unwrap();
         }
         let hits = search_scope(
+            &mut IndexCache::default(),
             &connection,
             VectorScope {
                 query: vec![1.0, 0.0],
@@ -1645,8 +1777,8 @@ mod tests {
                 entries: Vec::new(),
             },
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert_eq!(
             hits.iter().map(|hit| hit.id.clone()).collect::<Vec<_>>(),
             vec![
@@ -1664,8 +1796,9 @@ mod tests {
     async fn scoped_search_excludes_unselected_private_and_stale_caches() {
         let connection = connection().await;
         save_cache(&connection, cache()).await.unwrap();
-        let scope = |paper_ids: Vec<String>, query: Vec<f32>| {
+        let scope = async |paper_ids: Vec<String>, query: Vec<f32>| {
             search_scope(
+                &mut IndexCache::default(),
                 &connection,
                 VectorScope {
                     query,
@@ -1675,6 +1808,7 @@ mod tests {
                     entries: Vec::new(),
                 },
             )
+            .await
         };
         assert!(scope(vec!["d".repeat(64)], vec![1.0, 0.0, 0.0])
             .await
@@ -1695,6 +1829,7 @@ mod tests {
         );
         assert!(matches!(
             search_scope(
+                &mut IndexCache::default(),
                 &connection,
                 VectorScope {
                     query: vec![1.0, 0.0, 0.0],
@@ -1727,6 +1862,7 @@ mod tests {
         let connection = connection().await;
         save_cache(&connection, cache()).await.unwrap();
         let hits = search_scope(
+            &mut IndexCache::default(),
             &connection,
             VectorScope {
                 query: vec![0.0, 1.0, 0.0],
@@ -1739,8 +1875,8 @@ mod tests {
                 }],
             },
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         // Equal scores resolve toward the durable scope, so the ordering of a
         // merged result stays stable between requests.
         assert_eq!(hits.len(), 2);
@@ -1798,16 +1934,16 @@ mod tests {
             "SELECT length(vectors) FROM knowledge_vector_cache",
             vec![],
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert_eq!(length, 2 * 3 * 4);
         let row = sql::one(
             &connection,
             "SELECT typeof(vectors), vectors FROM knowledge_vector_cache",
             vec![],
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert_eq!(row.get::<String>(0).unwrap(), "blob");
         assert_eq!(
             row.get::<Vec<u8>>(1).unwrap(),
@@ -1826,8 +1962,8 @@ mod tests {
                 "SELECT count(*) FROM knowledge_vector_cache",
                 vec![]
             )
-                .await
-                .unwrap(),
+            .await
+            .unwrap(),
             1
         );
     }
@@ -1858,7 +1994,14 @@ mod tests {
     #[tokio::test]
     async fn rejects_invalid_vectors_and_duplicate_identities() {
         let connection = connection().await;
-        let rank = |entries, query| search_scope(&connection, session_scope(entries, query));
+        let rank = async |entries, query| {
+            search_scope(
+                &mut IndexCache::default(),
+                &connection,
+                session_scope(entries, query),
+            )
+            .await
+        };
         for vector in [
             vec![0.0, 0.0],
             vec![f32::NAN, 1.0],
@@ -1903,6 +2046,7 @@ mod tests {
     async fn normalizes_extreme_finite_values_without_nan_scores() {
         let connection = connection().await;
         let hits = search_scope(
+            &mut IndexCache::default(),
             &connection,
             session_scope(
                 vec![VectorEntry {
@@ -1912,8 +2056,179 @@ mod tests {
                 vec![f32::MAX, f32::MAX],
             ),
         )
+        .await
+        .unwrap();
+        assert!((hits[0].score - 1.0).abs() < 0.0001);
+    }
+
+    fn public_scope() -> VectorScope {
+        VectorScope {
+            query: vec![0.0, 1.0, 0.0],
+            limit: 1,
+            model_key: "b".repeat(64),
+            paper_ids: vec!["a".repeat(64)],
+            entries: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn repairs_pre_hnsw_or_damaged_graphs_without_changing_embeddings() {
+        let db = connection().await;
+        let key = cache().key;
+        let raw: Vec<u8> = cache()
+            .vectors
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        db.exec(
+            "INSERT INTO knowledge_vector_cache (paper_id,model_key,content_key,dimension,chunk_count,vectors)
+             VALUES (?1,?2,?3,3,2,?4)",
+            sql_params![key.paper_id, key.model_key, key.content_key, Value::Binary(raw.clone())],
+        ).await.unwrap();
+        for damage in [
+            None,
+            Some("UPDATE knowledge_vector_cache SET hnsw_graph=X'5352484E53573031FF'"),
+            Some("UPDATE knowledge_vector_cache SET hnsw_digest=zeroblob(32)"),
+            Some("UPDATE knowledge_vector_cache SET hnsw_digest='bad'"),
+        ] {
+            if let Some(statement) = damage {
+                db.exec(statement, vec![]).await.unwrap();
+            }
+            let hits = search_scope(&mut IndexCache::default(), &db, public_scope())
+                .await
+                .unwrap();
+            assert_eq!(hits[0].id, format!("{}:1", key.paper_id));
+            let row = sql::one(
+                &db,
+                "SELECT vectors, hnsw_graph, hnsw_digest FROM knowledge_vector_cache",
+                vec![],
+            )
             .await
             .unwrap();
-        assert!((hits[0].score - 1.0).abs() < 0.0001);
+            assert_eq!(row.get::<Vec<u8>>(0).unwrap(), raw);
+            assert!(row.get::<Vec<u8>>(1).unwrap().starts_with(b"SRHNSW01"));
+            assert_eq!(row.get::<Vec<u8>>(2).unwrap().len(), 32);
+            // A second cold load must use the persisted graph without any repair.
+            db.exec("PRAGMA query_only = ON", vec![]).await.unwrap();
+            search_scope(&mut IndexCache::default(), &db, public_scope())
+                .await
+                .unwrap();
+            db.exec("PRAGMA query_only = OFF", vec![]).await.unwrap();
+        }
+        db.exec(
+            "UPDATE knowledge_vector_cache SET vectors=zeroblob(24)",
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            search_scope(&mut IndexCache::default(), &db, public_scope()).await,
+            Err(KnowledgeError::Invalid)
+        ));
+    }
+
+    #[tokio::test]
+    async fn warm_indexes_follow_replacement_and_membership_even_with_the_same_fingerprint() {
+        let db = connection().await;
+        let mut indexes = IndexCache::default();
+        save_cache(&db, cache()).await.unwrap();
+        let paper = cache().key.paper_id;
+        let first = search_scope(&mut indexes, &db, public_scope())
+            .await
+            .unwrap();
+        assert_eq!(first[0].id, format!("{paper}:1"));
+        let plan = vector_plan(&db, public_scope(), None).await.unwrap();
+        let warm = indexes.resident(&plan.papers[0]).unwrap();
+        let second = search_scope(&mut indexes, &db, public_scope())
+            .await
+            .unwrap();
+        assert_eq!(first[0].id, second[0].id);
+        assert!(Arc::ptr_eq(
+            &warm,
+            &indexes.resident(&plan.papers[0]).unwrap()
+        ));
+
+        let mut replacement = cache();
+        replacement.vectors.swap(0, 1);
+        save_cache(&db, replacement).await.unwrap();
+        let updated = search_scope(&mut indexes, &db, public_scope())
+            .await
+            .unwrap();
+        assert_eq!(updated[0].id, format!("{paper}:0"));
+        let current = vector_plan(&db, public_scope(), None).await.unwrap();
+        assert!(indexes.resident(&plan.papers[0]).is_none());
+        for snapshot in [
+            json!({"papers":[{"id":paper,"kind":"encrypted"}]}),
+            json!({"papers":[{"id":paper,"kind":"plain","paper":{"knowledgeExcluded":true}}]}),
+            json!({"papers":[]}),
+        ] {
+            assert!(indexes.resident(&current.papers[0]).is_some());
+            indexes.retain_public(&snapshot);
+            assert!(indexes.resident(&current.papers[0]).is_none());
+            search_scope(&mut indexes, &db, public_scope())
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn mismatched_chunk_writes_leave_the_current_graph_intact() {
+        let db = connection().await;
+        let key = cache().key;
+        save_chunks(
+            &db,
+            chunks(&key.paper_id, &key.content_key, &["one", "two"]),
+        )
+        .await
+        .unwrap();
+        save_cache(&db, cache()).await.unwrap();
+        let mut stale = cache();
+        stale.key.content_key = "d".repeat(64);
+        assert!(matches!(
+            save_cache(&db, stale).await,
+            Err(KnowledgeError::Invalid)
+        ));
+        let mut incomplete = cache();
+        incomplete.vectors.pop();
+        assert!(matches!(
+            save_cache(&db, incomplete).await,
+            Err(KnowledgeError::Invalid)
+        ));
+        assert_eq!(
+            read_cache(&db, key).await.unwrap().unwrap().vectors,
+            cache().vectors
+        );
+    }
+
+    #[tokio::test]
+    async fn late_build_cannot_replace_a_newer_generation_or_repopulate_the_hot_cache() {
+        let db = connection().await;
+        let key = cache().key;
+        save_cache(&db, cache()).await.unwrap();
+        let early = index_source(&db, &key.paper_id).await.unwrap();
+        let (encoded, graph) = Encoded::build(&key, 3, cache().vectors).unwrap();
+        let mut replacement = cache();
+        replacement.vectors.swap(0, 1);
+        let mut indexes = Mutex::new(IndexCache::default());
+        build_and_save(&db, &indexes, replacement).await.unwrap();
+        let plan = vector_plan(&db, public_scope(), None).await.unwrap();
+        let current = indexes.get_mut().resident(&plan.papers[0]).unwrap();
+        assert!(matches!(
+            commit_cache(&db, indexes.get_mut(), key, early, encoded, graph).await,
+            Err(KnowledgeError::Invalid)
+        ));
+        let hits = search_scope(indexes.get_mut(), &db, public_scope())
+            .await
+            .unwrap();
+        assert_eq!(hits[0].id, format!("{}:0", "a".repeat(64)));
+        assert!(Arc::ptr_eq(
+            &current,
+            &indexes.get_mut().resident(&plan.papers[0]).unwrap()
+        ));
+        let cold = search_scope(&mut IndexCache::default(), &db, public_scope())
+            .await
+            .unwrap();
+        assert_eq!(hits[0].id, cold[0].id);
     }
 }

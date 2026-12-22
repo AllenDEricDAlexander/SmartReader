@@ -1,4 +1,4 @@
-/** Real PDF + TS RAG + Rust SQLite Hybrid and Hypergraph retrieval. HTTP fixtures simulate vendors.
+/** Real PDF + TS RAG + Rust HNSW, SQLite Hybrid and Hypergraph retrieval. HTTP fixtures simulate vendors.
  * The Rust test bridge exercises native library functions, not GUI/Tauri IPC.
  */
 import assert from 'node:assert/strict';
@@ -14,6 +14,7 @@ import { AiService } from '../../src/ai/aiService';
 import { requestCompletion } from '../../src/ai/openAiClient';
 import { requestEmbeddings } from '../../src/ai/embeddingsClient';
 import { createKnowledgeStorage } from '../../src/ai/knowledgeStorage';
+import { chunkPaper } from '../../src/ai/knowledgeChunks';
 import { createKnowledgeVectorStore } from '../../src/ai/knowledgeVectors';
 import { createAiTransport } from '../../src/ai/aiTransport';
 import { createHypergraphStorage, type HypergraphOverviewPage, type HypergraphPaperBatch, type HypergraphSearchResult, type HypergraphStats } from '../../src/ai/knowledgeHypergraph';
@@ -29,7 +30,7 @@ const port = address.port;
 await new Promise<void>((done) => portProbe.close(() => done()));
 const nativeUrl = `http://127.0.0.1:${port}`;
 let bridgeOutput = '';
-const native = spawn('cargo', ['test', '--manifest-path', 'src-tauri/Cargo.toml', 'library_storage::tests::native_knowledge_qa_bridge', '--', '--ignored', '--nocapture'], {
+const native = spawn('cargo', ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', 'library_storage::tests::native_knowledge_qa_bridge', '--', '--ignored', '--nocapture'], {
   cwd: resolve('.'), detached: process.platform !== 'win32',
   env: { ...process.env, SMARTREADER_KNOWLEDGE_QA_DB: database, SMARTREADER_KNOWLEDGE_QA_PORT: String(port) },
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -49,12 +50,51 @@ const invoke = async <T>(command: string, args?: Record<string, unknown> | Uint8
 };
 
 let embeddingInputs = 0;
+const documentTexts = new Set<string>();
 let embeddingRequests = 0;
 let chatRequests = 0;
 let graphExtractions = 0;
 let sourceTextUploaded = false;
 let cloudUploads = 0;
 const privateGraphMarker = 'qa-hypergraph-retired-source-marker';
+
+type HnswCacheRow = {
+  paperId: string;
+  modelKey: string;
+  contentKey: string;
+  dimension: number;
+  chunkCount: number;
+  vectors: string;
+  graph: string | null;
+  digest: string | null;
+};
+type QaCounts = {
+  caches: number;
+  hnswIndexes: number;
+  hnswMigration: boolean;
+  kgMembers: number;
+  kgCommunities: number;
+};
+const hnswRows = () => invoke<HnswCacheRow[]>('_qa_hnsw_indexes');
+const qaCounts = () => invoke<QaCounts>('_qa_counts');
+
+async function assertHnswIndexes(paperIds: string[]) {
+  const rows = await hnswRows();
+  assert.deepEqual(rows.map(({ paperId }) => paperId), [...paperIds].sort());
+  for (const row of rows) {
+    assert.match(row.graph ?? '', /^5352484E53573031[0-9A-F]+$/, 'published graph must use the native HNSW format');
+    assert.match(row.digest ?? '', /^[0-9A-F]{64}$/, 'index digest must occupy 32 bytes');
+    assert.equal(row.vectors.length, row.dimension * row.chunkCount * 8, 'original f32 vectors must remain intact');
+  }
+  const counts = await qaCounts();
+  assert.equal(counts.caches, paperIds.length);
+  assert.equal(counts.hnswIndexes, paperIds.length);
+  return rows;
+}
+
+function vectorIdentity({ paperId, modelKey, contentKey, dimension, chunkCount, vectors }: HnswCacheRow) {
+  return { paperId, modelKey, contentKey, dimension, chunkCount, vectors };
+}
 
 function graphExtractionFixture(paperTitle: string, passages: HypergraphPassage[]): HypergraphExtraction {
   const attention = /attention and memory/i.test(paperTitle);
@@ -99,7 +139,7 @@ const api = createServer(async (request, response) => {
       assert.equal(request.headers.authorization, 'Bearer qa-only-key');
       assert.equal(body.model, 'qa-embedding');
       assert.equal(body.encoding_format, 'float');
-      for (const text of body.input) if (text.includes('\n')) embeddingInputs += 1;
+      for (const text of body.input) if (documentTexts.has(text)) embeddingInputs += 1;
       result = { data: body.input.map((text: string, index: number) => ({ index,
         embedding: /hippocampal consolidation|overnight/i.test(text) ? [1, 0] : [0, 1] })) };
     } else if (request.url?.endsWith('/chat/completions')) {
@@ -180,6 +220,9 @@ try {
   let library = new LibraryService(createLibraryStorage(invoke));
   const attention = await library.importPdf(new Uint8Array(await readFile(join(fixtures, 'attention-study.pdf'))), 'attention-study.pdf');
   const education = await library.importPdf(new Uint8Array(await readFile(join(fixtures, 'education-study.pdf'))), 'education-study.pdf');
+  for (const paper of [attention, education]) {
+    for (const { text } of chunkPaper(paper)) documentTexts.add(text);
+  }
   ai = createAi(library);
   const profile = { id: 'qa-provider', name: 'Synthetic Aliyun', baseUrl: `${apiUrl}/v1`, model: 'qa-chat', embeddingModel: 'qa-embedding' };
   await ai.saveProvider(profile, 'qa-only-key');
@@ -191,30 +234,55 @@ try {
   assert.equal(answer.sources[0].page, 2);
   assert.equal(answer.sources[0].paperId, attention.id);
   assert.match(answer.sources[0].chunkId!, new RegExp(`^${attention.id}:\\d+$`));
+  assert.equal((await qaCounts()).hnswMigration, true, 'the HNSW migration must be recorded');
+  const initialIndex = (await assertHnswIndexes([attention.id]))[0];
   const documentInputs = embeddingInputs;
+  assert.equal(documentInputs, chunkPaper(attention).length, 'initial indexing must embed every child of the selected paper');
+  const requestsBeforeSparse = embeddingRequests;
   await ai.saveProvider({ ...profile, embeddingModel: '' });
   const sparse = await ai.ask('Hippocampal', { paperIds: [attention.id] });
   assert.equal(sparse.retrieval, 'bm25');
   assert.equal(sparse.sources[0].page, 2);
   assert.equal(sparse.sources[0].hitSource, 'bm25');
   assert.equal(embeddingInputs, documentInputs, 'BM25-only questions must not call embeddings');
+  assert.equal(embeddingRequests, requestsBeforeSparse);
   await ai.saveProvider(profile);
 
   await ai.ask(question, { paperIds: [attention.id] });
   assert.equal(embeddingInputs, documentInputs, 'warm index must not re-embed documents');
   ai.dispose();
   await invoke('_qa_reopen');
+  assert.deepEqual(await assertHnswIndexes([attention.id]), [initialIndex], 'the persisted graph and vectors must survive SQLite reopen');
   library = new LibraryService(createLibraryStorage(invoke));
   await library.initialize();
   ai = createAi(library);
   await ai.saveProvider(profile, 'qa-only-key');
   await ai.ask(question, { paperIds: [attention.id] });
   assert.equal(embeddingInputs, documentInputs, 'reopened SQLite must restore vector caches');
-  assert.equal((await invoke<{ migrations: number }>('_qa_counts')).migrations, 10);
+  assert.deepEqual(await assertHnswIndexes([attention.id]), [initialIndex]);
+  for (const kind of ['missing', 'corrupt'] as const) {
+    await invoke('_qa_damage_hnsw', { paperId: attention.id, kind });
+    const damaged = (await hnswRows())[0];
+    assert.deepEqual(vectorIdentity(damaged), vectorIdentity(initialIndex), 'simulate old or damaged topology without changing embeddings');
+    assert.notEqual(damaged.graph, initialIndex.graph);
+    // Reopen to ensure the query loads the damaged on-disk state from scratch.
+    await invoke('_qa_reopen');
+    const requestsBeforeRepair = embeddingRequests;
+    const repaired = await ai.ask(question, { paperIds: [attention.id] });
+    assert.equal(repaired.retrieval, 'local-hybrid');
+    assert.equal(repaired.sources[0].paperId, attention.id);
+    assert.equal(repaired.sources[0].page, 2);
+    assert.equal(embeddingInputs, documentInputs, 'HNSW recovery must reuse persisted embeddings');
+    assert.equal(embeddingRequests, requestsBeforeRepair + 1, 'repair should only request the question embedding');
+    const restored = (await assertHnswIndexes([attention.id]))[0];
+    assert.deepEqual(vectorIdentity(restored), vectorIdentity(initialIndex));
+    assert.notEqual(restored.graph, damaged.graph, 'repair must publish a replacement graph');
+  }
   const previousChatCount = chatRequests;
   // Use a term absent from this selected paper; generic 'helps' now legitimately matches BM25.
   await assert.rejects(ai.ask('overnight', { paperIds: [education.id] }), /没有可用段落/);
   assert.equal(chatRequests, previousChatCount, 'unrelated selected files must not borrow other documents');
+  await assertHnswIndexes([attention.id, education.id]);
 
   const paperIds = [attention.id, education.id];
   const embeddingRequestsBeforeGraph = embeddingRequests;
@@ -310,7 +378,7 @@ try {
   assert([...collections.values()].every((rows) => rows.every((row) => row.paper_id !== attention.id)),
     'encrypting while using local retrieval must still clean previous cloud vectors');
   assert.equal(ai.getView().knowledgeCleanupError, undefined);
-  assert.equal((await invoke<{ caches: number }>('_qa_counts')).caches, 1, 'encryption must remove the attention cache atomically');
+  const publicIndexAfterEncryption = await assertHnswIndexes([education.id]);
   const remainingGraph = await graphStats();
   assert.equal(remainingGraph.indexedPaperCount, 1, 'encryption must remove the graph status with the library snapshot');
   assert.equal(remainingGraph.hyperedgeCount, 1);
@@ -326,7 +394,8 @@ try {
   assert.equal(privateAnswer.retrieval, 'local-hybrid', 'an unlocked encrypted scope must use the Hybrid memory pathway');
   assert.equal(nativeGraphScopes.length, scopesBeforePrivate);
   assert.equal(privateAnswer.sources[0].page, 2);
-  assert.equal((await invoke<{ caches: number }>('_qa_counts')).caches, 1, 'private vectors must stay in unlock-session memory');
+  assert.deepEqual(await assertHnswIndexes([education.id]), publicIndexAfterEncryption,
+    'private vectors and their HNSW topology must stay in unlock-session memory');
   const scopesBeforeMixed = nativeGraphScopes.length;
   const mixedAnswer = await ai.ask('Learning', { paperIds, ragMode: 'hypergraph' });
   assert.equal(mixedAnswer.retrieval, 'local-hypergraph');
@@ -349,22 +418,32 @@ try {
   await assert.rejects(library.unlockVault(vault.id, 'wrong password'));
   await library.unlockVault(vault.id, 'qa knowledge password');
   assert.equal((await ai.ask(question, { paperIds: [attention.id] })).sources[0].page, 2);
+  assert.deepEqual(await assertHnswIndexes([education.id]), publicIndexAfterEncryption);
   await library.batchUpdate([education.id], { knowledgeExcluded: true });
   assert.equal((await graphStats()).entityCount, 0, 'excluding a paper must purge its graph rows');
+  await assertHnswIndexes([]);
   await library.batchUpdate([education.id], { knowledgeExcluded: false });
   assert.equal((await graphStats()).indexedPaperCount, 0, 're-inclusion must not expose the deleted index');
+  await assertHnswIndexes([]);
   await ai.saveProvider({ ...profile, embeddingModel: '' });
   await ai.buildHypergraph([education.id], 'light', false);
   assert.equal((await graphStats()).indexedPaperCount, 1);
+  await ai.saveProvider(profile);
+  const rebuiltEducation = await ai.ask('Learning', { paperIds: [education.id] });
+  assert.equal(rebuiltEducation.retrieval, 'local-hybrid');
+  assert(rebuiltEducation.sources.length > 0);
+  await assertHnswIndexes([education.id]);
   await library.deletePapers([education.id]);
+  await assertHnswIndexes([]);
   const emptyGraph = await graphStats();
   assert.equal(emptyGraph.indexedPaperCount, 0);
   assert.equal(emptyGraph.entityCount, 0, 'deleting the final paper must remove its orphaned entities');
   assert.equal(emptyGraph.hyperedgeCount, 0);
-  const finalRows = await invoke<{ kgMembers: number; kgCommunities: number }>('_qa_counts');
+  const finalRows = await qaCounts();
   assert.equal(finalRows.kgMembers, 0);
   assert.equal(finalRows.kgCommunities, 0);
-  console.log('PASS: real PDF + Rust SQLite FTS5/vector RRF and native HTTP; BM25-only and semantic page-2 retrieval; selected-file isolation; durable public cache; private-cache erasure; complete cloud index reused after restart; encryption cleans cloud vectors in local mode; document-free chat.');
+  console.log('PASS: real PDF + Rust HNSW/SQLite FTS5 RRF and native HTTP; BM25-only and semantic page-2 retrieval; selected-file isolation; durable public cache; complete cloud index reused after restart; encryption cleans cloud vectors in local mode; document-free chat.');
+  console.log('PASS: HNSW topology and vector bytes survive reopening SQLite; missing and corrupt graphs rebuilt without embedding calls; encryption, lock/unlock, exclusion, re-inclusion and deletion preserve index isolation.');
   console.log('PASS: Hypergraph extraction and fingerprint reuse on real PDF pages; keyword-only two-hop retrieval; citation and scope isolation; encrypted graph erasure, shared entity survival, and orphan collection.');
 } finally {
   ai?.dispose();

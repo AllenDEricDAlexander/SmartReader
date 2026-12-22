@@ -52,6 +52,10 @@ const MIGRATIONS: &[Migration] = &[
         version: "011_ai_usage_logs",
         sql: include_str!("migrations/011_ai_usage_logs.sql"),
     },
+    Migration {
+        version: "012_knowledge_hnsw",
+        sql: include_str!("migrations/012_knowledge_hnsw.sql"),
+    },
 ];
 const READER_PREFERENCES_KEY: &str = "reader_preferences";
 pub const DEFAULT_CACHE_TOTAL_BYTES: i64 = 5 * 1024 * 1024 * 1024;
@@ -2279,6 +2283,13 @@ mod tests {
             .unwrap();
         assert_eq!(count, MIGRATIONS.len() as i64);
         assert_eq!(vectors, 1.0f32.to_le_bytes());
+        assert!(sql::scalar::<bool>(
+            &connection,
+            "SELECT hnsw_graph IS NULL AND hnsw_digest IS NULL AND vector_revision=0 FROM knowledge_vector_cache",
+            vec![],
+        )
+        .await
+        .unwrap());
         assert_eq!(secure, 1);
         assert!(table_exists(&connection, "knowledge_chunks").await.unwrap());
         assert!(table_exists(&connection, "kg_hyperedges").await.unwrap());
