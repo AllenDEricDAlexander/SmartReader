@@ -1,0 +1,269 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.3.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-15
+            expected_host: aarch64-apple-darwin
+          - platform: macos-intel
+            runner: macos-15-intel
+            expected_host: x86_64-apple-darwin
+          - platform: windows-x64
+            runner: windows-2022
+            expected_host: x86_64-pc-windows-msvc
+          - platform: linux-x64
+            runner: ubuntu-22.04
+            expected_host: x86_64-unknown-linux-gnu
+    env:
+      CARGO_NET_RETRY: 5
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+
+      - name: Verify tag, version, and Rust toolchain
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EXPECTED_HOST: ${{ matrix.expected_host }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) VERSION="${TAG#v}" ;;
+            *) echo "Expected release tag like v0.3.0, got: $TAG" >&2; exit 1 ;;
+          esac
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+          VERSION="$VERSION" bun -e '
+            const fs = require("fs");
+            const expected = process.env.VERSION;
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const tauri = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+            const cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+            if (pkg !== expected || tauri !== expected || cargo !== expected) {
+              console.error("Version mismatch:", { expected, pkg, tauri, cargo });
+              process.exit(1);
+            }
+            console.log("Verified version across configs:", expected);
+          '
+
+          rustup set profile minimal
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc -vV
+          rustc -vV | grep -Fx "host: $EXPECTED_HOST"
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm
+
+      - name: Install locked frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build macOS installer
+        if: startsWith(matrix.platform, 'macos-')
+        run: |
+          case "${{ matrix.platform }}" in
+            macos-arm64)
+              expected_arch=arm64
+              dmg_suffix=aarch64
+              ;;
+            macos-intel)
+              expected_arch=x86_64
+              dmg_suffix=x86_64
+              ;;
+            *)
+              echo "Unexpected macOS platform: ${{ matrix.platform }}" >&2
+              exit 1
+              ;;
+          esac
+
+          bunx --no-install tauri build --ci --no-sign --bundles app -- --locked
+          mkdir -p mac-stage release-assets
+          ditto src-tauri/target/release/bundle/macos/SmartReader.app mac-stage/SmartReader.app
+          codesign --force --deep --sign - mac-stage/SmartReader.app
+          codesign --verify --deep --strict --verbose=2 mac-stage/SmartReader.app
+          test "$(lipo -archs mac-stage/SmartReader.app/Contents/MacOS/smartreader)" = "$expected_arch"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' mac-stage/SmartReader.app/Contents/Info.plist)" = com.smartreader.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' mac-stage/SmartReader.app/Contents/Info.plist)" = "$VERSION"
+          ln -s /Applications mac-stage/Applications
+          dmg_path="release-assets/SmartReader_${TAG}_${dmg_suffix}.dmg"
+          hdiutil create -volname "SmartReader ${VERSION}" -srcfolder mac-stage -format UDZO "$dmg_path"
+          hdiutil verify "$dmg_path"
+
+      - name: Build Windows installer
+        if: matrix.platform == 'windows-x64'
+        run: |
+          bunx --no-install tauri build --ci --bundles nsis -- --locked
+          bun -e '
+            const fs = require("fs");
+            const exe = "src-tauri/target/release/smartreader.exe";
+            const buf = fs.readFileSync(exe);
+            if (buf[0] !== 0x4d || buf[1] !== 0x5a) throw new Error("Invalid MZ header");
+            const peOffset = buf.readUInt32LE(60);
+            if (buf.toString("ascii", peOffset, peOffset + 4) !== "PE\0\0") throw new Error("Invalid PE signature");
+            const machine = buf.readUInt16LE(peOffset + 4);
+            if (machine !== 0x8664) throw new Error("Expected x86-64 PE (0x8664), got 0x" + machine.toString(16));
+            console.log("Verified x86-64 PE application:", exe);
+          '
+          mkdir -p release-assets
+          installers=(src-tauri/target/release/bundle/nsis/*-setup.exe)
+          test "${#installers[@]}" -eq 1
+          test -f "${installers[0]}"
+          cp "${installers[0]}" "release-assets/SmartReader_${TAG}_windows_x64-setup.exe"
+
+      - name: Build Linux installers
+        if: matrix.platform == 'linux-x64'
+        run: |
+          bunx --no-install tauri build --ci --bundles deb,rpm -- --locked
+          debs=(src-tauri/target/release/bundle/deb/*.deb)
+          rpms=(src-tauri/target/release/bundle/rpm/*.rpm)
+          test "${#debs[@]}" -eq 1 && test -f "${debs[0]}"
+          test "${#rpms[@]}" -eq 1 && test -f "${rpms[0]}"
+          test "$(dpkg-deb -f "${debs[0]}" Architecture)" = amd64
+          test "$(dpkg-deb -f "${debs[0]}" Version)" = "$VERSION"
+          test "$(rpm -qp --qf '%{ARCH}' "${rpms[0]}")" = x86_64
+          test "$(rpm -qp --qf '%{VERSION}' "${rpms[0]}")" = "$VERSION"
+          dpkg-deb -I "${debs[0]}"
+          rpm -qpi "${rpms[0]}"
+          file src-tauri/target/release/smartreader | grep 'x86-64'
+          mkdir -p release-assets
+          cp "${debs[0]}" "release-assets/SmartReader_${TAG}_linux_amd64.deb"
+          cp "${rpms[0]}" "release-assets/SmartReader_${TAG}_linux_x86_64.rpm"
+
+      - name: Test native file handling
+        run: |
+          cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib -- file_commands::tests notes_export::tests manuscript_files::tests
+
+      - name: Record asset digests
+        run: |
+          PLATFORM="${{ matrix.platform }}" bun -e '
+            const fs = require("fs");
+            const path = require("path");
+            const crypto = require("crypto");
+            const dir = "release-assets";
+            const files = fs.readdirSync(dir).filter((f) => f.startsWith("SmartReader_")).sort();
+            if (files.length === 0) throw new Error("No SmartReader release assets found");
+            const lines = files.map((name) => {
+              const digest = crypto.createHash("sha256").update(fs.readFileSync(path.join(dir, name))).digest("hex");
+              return `${digest}  ${name}\n`;
+            }).join("");
+            const out = path.join(dir, `SHA256SUMS.${process.env.PLATFORM}`);
+            fs.writeFileSync(out, lines, "utf8");
+            process.stdout.write(lines);
+          '
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smartreader-${{ env.TAG }}-${{ matrix.platform }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: artifacts
+          pattern: smartreader-*
+          merge-multiple: true
+
+      - name: Verify release assets and generate SHA256SUMS
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+          mkdir -p publish-assets
+          expected_files=(
+            "SmartReader_${TAG}_aarch64.dmg"
+            "SmartReader_${TAG}_linux_amd64.deb"
+            "SmartReader_${TAG}_linux_x86_64.rpm"
+            "SmartReader_${TAG}_windows_x64-setup.exe"
+            "SmartReader_${TAG}_x86_64.dmg"
+          )
+
+          for name in "${expected_files[@]}"; do
+            test -s "artifacts/$name"
+            cp "artifacts/$name" "publish-assets/$name"
+          done
+
+          cat artifacts/SHA256SUMS.* | LC_ALL=C sort > publish-assets/SHA256SUMS
+          test "$(wc -l < publish-assets/SHA256SUMS | tr -d ' ')" -eq "${#expected_files[@]}"
+          (
+            cd publish-assets
+            sha256sum -c SHA256SUMS
+          )
+          cat publish-assets/SHA256SUMS
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" publish-assets/* --clobber --repo "$REPO"
+          else
+            gh release create "$TAG" publish-assets/* \
+              --repo "$REPO" \
+              --verify-tag \
+              --title "SmartReader $TAG" \
+              --generate-notes \
+              --latest
+          fi
