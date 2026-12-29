@@ -1,41 +1,83 @@
 # SmartReader
 
-SmartReader 是一款本地优先的桌面科研文献阅读器，基于 Tauri、React、TypeScript 和 SQLite。它将 PDF 阅读、文献索引、论文信息维护、分类、批注与可配置的 AI 助手连接在同一份本地文献库中。还可以直接编辑本地 Markdown 书稿，导出 PDF 或离线 HTML。
+<p align="center">
+  <img src="src-tauri/icons/128x128@2x.png" alt="SmartReader" width="96">
+</p>
 
-> 下载已发布的安装包请查看 [GitHub Releases](https://github.com/AllenDEricDAlexander/SmartReader/releases)。发行包按各自版本构建，功能可能与当前仓库源码不同；请同时阅读所下载版本的发布说明。
+<p align="center">
+  <a href="https://github.com/AllenDEricDAlexander/SmartReader/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/AllenDEricDAlexander/SmartReader/release.yml?label=Release%20Build" alt="Release Build"></a>
+  <a href="https://github.com/AllenDEricDAlexander/SmartReader/releases"><img src="https://img.shields.io/github/v/release/AllenDEricDAlexander/SmartReader?include_prereleases&label=Release" alt="Latest Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License"></a>
+  <a href="https://github.com/AllenDEricDAlexander/SmartReader/releases"><img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-4c566a" alt="Supported Platforms"></a>
+</p>
 
-## 目录
+<p align="center">
+  English | <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-- [快速开始](#快速开始)
-- [当前能力](#当前能力)
-  - [我的书稿](#我的书稿)
-- [数据和加密边界](#数据和加密边界)
-- [技术栈与结构](#技术栈与结构)
-- [开发环境](#开发环境)
-- [macOS 本机打包安装](#macos-本机打包安装)
-- [macOS DMG 分发](#macos-dmg-分发)
-- [本地桌面复测](#本地桌面复测)
-- [验证与设计文档](#验证与设计文档)
-- [问题反馈与贡献](#问题反馈与贡献)
-- [许可证](#许可证)
+A local-first desktop research PDF reader, hybrid-RAG knowledge base, and Markdown manuscript workbench.
 
-## 快速开始
+SmartReader unifies academic PDF reading, full-text indexing, metadata curation, non-destructive annotations, encrypted folder vaults, and user-configured AI assistance inside a single local SQLite library—built with **Tauri v2, React 18, TypeScript, and Rust**. Importing, reading, annotating, and searching papers work completely offline without an account or AI API key.
 
-### 下载并安装
+Alongside your paper library, SmartReader provides an offline **Markdown Manuscript Workbench** compatible with GitBook, mdBook, and plain Markdown folders, compiling directly to print-ready PDFs (via an embedded Typst WebAssembly worker) or self-contained single-file HTML.
 
-从 [GitHub Releases](https://github.com/AllenDEricDAlexander/SmartReader/releases) 选择适合操作系统和处理器架构的安装包，并按该版本发布说明完成安装。可用平台和安装注意事项以具体 Release 页面为准。
+## Features
 
-### 开始阅读
+- **Managed Local PDF Library & Read-Only Annotations**
+  - Import PDFs via native file picker, recursive directory scan, drag-and-drop, or OS *Open With* (SHA-256 content deduplication; original disk PDFs are never modified).
+  - Full-text page extraction (`pdfjs-dist`) and local SQLite FTS5 search across English, CJK text, metadata, and page snippets with one-click page jump.
+  - Non-destructive custom PDF outline editor (including batch page-offset calibration), side-by-side dual-PDF comparison, highlights, underlines, anchored/page notes, bookmarks, JSON annotation import/export, and standalone CJK-ready notes summary PDF export.
+- **Academic Metadata & Multi-Dimensional Taxonomy**
+  - Deterministic extraction from PDF Info, XMP, and custom fields (`DOI`, `Journal`, `PublicationYear`, `PublicationDate`) without guessing from file creation timestamps or fabricating publication status; manual edits are preserved across re-indexing and AI completion.
+  - Automatic and manual organization across 5 dimensions (*Research Field, Discipline, Publication Year, Venue Type, Research Topic*) with up to 8 folder nesting levels and multi-category assignment without duplicating files.
+- **Local Markdown Manuscript Workbench**
+  - First-class support for **GitBook** (`SUMMARY.md`, `.gitbook.yaml`), **mdBook** (`book.toml`, `src/SUMMARY.md`), and plain Markdown directories or single `.md` files.
+  - Switch between WYSIWYG (`Milkdown`), Source (`CodeMirror 6`), Preview, and Split views with drag-and-drop chapter outlines, Shiki syntax highlighting, KaTeX math, Mermaid diagrams, external-change overwrite protection, and offline Typst PDF / single-file HTML export.
+- **Bring-Your-Own-Key AI & Hybrid Semantic Search**
+  - Multi-provider OpenAI-compatible chat (`POST /chat/completions`) with per-conversation provider/model selection, collapsible reasoning blocks, pinned/grouped history, token usage metrics, and knowledge hypergraph extraction.
+  - Hybrid RAG combining **pure Rust HNSW** approximate vector search (no external database or SQLite extension required) with **FTS5/BM25** via Reciprocal Rank Fusion (RRF), plus optional **Milvus REST v2** vector mode.
+- **Folder-Level Encryption & Storage Portability**
+  - Password-encrypted categories (`PBKDF2-SHA-256` + `AES-256-GCM`) protect managed PDFs, metadata, full-text indexes, annotations, and linked AI chats, purging tabs, `Blob` URLs, byte caches, and private session vectors immediately on lock.
+  - One-click online migration of the SQLite library and disk caches to a custom local folder, plus **Light, Dark, and Eye-Care** desktop themes.
 
-1. 启动 SmartReader，通过文件选择、文件夹导入或拖放添加 PDF。
-2. 文献保存在本机 SQLite 文献库中，可直接阅读和进行全文检索；导入、阅读和本地全文检索不需要 AI 服务。
-3. 如需 AI 信息补全、问答或语义检索，打开“设置 → AI 厂商”，配置兼容的服务地址、模型和自己的 API Key。语义检索还需要配置 Embedding 模型；不配置时仍可使用全文检索。
+## Project Status
 
-启用 AI 后，问题、相关文献信息或摘录会按所选功能发送到配置的服务；云端向量模式还会将文献向量写入用户配置的 Milvus 服务。详细的数据流和加密范围见[数据和加密边界](#数据和加密边界)及[知识库与语义检索](#知识库与语义检索)。
+> [!NOTE]
+> SmartReader is currently in **active Beta (`v0.3.x`)** for desktop platforms (macOS, Windows, and Linux). Core local library, encryption, manuscript authoring, and hybrid RAG workflows are covered by automated TypeScript and Rust test suites. Cloud paper synchronization, mobile/web persistence, and scanned-PDF OCR are not currently implemented. Prebuilt installers correspond to their respective release tags—always check the release notes for your downloaded version.
 
-### 从源码运行
+## Table of Contents
 
-先安装 Bun、Rust toolchain 以及当前平台所需的 Tauri v2 系统依赖，然后运行：
+- [Quick Start](#quick-start)
+- [Prerequisites](#prerequisites)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [Data and Encryption Boundaries](#data-and-encryption-boundaries)
+- [Architecture and Project Structure](#architecture-and-project-structure)
+- [Testing and Verification](#testing-and-verification)
+- [Building and Packaging](#building-and-packaging)
+- [Compatibility and Limits](#compatibility-and-limits)
+- [Security](#security)
+- [FAQ and Troubleshooting](#faq-and-troubleshooting)
+- [Roadmap](#roadmap)
+- [Design and Validation Docs](#design-and-validation-docs)
+- [Contributing](#contributing)
+- [Maintainers and Acknowledgments](#maintainers-and-acknowledgments)
+- [License](#license)
+
+## Quick Start
+
+### Option 1: Install a Prebuilt Release (End Users)
+
+1. Download the installer for your OS and CPU architecture from [GitHub Releases](https://github.com/AllenDEricDAlexander/SmartReader/releases).
+2. Verify the installer checksum against `SHA256SUMS` attached to the release (optional but recommended).
+3. Launch **SmartReader** and drag in or select any PDF file:
+   - Your paper is stored in the local SQLite library (`smartreader.sqlite3`) and indexed immediately for offline reading and full-text search.
+   - *(Optional)* Open **Settings → AI Providers** to add an OpenAI-compatible Base URL, chat model, optional Embedding model, and your own API key to enable metadata completion, cited Q&A, and semantic search.
+
+### Option 2: Run from Source (Developers)
+
+Ensure [Bun](#prerequisites), the Rust stable toolchain, and platform Tauri v2 dependencies are installed, then run:
 
 ```bash
 git clone https://github.com/AllenDEricDAlexander/SmartReader.git
@@ -44,311 +86,370 @@ bun install
 bun run tauri
 ```
 
-`bun run dev` 只启动 Vite 前端开发服务器，不包含桌面端原生文件访问和 SQLite 文献库功能。
+#### Verify the Launch
 
-## 当前能力
+- `bun install` copies `public/pdf.worker.min.mjs`, `public/cmaps/`, and `public/standard_fonts/` automatically via `postinstall`.
+- `bun run tauri` compiles the Rust backend and opens the native **SmartReader** desktop window. Importing a PDF and refreshing or restarting the app should persist your library, reading progress, and full-text search results.
+- Note: `bun run dev` starts only the Vite browser shell (`http://localhost:1420`) without native filesystem access, SQLite storage, or desktop AI HTTP channels.
 
-### 可选登录
+## Prerequisites
 
-桌面端首页侧栏选择「登录」→「在浏览器登录」，在系统浏览器完成登录或注册。登录后点击侧栏昵称可修改个人资料、设置或修改密码、查看登录设备和退出。同一应用、渠道和设备标识下的多次登录合并显示。授权等待时间为 5 分钟，可随时取消。连接测试环境需要内网访问权限和受系统信任的证书。
+Building or running SmartReader from source requires the following environment:
 
-侧栏从本机读取昵称，旧版已登录账号会在后台补取一次资料。未登录或无法访问内网时可继续使用本地功能。登录不会上传、同步或按账号切换本机文献库。macOS 将刷新令牌保存在系统钥匙串中，其他桌面平台只在当前进程中保留会话。离线退出会清除本机登录状态，服务端会话可能仍然有效。
+| Dependency | Minimum | Recommended / CI | Notes |
+| --- | ---: | ---: | --- |
+| Bun | `1.4.0` | `1.4.5` | Package manager (`bun.lock`) and Vitest runner |
+| Rust | Stable (`2021` edition) | Latest stable | Installed via `rustup` (`cargo`, `rustc`) |
+| macOS build tools | Xcode CLT | macOS 13+ | Required for macOS Cocoa/WebKit & `codesign` |
+| Windows build tools | MSVC + WebView2 | Windows 10/11 x64 | Visual Studio C++ Build Tools & Edge WebView2 |
+| Linux build tools | WebKitGTK 4.1 | Ubuntu 22.04+ / Fedora | See Linux package command below |
+| Python 3 | `3.9` | `3.11+` | Optional; only used by `scripts/qa/create-papers.py` |
 
-### 文献导入与阅读
+On Ubuntu/Debian Linux, install the native Tauri v2 libraries before running `bun run tauri`:
 
-- 支持桌面原生文件选择、多选导入、目录导入、拖拽和系统 Open With。目录导入递归查找 PDF，不跟随符号链接；单份导入 PDF 上限为 128 MiB。
-- 新导入文献保存为库内受管 PDF，按内容 SHA-256 去重；相同内容换文件名导入也只保留一份副本。
-- 导入后通过 TypeScript 和 PDF.js 提取逐页文本并建立本地倒排索引。跨文献检索支持拉丁文字、中文、元数据、页码及上下文，结果可直接打开命中页。
-- 保留单篇 PDF 内的全文搜索、真实匹配数量、页码跳转、缩放、适合宽度和页面、阅读历史前进/后退、最近文件及会话恢复。
-- 在阅读器打开「目录 → 编辑目录」。如果 PDF 没有内置目录，可直接「新建目录」。选中章节后可改标题和页码、新增同级或子级、移动、调整层级或删除。删除父项时可保留子项。
-- 页码按阅读器显示的 PDF 页序计算，从 1 开始。点目录右侧的页码可预览目标页，翻到正确位置后点「使用当前页」，留空则作为分组。如果从某章起都少了 2 页，在「批量校正」中选「选中项及之后」，填 `+2` 并应用到草稿。
-- 点击「保存」后，自定义目录只在 SmartReader 中生效，不改动原始 PDF。切换阅读标签会保留草稿，关闭文档前请先保存。「清空目录」保存后保留空目录，「恢复原目录」确认后会删除自定义目录并重新使用内置目录。
-- 支持真实的双 PDF 左右并排对比，两侧独立选择文献、定位和缩放，已有批注以只读方式展示；锁定文献会清除对应窗格。
-- PDF 加载失败、超时、需要密码或索引失败均有明确状态；索引失败保留已导入文件，可输入原 PDF 密码后重试。没有文本层的扫描件不会被标记为已完成全文识别。
-- 书签、选区高亮、下划线、锚定原文的笔记和页面笔记由 SmartReader 管理。支持跳转、编辑、删除、标签关联及批注 JSON 导入/导出，不写回原始 PDF。
-- 在文献库可单篇或多选导出笔记 PDF；“笔记管理”还可同时选择库内文献和旧版按路径保存的文档记录。PDF 按文献和原文页码整理笔记、摘录、高亮、划线、颜色、标签、更新时间、选区位置及书签备注，无内容的文献也会标明。结果是独立的笔记汇总，不包含原 PDF 页面。中文等文字可搜索和复制；字体未覆盖的字符以图像显示，其相邻的受支持文字仍可选中。
-- 为保证常见 PDF 阅读器正确显示中文，每份笔记 PDF 完整嵌入离线中文字体，文件会增加约 6 MB。
-- 保留收藏、标签管理、快捷键覆盖与冲突提示、缓存状态、桌面集成及会话恢复偏好。
-- 最近文件、收藏文件和文献库使用统一的文献表格，展示可用的作者、期刊、路径、最近打开时间、阅读进度、页码和标签；旧路径记录缺少的信息显示为空，库内文献显示“本地文献库”。首页最近阅读保留列表与卡片切换及其保存的视图偏好。
-- 完整表格默认每页 10 条，可选择每页 20 或 50 条；表头选择当前页，也可选择全部筛选结果，批量操作会提示不在当前显示范围的选中项。收藏文件支持批量取消收藏，部分失败时保留失败项并提示重试。
-- 设置以独立标签页打开，在首页、文献与设置之间切换时保留未保存的草稿；外部更新会合并到未编辑的设置项，关闭设置标签则放弃尚未保存的修改。可用 `Ctrl+Tab` 和 `Ctrl+Shift+Tab` 在文献与设置标签之间切换。
-
-### 我的书稿
-
-从首页侧栏进入「我的书稿」。选择「新建书稿」创建 GitBook 或 mdBook 工程，选择「打开文件夹」载入已有书稿。也可以用「打开 MD」单独编辑一篇文章，或选择 `SUMMARY.md`、`book.toml`、`.gitbook.yaml` 打开书稿目录。整个流程可以离线使用，无需登录。
-
-| 类型 | 识别和保存方式 |
-| --- | --- |
-| GitBook | 默认使用 `README.md` 和 `SUMMARY.md`，支持 `.gitbook.yaml` 的 `root`、`structure.readme` 和 `structure.summary`，以及分组、嵌套章节和相对路径。 |
-| mdBook | 从 `book.toml` 读取书名和 `[book].src`，默认使用 `src/SUMMARY.md`。支持前言、分卷、分隔线、子章节、草稿和后记。自定义目录建议打开工程根目录。 |
-| 普通 Markdown | 单篇文件只读写选定的正文。打开无目录的文件夹时先按文件层级显示，生成目录或调整结构时才创建目录文件。 |
-
-- 在「编辑」「源码」「预览」「分屏」间切换。使用 `⌘/Ctrl + F` 搜索全书，点击本章大纲跳转。支持表格、任务列表、代码、图片和相对章节链接。带有前置元数据、公式或其他扩展语法的章节自动使用源码编辑。
-- 在全书目录里新建、拖动、缩进、重命名或移出章节。调整位置和名称仅更新目录，原文件路径保持不变。移出的文件可以从「未收录」重新加入。遇到无法完整往返的目录语法，可以从「目录操作」进入源码调整。
-- 正文自动保存，`⌘/Ctrl + S` 立即保存。直接编辑目录源码时需手动保存或切换章节。检测到外部改动时会阻止覆盖，可先另存副本再重新载入。
-- 「导出」支持整本书、当前章节或包含子章节的范围。PDF 提供封面、可点击目录、书签和页码。单文件 HTML 内嵌本地图片、搜索和章节导航。导出请选择新文件名。遇到缺失章节、图片或断链时，可以先修正再导出。
-- 支持常见 GitBook 提示框、标签页、代码高亮、公式与 Mermaid 图表。不会执行 mdBook 的外部预处理器或下载远程图片。未转换的模板保留在源码里，部分复杂公式在 PDF 中以原始 TeX 显示。
-
-书稿和插图保存在所选文件夹中，使用普通文件，独立于 SQLite 文献库及加密文件夹。迁移文献库不会搬动书稿。最近打开列表在本机记录路径、格式、书名、章节和时间。从列表移除会保留磁盘文件。请单独备份书稿目录。
-
-当前仅支持 UTF-8 文本，单个文本文件上限 4 MiB，整本书最多 2,000 个文本文件、合计 32 MiB。单张图片上限 20 MiB，单次导出上限 256 MiB。读取与写入不会跟随书稿中的符号链接。
-
-### 论文信息与预览
-
-- 预览展示标题、作者、期刊、发表年份、DOI、摘要、关键词、研究主题、收录状态，以及研究领域、学科方向、期刊类型、文件大小、收藏和全部个人批注。
-- 支持读取 PDF Info、XMP 和 PDF.js `info.Custom` 中明确的学术字段，包括 DOI、Journal、PublicationYear、PublicationDate。发表年份不会由文件创建时间猜测，未知收录状态不会由 AI 编造。
-- 信息不全的学位论文、预印本等可手工补充。只将实际修改过的字段设为人工维护，重新索引和 AI 补全均保留这些值。
-- 预览位于列表旁的独立区域，鼠标悬停可切换，支持固定、关闭及重新打开。较窄的桌面窗口使用分类选择器和上下布局，避免覆盖文献列表。
-- 显式展开信息项会记录关注频率，用于优先排列个人常看的字段。实际前台阅读时间与按文本长度估算的阅读时长分别展示。
-
-### 分类与批量管理
-
-- 按研究领域、学科方向、发表年份、期刊类型、论文主题五个维度，使用提取或 AI 补全得到的信息自动归类。
-- 支持创建、重命名、移动、合并和删除分类，以及最多 8 层的子分类。人工整理的分类和关联会被保留。
-- 支持论文批量移动分类、追加归类、移出分类、置顶、收藏及删除。同一论文可归入多个分类，无需复制 PDF。
-- 删除或合并分类保留论文。删除文献时会明确确认：删除库内副本、索引、批注与书签，不删除磁盘上的原始 PDF。
-- 分类文件夹支持密码加密、锁定、解锁和解除加密，具体保护范围见下方“数据和加密边界”。
-
-### 多厂商 AI
-
-在“设置 → AI 厂商”中添加厂商名称、Base URL、模型名称和自己的 API Key，再选择当前厂商。客户端使用 OpenAI-compatible `POST /chat/completions` 协议，保留自定义路径前缀；通常填写厂商提供的含 `/v1` 的 Base URL，也接受完整的 `/chat/completions` 地址，不会重复追加路径。只填写主机（如 `https://api.example.com`）时按这些服务的惯例补 `/v1`，避免静默 404。
-
-- 支持保存多套厂商配置，每个厂商可在“其他可选模型”中按行预先添加多个聊天模型，共用该厂商的地址和密钥。AI 问答页的厂商和模型按会话分别保存，切换会话或重启后自动恢复；同一厂商下的不同会话也可以使用不同模型。新会话继承当前选择，之后独立修改。支持 HTTP/HTTPS 地址，模型名称由用户填写。
-- 厂商地址、API Key 和模型清单仍共用厂商配置，会话只保存自己的选择。旧会话尚未保存独立选择时，首次升级按当时的当前配置初始化一次，已有记录和上下文保留。厂商或模型被移除后，相关会话保留原选择并提示重新选择，历史不会被清空。设置页的“设为当前厂商”也只改变当前会话的选择。
-- API Key 有三种保存方式，默认“仅本次会话”，重启后需重新输入：
-  - “在本机记住”把密钥明文写入本机文献库文件，重启后自动可用；能读取该文件的程序即可读到，共用电脑不建议使用。
-  - “加密保存”用至少 8 个字符的密码加密，重启后输入该密码解锁。
-  - 下拉框只决定本次输入的新密钥如何保存，留空提交则沿用当前方式；“忘记密钥”同时清除会话、本机和加密保存的副本。
-  改变聊天或 embedding 服务地址会清除旧凭据，避免将其带到新的地址。
-- 文件导入、本地索引和阅读无需 AI。用户可手动补全文献信息，也可显式启用“导入后自动 AI 补全与分类”。
-- 问答页面支持多个独立的多轮会话：提问与回答按顺序留在各自的会话中，追问仅携带当前会话的历史（按轮数和字符数截断最早的内容）。“新建对话”创建新的空会话，已有记录继续保留在历史列表。回答逐字流式输出，可随时取消；取消的那一轮不会在对话里留下残缺回答。推理模型的思考内容单独折叠显示，不计入回答正文。
-- 流式回答仅在页面接近底部时自动跟随，向上阅读会暂停跟随；页头提供“回到最新回答”、生成中的“取消回答”和完成后的“继续提问”，后者直接定位原输入框并保留草稿。
-- 所有会话自动保存在本机 SQLite 文献库中，每个会话分别保存所选厂商和模型、已完成的问答、来源、回答的厂商与模型标记、未发送草稿、回答模式及文献范围。历史列表优先展示置顶会话，默认以首条问题作为标题，可通过每条会话的重命名按钮保存自己的名称（1–100 个字符）；更名保留原聊天、上下文、草稿与厂商／模型选择，重启后继续使用该名称。点击历史可恢复该会话并继续追问。删除需确认，只移除指定会话；删除当前会话会打开另一条历史，最后一条删除后自动创建空会话。已有单会话本地记录自动迁移为一条历史，无需重新导入。
-- 每条会话可独立置顶或取消置顶，最多置顶 10 个，数量按全部历史计算，包括搜索未显示和已锁定的会话。置顶会话可通过左侧手柄拖拽排序，也可聚焦手柄后用上下方向键调整；顺序自动保存在本机，重启后恢复，继续聊天或重命名不会改变已设置的顺序。旧数据首次使用仍保留原显示顺序，新置顶或再次置顶的会话追加到置顶组末尾，取消置顶或删除会话会保留其余置顶会话的相对顺序并释放名额。普通会话仍按更新时间从新到旧展示，新会话默认不置顶。置顶与排序操作不改变聊天时间、聊天内容、上下文或各会话的厂商／模型选择。
-- 搜索结果中的置顶会话沿用已保存的顺序，也可在结果中拖拽调整；移动以完整置顶列表为准，未显示的会话仍保留，不会被遗漏或取消置顶。取消拖拽不会保存，保存失败会显示错误并保留原顺序，可以重新拖拽重试。
-- 历史会话支持分组管理：可新建、重命名和删除分组，通过每条会话下方的分组选择框移动归属，分组名称与会话归属自动保存在本机，重启后保留。分组名称为 1–100 个字符，同名分组不可重复创建。旧会话默认“未分组”，可查看全部会话、未分组或指定分组，并在当前分组内搜索；在指定分组中新建对话会直接归入该分组。
-- 有两个及以上自建分组时，可展开“调整分组顺序”，拖动分组左侧手柄排序，也可聚焦手柄后用上下方向键调整。顺序自动保存在本机，重启后恢复，分组筛选和会话归属选择框沿用同一顺序；“全部会话”“未分组”保持固定。新分组追加到末尾，重命名不改变顺序，删除分组保留其余分组的相对顺序。排序不改变当前分组、会话归属、聊天记录、上下文、草稿、厂商／模型选择或置顶顺序；取消拖拽或保存失败保留原顺序，可重新操作。
-- 每个自建分组可通过名称左侧的箭头独立折叠或展开，状态自动保存在本机，重启后保留；旧分组和新分组默认展开。折叠隐藏历史列表中该分组的会话，计数、归属、聊天记录、上下文和置顶状态继续保留，当前聊天仍可继续。搜索可以查到已折叠分组中的会话，清空搜索后恢复折叠视图，搜索和切换会话不会改写折叠设置。重命名、排序和移动会话保留分组的折叠状态，保存失败保留原状态并支持重试。
-- 删除分组需要确认，只删除分组本身，其中的会话全部回到“未分组”，聊天记录、上下文、草稿、文献范围、厂商／模型选择及置顶顺序继续保留。分组切换只筛选历史列表，移动当前会话到其他分组后仍可继续聊天。置顶数量与顺序按全部会话统一计算，筛选分组不会增加置顶名额或删除隐藏的置顶会话；加密会话可直接移动分组，内容仍需解锁相关文件夹后访问。
-- 历史列表支持按标题或已完成的问答正文搜索，中英文均可匹配，英文不区分大小写；搜索只在本机运行，不修改会话或发送给 AI 厂商。清空搜索可恢复完整列表，点击匹配会话后仍可继续追问。未发送草稿不参与搜索。
-- 关闭窗口或退出应用前等待待保存内容写完，重启后恢复上次打开的会话和完整历史列表；未完成的流式回答及对应问题不进入保存记录。新建或切换前先保存当前内容，保存或恢复失败会显示错误，不以空对话覆盖未能读取的记录。
-- 打开来源 PDF、切到其他页面后返回或切换厂商/聊天模型，均保留当前对话和上下文。下一次请求使用新选择的厂商与模型，并携带当前会话、文献范围及回答模式下的历史问答；上下文仍按既有轮数和字符数上限裁剪，完整聊天记录保留在本地。不同会话、文献范围或回答模式的历史不会混入下一次请求。回答生成、添加文件、构建索引或保存切换期间，相关切换操作暂不可用。
-- 涉及加密文献的会话（包括自定义名称）分别使用相关文件夹密钥加密保存，未解锁的历史隐藏名称和正文，显示加密与置顶标记及更新时间，可以置顶、取消置顶或删除，不参与正文或名称搜索，也不能重命名；解锁所有涉及的文件夹后可恢复、重命名和搜索，无需逐条打开。搜索不创建额外的明文索引，也可以直接新建其他会话或删除加密历史。显式锁定、删除文献、改变文献加密状态或忘记当前密钥仍按原有访问保护规则处理相关内容，不清空其他无关会话。API Key 继续遵循用户选择的保存方式；仅本次会话使用的密钥需在重启后重新输入，加密保存的密钥需解锁。
-- 回答方式有两种：“检索本地文献并附来源”走 RAG 并给出来源标签与页码跳转；“直接与模型对话”不检索本地文献、不附来源。知识库没有可检索文件时自动使用后者并明确标注“未检索文献”，因此配置好密钥即可开始对话，不必先导入 PDF。明确指定了文件却都不可访问时报错，不会悄悄改成无依据回答。
-- 问答页面可直接“添加本地 PDF”，按文件名筛选，并选择全部可检索文献或多份指定文件；选择为空时不会扩大到全库。
-- 模型返回了来源里不存在的引用标签时，只移除该标签并说明，不再丢弃整条回答。
-- AI 失败不会删除本地文件或索引。支持重试、取消、超时和明确的鉴权/权限/限额错误；不会将服务端原始错误或密钥写入对话里的错误提示（服务端原文可能回显论文摘录）。厂商自己的报错只在“验证连接”和“验证向量模型”里显示，这两个请求不含文献内容。聊天超时上限为 120 秒。服务以请求错误（400/404/405/406/422/501）拒绝流式、或对流式请求返回非事件流响应时，自动改用一次非流式请求；网络、鉴权和限额错误直接上报，不重复计费。
-
-真实厂商的模型效果、账号权限和额度需要用户配置有效凭据后验证。仓库提供本地兼容接口用于功能复测，不附带真实厂商凭据。
-
-### 知识库与语义检索
-
-在 AI 厂商配置中填写独立的“Embedding 模型”。已有阿里云配置的编辑表单建议 `text-embedding-v4`，需保存后生效；点击“验证向量模型”可检查模型权限和返回维度。默认复用聊天地址与 API Key，也可填写独立的“Embedding Base URL”（接受完整 `/embeddings` 地址）。专用聊天部署可能没有 embedding 接口，此时需填写账号实际可用的 embedding 服务地址，并重新输入密钥。未配置 embedding 时保留已有全文检索，并在问答页面明确显示当前方式。
-
-- 本地模式用纯 Rust HNSW 做近似向量检索，无需单独安装向量数据库或 SQLite 扩展。公开文献按篇建图，先按所选文件、模型和分块版本限定检索范围，再按余弦相似度合并各篇的候选。近似搜索可能漏掉部分近邻。解锁的加密文献向量随问题传入，原生层仅为当前请求构建内存图。
-- SQLite 在同一行保存原始浮点向量、HNSW 图和校验摘要。升级前的向量仍可使用。首次查询遇到缺失、损坏或版本不兼容的图时，会用有效的原始向量重建，无需重新调用文献 Embedding 接口。首次查询可能较慢。文献按页分块，内容、模型或地址变化后重新生成向量，也可以手动重建或取消构建。
-- 云端模式使用 Milvus REST v2，需配置自己的服务地址和仅在当前会话保存的访问令牌。向量写入按维度命名的持久集合 `smartreader_knowledge_<维度>`，每份文献带 `paper_id` 与内容/模型指纹；重复提问和重启后通过强一致计数核对完整分块，复用完整索引，上传中断则重新建立。检索同时限制所选文件及当前指纹。文献内容变化时按 `paper_id` 替换该文献的行，加密、锁定或删除文献时尽力从所有受管维度集合删除该文献的向量；不会丢弃集合或删除其他文献。服务需允许列举、创建、描述、加载集合，以及插入、查询、检索和删除实体。只上传向量、分块 ID 与指纹，不上传原文；加密文献不进入云端。此模式不是文献云同步。
-- 切回本地模式后，当前会话保留的 Milvus 令牌仍用于清理之前上传的向量。没有令牌或远端清理失败时，问答页显示明确提示；离线删除、退出应用后或更换云端服务后，旧服务中可能仍有向量，需要在对应 Milvus 服务中核对清理。本地加密和索引清理不依赖远端可用性。
-- 配置 Embedding 后，本地混合检索用 RRF 融合 HNSW 和 FTS5/BM25 的候选排名，随后按父段落去重并按配置重排，向聊天模型提供带页码的摘录。未配置 Embedding 时可单独使用全文检索。
-- “本地”指向量保存和检索的位置。复用阿里云 embedding 时，分块文本与问题仍发送至阿里云；生成回答时相关摘录和文献信息也发送至聊天厂商。加密文献仅在解锁会话内保留向量，不进入持久化向量缓存或 Milvus；本地模式下用户问答仍会调用所配置的 embedding 和聊天服务。
-
-单篇文献最多 20,000 个分块，向量值总数最多 8,388,608。单次传入的私有会话向量合计也受这两个上限约束。公开文献按需逐篇加载，已解码的向量和图使用 128 MiB 的常驻缓存预算。选择更多文献会增加检索耗时。Embedding 按批请求，厂商拒绝某个批量大小时自动改用更小的批量。暂不支持扫描件 OCR。
-
-### 自定义存储位置
-
-桌面端打开「设置 → 缓存 → 选择文件夹」，核对目标和预计大小后点击「开始迁移」。迁移完成立即生效，选择「恢复默认位置」可迁回。请选择空间充足、长期可用的可信本地文件夹，避免临时目录、网络共享和云同步文件夹。目标中已有同名数据库或日志文件时不会覆盖。
-
-- 迁移范围包括整个 SQLite 数据库（受管 PDF、笔记、索引、设置、已保存的 AI 配置和对话等）以及磁盘缓存索引中的文件。磁盘上的原始 PDF 不移动。登录钥匙串、设备标识、历史备份及内存缓存不参与迁移。
-- 复制期间保持应用运行。新库通过校验后才切换路径并清理旧库和可安全识别的缓存副本。无法确认归属的原文件会保留。切换前失败时仍使用旧位置。
-- 默认应用数据目录的 `storage-location.json` 记录迁移后的目录。外接磁盘不可用时，请重新连接后启动，应用不会自动创建空库。回退到不支持自定义位置的旧版本前，请先恢复默认位置。
-
-## 数据和加密边界
-
-- SQLite 默认位于 Tauri 应用数据目录下的 `smartreader.sqlite3`。库内文献状态和 PDF BLOB 通过原生二进制 IPC 传输，并由 Rust 命令在同一事务内提交，并检查 revision，冲突时不静默覆盖新数据。
-- 既有 `desktop:` 路径记录保持原身份；从最近文件、书签等入口重开时继续使用原书签、批注与阅读位置，不强制迁移成新的受管文献。
-- 受管文献的自定义目录、批注、收藏、阅读状态等写入同一文献记录。加密后不会另在旧文档表中保存一份库内批注或自定义目录的明文。旧版按路径打开的 PDF 使用单独的本地目录记录。
-- 文件夹加密使用 Web Crypto 的 PBKDF2-SHA-256 和 AES-256-GCM，保护库内 PDF、论文元数据、全文索引、阅读状态、批注和书签；不是对整个 SQLite 数据库进行加密。
-- 加密文献解锁后才能导出笔记。导出前会等待已提交的笔记、书签和标签操作；导出文件未加密，且只能创建不存在的新文件，不会覆盖现有文件。生成或写入期间请求锁定会立即隐藏受保护文献，并取消和清理未完成的输出；如果清理失败，界面会提示文件路径。已完成的导出文件不会随文献锁定或删除而移除。
-- 手工分类名称、目录结构、厂商地址/模型等外层配置仍可见，磁盘原始 PDF 不会被修改或加密。加密时保留手工分类与保险库归属，移除加密范围外的自动推断分类关联，并清理无引用的自动分类。
-- 同一论文从所有分类入口共用加密状态。锁定会关闭相关标签页、撤销 Blob URL、清除相应字节缓存和界面内容，并丢弃迟到的读取、索引或 AI 结果。解锁密钥仅在当前会话保留。
-- 文献加密或删除时，同一 SQLite 事务清除对应公开向量缓存；私有向量仅驻留解锁会话，锁定后清除。
-- 一篇文献不能同时加入两个独立加密文件夹。加密目录的移动、合并或删除，以及将文献移出原加密范围，需要先解除相应加密；不会静默把文件降为明文。
-- `LibraryStorage` 仅预留可替换的存储接口、稳定文献 ID 和 revision 边界。当前未实现云同步、浏览器持久化或移动端界面。
-- PDF 阅读器当前不包含 OCR、PDF 内容编辑/写回、从 PDF 导出文本或图片和打印。批注 JSON 导出与笔记 PDF 导出均不修改原始 PDF。
-
-## 技术栈与结构
-
-- Bun、Vite、React 18、TypeScript、Vitest。
-- 书稿使用 Milkdown、CodeMirror 6 和 dnd-kit。预览与导出共享 unified、remark 和 rehype 渲染流程，使用 Shiki、KaTeX 和 Mermaid。PDF 在独立 Worker 中按需加载本地 Typst WebAssembly 编译器和字体，无需另外安装命令行工具。
-- Tauri v2、Rust、rusqlite/SQLite；桌面 AI HTTP 传输使用 reqwest/Tokio，流式回答通过 Tauri Channel 转发原始响应文本，SSE 分帧在前端解析。
-- `@react-pdf-viewer` 与 PDF.js 负责 PDF 阅读渲染；TypeScript 负责文献模型、索引、分类、加密和 AI 业务。
-
-```text
-src/
-  ai/            兼容客户端、桌面 HTTP/流式 Adapter、厂商凭据、信息补全与多轮问答
-  annotations/   书签、批注模型和状态处理
-  app/           桌面入口、工作区、Reader 与文献库的集成
-  cache/         PDF 字节与 Blob URL 生命周期
-  commands/      快捷键和命令注册
-  documents/     标签页、阅读进度和导航历史
-  library/       受管 PDF、元数据、全文索引、分类、加密、存储与文献库 UI
-  manuscripts/   Markdown 书架、目录、编辑、保存与 PDF、HTML 导出
-  persistence/   既有 typed persistence API 与 debounce 写入
-  platform/      原生选择器、目录导入、拖拽、Open With 和 Tauri bridge
-  preferences/   阅读器偏好和快捷键配置
-  reader/        阅读工作区、搜索、批注、会话恢复和实际阅读计时
-  settings/      阅读设置与 AI 厂商设置
-  tags/          文档及批注标签管理
-  viewer/        @react-pdf-viewer 隔离层与渲染代次保护
-  workspaces/    双 PDF 并排对比及其他专用工作区
-
-src-tauri/src/
-  db.rs              SQLite 初始化、既有数据与迁移
-  library_storage.rs 文献库状态、PDF BLOB、原子提交和 revision 校验
-  manuscript_files.rs 书稿文件、批量保存、图片及导出
-  notes_export.rs    笔记 PDF 的独占创建、分块写入和失败清理
-  ai_http.rs         桌面兼容 HTTP 请求、取消、限额和安全错误
-  knowledge_vectors.rs 文献范围校验、HNSW 召回与全文检索融合
-  knowledge_vectors/   Rust HNSW、图序列化、校验、恢复和内存缓存
-  file_commands.rs   PDF 读取、目录扫描和文件检查
-  lib.rs             命令注册与桌面集成
-  migrations/        SQLite 增量迁移，012_knowledge_hnsw.sql 为已有向量表增加图和校验摘要
-                     013_pdf_outline_overrides.sql 为旧版文档保存自定义 PDF 目录
+```bash
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  libwebkit2gtk-4.1-dev build-essential curl wget file \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev \
+  librsvg2-dev patchelf rpm
 ```
 
-## 开发环境
+## Installation
 
-需要 Bun、Rust toolchain 和 Tauri v2 所需系统依赖。
+### Prebuilt Release Packages
+
+Each tagged release publishes verified installers and a `SHA256SUMS` manifest on [GitHub Releases](https://github.com/AllenDEricDAlexander/SmartReader/releases):
+
+| Platform | Architecture | Release Artifact |
+| --- | --- | --- |
+| macOS (Apple Silicon) | `arm64` | `SmartReader_v<VERSION>_aarch64.dmg` |
+| macOS (Intel) | `x86_64` | `SmartReader_v<VERSION>_x86_64.dmg` |
+| Windows | `x86_64` | `SmartReader_v<VERSION>_windows_x64-setup.exe` |
+| Linux (Debian / Ubuntu) | `amd64` | `SmartReader_v<VERSION>_linux_amd64.deb` |
+| Linux (RHEL / Fedora) | `x86_64` | `SmartReader_v<VERSION>_linux_x86_64.rpm` |
+
+Verify a downloaded installer before opening it:
+
+```bash
+# macOS / Linux
+shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+> [!IMPORTANT]
+> Release macOS `.dmg` bundles use ad-hoc code signing without Apple Developer ID notarization. After dragging **SmartReader** to `/Applications`, if macOS Gatekeeper blocks the first launch, open **System Settings → Privacy & Security** and click **Open Anyway** ([Apple Support guide](https://support.apple.com/en-us/102445)).
+
+### Local macOS App Bundle Install
+
+To build a release `.app` from source, sign it ad-hoc, verify its bundle identifier and signature, and install it atomically to `/Applications/SmartReader.app`:
 
 ```bash
 bun install
+./scripts/build-install-macos.sh
+# Or install into a custom absolute path:
+./scripts/build-install-macos.sh --install-dir "$HOME/Applications"
 ```
 
-`postinstall` 会把 `pdfjs-dist` 的 worker、CMap 和标准字体复制到 `public/`，索引与阅读器均使用这些本地资源，支持离线读取采用标准中文字符映射的 PDF。已有依赖目录的工作区更新后，可运行 `bun run postinstall` 补齐资源再构建。
+## Configuration
 
-`bun install` 还会应用 `patches/@react-pdf-viewer%2Fcore@3.12.0.patch`：围绕当前可见页，动态预渲染前后各 20 页的实际画布和文字层，最多同时处理 3 页，优先可见区域和滚动方向前方。单页渲染较慢时，其余任务仍可继续准备窗口内的页面；已完成的页面进入视口时直接复用。快速滚动时，新可见页可抢占优先级最低的离屏任务；失效画布和文字层任务会取消，迟到的解析结果不会再启动渲染。补丁让开发和正式构建共用修复后的队列，正式产物仍由 Vite 压缩。升级 Viewer 时需重新核对补丁并运行 `src/viewer/pageRenderQueue.test.tsx`，其中覆盖真实页面组件的离屏渲染、并发上限、滚动复用、连续快速滚动和跳页。
+SmartReader stores runtime configuration locally inside the application—no `.env` file is required to run the desktop app.
+
+### In-App Settings
+
+| Area | Setting | Required | Default | Behavior |
+| --- | --- | --- | --- | --- |
+| **AI Providers** | Base URL | For AI chat | None | OpenAI-compatible HTTP(S) URL. Bare origins (e.g. `https://api.example.com`) auto-append `/v1`; custom path prefixes and full `/chat/completions` URLs are preserved as-is. |
+| **AI Providers** | Chat Models & API Key | For AI chat | Session-only key | Supports primary + multiple optional models per provider. API keys can be stored **Session only** (default), **Remember on this device** (plaintext in local SQLite—avoid on shared machines), or **Encrypted** (8+ character password). Changing a Base URL clears stored credentials. |
+| **Semantic Search** | Embedding Model & Base URL | For vector RAG | Falls back to FTS5 | Reuses the chat Base URL and key by default, or accepts a dedicated Embedding Base URL (including full `/embeddings` endpoints) and key. Use **Verify Embedding Model** to confirm access and vector dimension. |
+| **Vector Backend** | Local HNSW vs. Milvus REST v2 | No | Local Rust HNSW | Cloud vector mode connects to a user-provided Milvus REST v2 URL with a session-only token (`smartreader_knowledge_<dim>` collections), uploading only vectors, chunk IDs, and fingerprints—never raw paper text or encrypted papers. |
+| **Storage Location** | Custom Library Folder | No | OS Tauri AppData | **Settings → Cache → Choose Folder** migrates `smartreader.sqlite3` and tracked disk caches online after verification, recording the target path in `storage-location.json`. |
+| **Account (Optional)** | Browser Sign-In | No | Signed out | Optional 5-minute browser sign-in flow for profile/device management. Never uploads, syncs, or switches your local SQLite library. Refresh tokens use macOS Keychain on macOS and process memory on Windows/Linux. |
+
+### Development and QA Environment Variables
+
+| Variable | Default | Scope | Purpose |
+| --- | --- | --- | --- |
+| `SMARTREADER_INSTALL_DIR` | `/Applications` | `build-install-macos.sh` | Target directory for local macOS `.app` installation |
+| `SMARTREADER_QA_PORT` | `17861` | `scripts/qa/*` | Local loopback port for the mock OpenAI/Embedding/Milvus QA server |
+| `TAURI_ENV_DEBUG` | Unset | `vite.config.ts` | Disables minification and enables sourcemaps during debug Tauri builds |
+
+## Usage
+
+### 1. PDF Library, Custom Outlines, Comparison, and Notes Export
+
+- **Unified Table & Preview**: Recent files, Favorites, and Library share a consistent paginated table (`10 / 20 / 50` rows, page or full-filter selection, reading progress) paired with a side metadata preview pane that adapts to narrow desktop windows.
+- **Custom PDF Outlines**: Open **Outline → Edit Outline** in the reader to create an outline for PDFs lacking bookmarks, nest/reorder chapters, or apply **Batch Offset** (for example, `+2` from the selected chapter onward when printed page numbers differ from PDF page indices). Custom outlines never alter the original PDF and can be cleared or restored to the built-in outline at any time.
+- **Side-by-Side Comparison**: Open two PDFs side by side with independent navigation, zoom, and read-only annotation overlays. Locking an encrypted paper immediately clears its comparison pane.
+- **Standalone Notes Summary PDF**: Select one or multiple papers in Library (or Notes Management across both managed papers and legacy path documents) to export a structured summary PDF sorted by paper and page number—complete with highlights, underlines, colors, tags, quotes, timestamps, and bookmark notes. An offline CJK font (`Noto Sans SC`, ~6 MB) is embedded so exported notes remain searchable and copyable across PDF viewers.
+
+### 2. Markdown Manuscript Workbench
+
+Open **My Manuscripts** from the Home sidebar to create a new project, open an existing book folder, or edit a standalone `.md` file offline:
+
+| Format | Detection and Structure Rules |
+| --- | --- |
+| **GitBook** | Uses `README.md` and `SUMMARY.md` by default; honors `root`, `structure.readme`, and `structure.summary` in `.gitbook.yaml`, including groups, nested chapters, and relative links. |
+| **mdBook** | Reads book title and `[book].src` from `book.toml` (`src/SUMMARY.md` by default), supporting prefaces, parts, separators, nested chapters, drafts, and suffixes. |
+| **Plain Markdown** | Edits single `.md` files in place; folders without a summary display the filesystem hierarchy until you generate a summary or reorder chapters. |
+
+- Switch between **Edit**, **Source**, **Preview**, and **Split** modes (`⌘/Ctrl + F` searches across the entire book; chapters with YAML frontmatter, math, or extended directives open in Source mode automatically to preserve syntax).
+- Reordering or renaming chapters updates the summary without renaming underlying files on disk; auto-save (`⌘/Ctrl + S` for immediate save) halts and prompts to save a copy if external disk modifications are detected.
+- Export the full book, current chapter, or chapter subtree to **PDF** (cover, clickable TOC, PDF bookmarks, page numbers via offline Typst WASM) or **single-file HTML** (inlined local images, search, and chapter navigation).
+
+### 3. Multi-Provider AI Chat and Hybrid RAG
+
+- **Two Answering Modes**:
+  1. *Retrieve local papers with citations*: Queries selected accessible PDFs (or all unlocked papers), fuses Rust HNSW semantic recall with SQLite FTS5 keyword recall via RRF, deduplicates parent paragraphs, and attaches clickable page citations. Invalid citation tags hallucinated by a model are stripped cleanly with a notice rather than dropping the response.
+  2. *Direct model chat*: Talks directly to the configured model without retrieving local papers (automatically used and labeled when the library has no searchable documents).
+- **Session Organization**: Each conversation independently remembers its provider, model, document scope, mode, and unsent draft. Pin up to 10 conversations (reorderable via drag handle or `ArrowUp`/`ArrowDown` keys), organize chats into collapsible custom groups, search local titles/messages offline, and switch tabs with `Ctrl+Tab` / `Ctrl+Shift+Tab`.
+- **Resilient Streaming**: Responses stream over native Tauri Channels and auto-follow only near the bottom of the viewport. Canceling mid-stream leaves no partial turn in history. If a gateway rejects streaming with `400/404/405/406/422/501` or returns a non-SSE body, SmartReader automatically falls back once to a non-streaming request without retrying auth or rate-limit errors.
+
+## Data and Encryption Boundaries
+
+- **Atomic SQLite Storage**: By default, data lives in `smartreader.sqlite3` inside the OS Tauri AppData directory. Managed paper metadata and PDF BLOBs cross native binary IPC and commit in a single SQLite transaction with `revision` conflict protection (never silently overwriting newer edits). Legacy `desktop:` path records retain their identity, bookmarks, and reading positions.
+- **Folder Vault Scope**: Category encryption (`PBKDF2-SHA-256` + `AES-256-GCM`) encrypts managed PDF bytes, academic metadata, full-text indexes, reading progress, bookmarks, annotations, and AI chats referencing encrypted papers. Outer manual folder names, provider URLs/models, and unencrypted papers remain visible; original PDFs on disk are untouched.
+- **Strict Lock & Isolation Rules**:
+  - A paper shares a single encryption state across all category entries and cannot belong to two independent encrypted vaults simultaneously. Moving encrypted folders or moving papers out of an encrypted scope requires explicitly removing encryption first—papers are never silently downgraded to plaintext.
+  - Locking a vault closes open tabs, revokes `Blob` URLs, clears byte caches and session-only vectors, cancels/cleans any in-progress notes PDF export, and discards late async reads or AI responses.
+  - Note that "local" RAG describes where vectors are stored and searched: when querying an external AI or Embedding provider, relevant text chunks and questions are transmitted to the endpoints you configured. Encrypted papers never write vectors to persistent SQLite tables or remote Milvus collections.
+
+## Architecture and Project Structure
+
+```mermaid
+flowchart LR
+    subgraph UI["React 18 + TypeScript Workspaces"]
+        Home["Home, Library & Taxonomy"]
+        Reader["PDF Reader & Dual Compare (pdfjs-dist)"]
+        Books["Manuscript Workbench (Milkdown / CodeMirror / Typst WASM)"]
+        AI["AI Assistant & Hypergraph (OpenAI-Compatible + Hybrid RAG)"]
+    end
+
+    subgraph Core["Tauri v2 Native Core (Rust)"]
+        DB[("SQLite + FTS5 (smartreader.sqlite3)")]
+        HNSW["Pure Rust HNSW Vector Engine & Cache"]
+        FS["Safe File & Notes PDF I/O"]
+        HTTP["reqwest + Tokio Streaming HTTP"]
+    end
+
+    Disk[("Local Disk (Read-Only PDFs & UTF-8 Books)")]
+    Remote["User-Configured AI / Embedding / Milvus APIs"]
+
+    Home <-->|Binary IPC & Revision Check| DB
+    Reader <-->|Managed BLOB / Outline / Notes| DB
+    Reader -->|Read-Only Open| Disk
+    Books <-->|UTF-8 Read/Write & Guard| FS
+    FS <--> Disk
+    AI <-->|RRF Hybrid Recall| HNSW
+    HNSW <--> DB
+    AI <-->|Tauri Channel Stream| HTTP
+    HTTP <--> Remote
+```
+
+```text
+.
+├── src/
+│   ├── account/        # Optional browser sign-in, profile, and device session UI
+│   ├── ai/             # OpenAI-compatible client, streaming, conversation groups, hypergraph & hybrid RAG
+│   ├── annotations/    # Highlights, underlines, notes, bookmarks, and anchor serialization
+│   ├── app/            # Top-level desktop shell (ReaderApp), tab routing, and --sr-* theme tokens
+│   ├── cache/          # In-memory PDF byte cache and Blob URL lifecycle management
+│   ├── commands/       # Global command registry and keyboard shortcut conflict controller
+│   ├── components/     # Shared BookList table, BookListMenu portal menu, and pagination hooks
+│   ├── documents/      # Open tabs, reading progress, and navigation history
+│   ├── favorites/      # Favorite documents state and batch actions
+│   ├── home/           # Dashboard, sidebar navigation, recent/favorite/bookmark workspaces
+│   ├── library/        # Managed PDFs, metadata extraction, taxonomy, AES-GCM vaults & notes PDF export
+│   ├── manuscripts/    # GitBook / mdBook / Markdown workbench, Milkdown, CodeMirror & Typst/HTML export
+│   ├── persistence/    # Typed persistence adapters and debounced writers
+│   ├── platform/       # Native file dialogs, directory scanner, drag-and-drop, and Tauri bridges
+│   ├── preferences/    # Light / Dark / Eye-Care themes and startup preferences
+│   ├── reader/         # Reader workspace, drawers, custom outline editor, and active reading timer
+│   ├── search/         # Full-text tokenization and cross-paper inverted search helpers
+│   ├── settings/       # Reusable settings primitives, AI provider config, and storage migration UI
+│   ├── tags/           # Document and annotation tag management
+│   ├── viewer/         # pdfjs-dist isolation bridge, page preview cache, and selection markup menu
+│   └── workspaces/     # Side-by-side dual-PDF comparison workspace
+├── src-tauri/src/
+│   ├── account/            # Native auth flow and macOS Keychain / in-memory session storage
+│   ├── db.rs               # SQLite initialization and incremental migrations (001..013)
+│   ├── library_storage.rs  # Atomic paper + PDF BLOB transactions and revision enforcement
+│   ├── manuscript_files.rs # UTF-8 manuscript I/O, symlink checks, batch save, and export writers
+│   ├── notes_export.rs     # Exclusive file creation, chunked notes PDF writing, and failure cleanup
+│   ├── ai_http.rs          # Native AI HTTP/SSE channel streaming, cancellation, and error redaction
+│   ├── ai_usage.rs         # Local AI request and token usage persistence
+│   ├── knowledge_hypergraph.rs # Cross-paper concept hypergraph storage and queries
+│   ├── knowledge_vectors.rs    # Scope validation and HNSW + FTS5 RRF hybrid retrieval
+│   ├── knowledge_vectors/      # Pure Rust HNSW graph builder, serializer, checksums & 128 MiB cache
+│   ├── storage_location/       # Online SQLite backup, verification, and custom path switching
+│   ├── file_commands.rs        # Native PDF reading, recursive directory scan, and file inspection
+│   └── migrations/             # Append-only SQLite schema migrations
+└── scripts/
+    ├── build-install-macos.sh  # Local macOS .app build, ad-hoc signing, verification & install
+    └── qa/                     # Synthetic PDF generator, mock AI/Milvus server & end-to-end QA scripts
+```
+
+## Testing and Verification
+
+### Unit, Type, and Build Checks
 
 ```bash
-# 前端开发服务器（仅开发壳，不提供浏览器端本地文献库）
-bun run dev
-
-# Tauri 桌面开发模式
-bun run tauri
-
-# TypeScript 类型检查
+# TypeScript project-references typecheck
 bun run typecheck
 
-# 前端测试
+# Frontend unit & component test suite (Vitest + Testing Library)
 bun run test
 
-# 前端构建
+# Production frontend bundle verification
 bun run build
 
-# Rust 格式检查
+# Rust formatting check
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
-# Rust 测试
+# Rust native unit & SQLite/HNSW tests
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-桌面原生存储和 AI HTTP 调用应通过 `bun run tauri` 验证。仅打开 Vite 页面不等同于完成桌面功能验证。
+### Headless End-to-End and HNSW Benchmarks
 
-## macOS 本机打包安装
-
-确认已经执行过 `bun install`，然后运行：
+SmartReader includes self-contained QA scripts that require **no external AI API keys**:
 
 ```bash
-./scripts/build-install-macos.sh
+# 1. Native SQLite + Rust HNSW + FTS5 + Milvus fixture integration check (no running GUI needed)
+bun scripts/qa/verify-knowledge.ts
+
+# 2. Synthetic paper workflow verification (run mock-ai.mjs in a separate terminal first)
+python3 scripts/qa/create-papers.py /tmp/smartreader-qa-papers
+bun scripts/qa/mock-ai.mjs
+# In another terminal:
+bun scripts/qa/verify-workflow.ts /tmp/smartreader-qa-papers
+
+# 3. Deterministic HNSW recall, build time, and query latency benchmark
+cargo test --locked --release --manifest-path src-tauri/Cargo.toml --lib benchmark_hnsw -- --ignored --nocapture --test-threads=1
 ```
 
-脚本会构建并临时签名 macOS `.app`，安装或更新 `/Applications/SmartReader.app`，再校验应用标识、可执行文件和签名。可通过 `--install-dir <绝对路径>` 安装到其他目录。
+### Isolated Desktop GUI Verification
 
-## macOS DMG 分发
-
-在 macOS 上执行 `bun install` 后，可以打包供 Apple Silicon 和 Intel Mac 使用的通用 DMG。使用 Rustup 安装两个编译目标，再执行构建。
+To test desktop UI workflows without touching your personal `com.smartreader.app` database, build an isolated QA app bundle on macOS:
 
 ```bash
+bunx tauri build --debug --bundles app --config '{"identifier":"com.smartreader.qa20261011","productName":"SmartReader QA"}'
+open "src-tauri/target/debug/bundle/macos/SmartReader QA.app"
+```
+
+With `bun scripts/qa/mock-ai.mjs` running (override port via `SMARTREADER_QA_PORT`, default `17861`), configure the following mock endpoints in **SmartReader QA** (`qa-only-key` and `qa-cloud-token` are local-only dummy credentials):
+
+| Scenario | Base URL | Model / Token | API Key |
+| --- | --- | --- | --- |
+| Primary completion | `http://127.0.0.1:17861/v1` | `qa-primary` | `qa-only-key` |
+| Standard & streaming chat | `http://127.0.0.1:17861/v1` | `qa-chat` | `qa-only-key` |
+| Embedding model | `http://127.0.0.1:17861/v1` | `qa-embedding` | `qa-only-key` |
+| Custom path prefix | `http://127.0.0.1:17861/alt/v1` | `qa-secondary` | `qa-only-key` |
+| Rate-limit handling | `http://127.0.0.1:17861/v1` | `qa-rate-limit` | `qa-only-key` |
+| 5s delay & stream cancel | `http://127.0.0.1:17861/v1` | `qa-slow` | `qa-only-key` |
+| Long response auto-scroll | `http://127.0.0.1:17861/v1` | `qa-long` | `qa-only-key` |
+| Milvus REST v2 fixture | `http://127.0.0.1:17861/milvus` | Token: `qa-cloud-token` | — |
+
+> [!TIP]
+> With the synthetic papers imported, selecting `attention-study.pdf` and asking `What helps retain learned material overnight?` should cite **page 2**, whereas scoping the same question to `education-study.pdf` alone should report no matching passages. Headless scripts verify core logic and native bridges, while real desktop restarts and third-party AI/Milvus credentials must be validated separately.
+
+## Building and Packaging
+
+### macOS DMG (Apple Silicon, Intel, or Universal)
+
+```bash
+# Build DMG for the current Mac architecture (output in src-tauri/target/release/bundle/dmg/)
+bunx tauri build --bundles dmg
+
+# Build a Universal DMG supporting both Apple Silicon and Intel Macs
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 bunx tauri build --target universal-apple-darwin --bundles dmg
 ```
 
-将 `src-tauri/target/universal-apple-darwin/release/bundle/dmg/` 下的 `.dmg` 提供给接收方。若只需为当前 Mac 的架构打包，可运行 `bunx tauri build --bundles dmg`，产物在 `src-tauri/target/release/bundle/dmg/`。
+### Multi-Platform CI Releases
 
-Tauri 默认使用临时签名（ad hoc）签署 macOS 应用，无需 Apple 开发者账号。接收方打开 DMG 后，将 SmartReader 拖入「应用程序」。由于应用未经 Apple 公证，首次打开下载的应用时，macOS 可能会拦截。确认安装包来源可信后，接收方可以在「系统设置 → 隐私与安全性」中点按「仍要打开」。[Apple 官方说明](https://support.apple.com/zh-cn/102445)
+Pushing a semantic version tag matching `vMAJOR.MINOR.PATCH` (for example, `v0.3.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
 
-## 本地桌面复测
+1. Verifies that `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` all match the tag version.
+2. Builds and verifies `macos-arm64` (`.dmg`), `macos-intel` (`.dmg`), `windows-x64` (`-setup.exe`), and `linux-x64` (`.deb` and `.rpm`) installers.
+3. Generates `SHA256SUMS` and publishes all artifacts to GitHub Releases.
 
-以下复测使用项目已有的 Bun，并需 Python 3 生成合成论文；不需要真实厂商 API Key。
+## Compatibility and Limits
 
-```bash
-# 生成 4 份合成 PDF，其中 3 份内容唯一
-python3 scripts/qa/create-papers.py /tmp/smartreader-qa-papers
+| Boundary | Supported Scope / Limit |
+| --- | --- |
+| **Desktop Platforms** | macOS (`arm64`, `x86_64`), Windows (`x86_64`), Linux (`x86_64` `.deb` / `.rpm`) |
+| **PDF Import** | Max `128 MiB` per PDF; recursive directory import ignores symlinks; scanned PDFs without a text layer are stored and readable but not OCR-indexed |
+| **PDF Editing Scope** | Read-only original PDFs; no PDF page/text mutation, image extraction, OCR, or direct printing |
+| **Knowledge Vectors** | Up to `20,000` chunks and `8,388,608` float values per paper (and per private session batch); `128 MiB` resident LRU cache for decoded public HNSW graphs; `120s` chat request timeout |
+| **Markdown Manuscripts** | UTF-8 text only; up to `4 MiB` per text file, `2,000` text files / `32 MiB` total per book, `20 MiB` per image, `256 MiB` per export; no symlink traversal, external mdBook preprocessors, or remote image downloads |
 
-# 在单独终端启动兼容 API 测试服务
-bun scripts/qa/mock-ai.mjs
+## Security
 
-# 服务运行后，在另一终端验证无界面业务串联
-bun scripts/qa/verify-workflow.ts /tmp/smartreader-qa-papers
+Please **do not** disclose security vulnerabilities in public GitHub Issues. Review our threat model, data boundaries, and private reporting instructions in [SECURITY.md](SECURITY.md).
 
-# 构建独立 QA 标识的 macOS 应用包，隔离正式应用的数据目录
-bunx tauri build --debug --bundles app --config '{"identifier":"com.smartreader.qa20261011","productName":"SmartReader QA"}'
+## FAQ and Troubleshooting
 
-# 用户明确启动 QA 应用
-open "src-tauri/target/debug/bundle/macos/SmartReader QA.app"
-```
+### Why do file import and library storage fail when I open `http://localhost:1420` via `bun run dev`?
 
-`verify-workflow.ts` 使用真实 PDF.js、文献/AI 服务、加密及本机 HTTP，但存储是内存中的 `LibraryStorage`。它核对导入去重、分类、人工值、检索引用、加密和重建服务实例后的恢复；原生 SQLite/HTTP 另有 Rust 测试。这些结果不能替代真实桌面 UI 操作和应用退出后的重启验收。
+`bun run dev` launches only the Vite frontend server in a regular browser tab without the Tauri Rust backend. Always run `bun run tauri` to enable native filesystem dialogs, SQLite storage, and desktop AI HTTP channels.
 
-知识库另有独立联合复测，无需启动应用：
+### CJK characters fail to render or `pdf.worker.min.mjs` is missing after switching branches
 
-```bash
-bun scripts/qa/verify-knowledge.ts
-```
-
-脚本创建自己的临时 PDF 和 SQLite 文件，调用 Rust 测试桥中的实际原生存储、向量检索和 HTTP 传输，验证无关键词匹配问题的第 2 页语义命中、指定文件隔离、关闭连接后的持久化恢复、缺失和损坏的 HNSW 图自动重建、加密缓存清除、锁定/解锁、重建 AI 服务后完整云端索引复用、切回本地后的加密云向量清理，以及无文献时的直接对话。聊天、embedding 与 Milvus 使用本机协议夹具，请求经过原生端点白名单；脚本结束后关闭自己的服务并删除临时目录。它不证明真实阿里云、真实 Milvus 或 Tauri GUI 已通过验收。
-
-可用固定种子的合成向量验证 HNSW 的召回率、构图耗时和查询延迟。算法测试以穷举排名为参考，统计单篇图的召回率和延迟。原生测试另测 SQLite 写入、重开后的首次查询、热查询和私有会话构图。这两项测试均不含 PDF 解析、模型请求或界面通信。
+Re-sync the local `pdfjs-dist` worker, CMap files, and standard fonts into `public/`:
 
 ```bash
-cargo test --locked --release --manifest-path src-tauri/Cargo.toml --lib benchmark_hnsw -- --ignored --nocapture --test-threads=1
+bun run postinstall
 ```
 
-在 QA 程序的 AI 设置中使用以下测试配置；`qa-only-key` 是脚本内固定的假凭据，仅供本机复测。
+### My chat model works, but "Verify Embedding Model" returns `404` or fails
 
-| 配置 | Base URL | 模型 | API Key |
-| --- | --- | --- | --- |
-| 主配置 | `http://127.0.0.1:17861/v1` | `qa-primary` | `qa-only-key` |
-| 普通聊天与流式 | `http://127.0.0.1:17861/v1` | `qa-chat` | `qa-only-key` |
-| Embedding | `http://127.0.0.1:17861/v1` | `qa-embedding` | `qa-only-key` |
-| 另一兼容路径 | `http://127.0.0.1:17861/alt/v1` | `qa-secondary` | `qa-only-key` |
-| 限额错误 | `http://127.0.0.1:17861/v1` | `qa-rate-limit` | `qa-only-key` |
-| 延迟与取消 | `http://127.0.0.1:17861/v1` | `qa-slow` | `qa-only-key` |
-| 长回答与滚动 | `http://127.0.0.1:17861/v1` | `qa-long` | `qa-only-key` |
+Many dedicated chat endpoints do not host an `/embeddings` route under the same Base URL. Specify a separate **Embedding Base URL** (and re-enter the corresponding API key) in **Settings → AI Providers**. Leaving the Embedding model empty keeps offline FTS5 full-text search active.
 
-可通过 `SMARTREADER_QA_PORT` 改变服务端口。`qa-slow` 延迟 5 秒返回，适合测试取消；它不代表真实厂商超时。合成 PDF 的内容和 AI 回答均不是真实研究证据。结束后关闭 QA 窗口，并在服务终端按 Ctrl+C。
+### SmartReader refuses to open after migrating storage to an external drive that is unplugged
 
-测试 Milvus 路径时，使用 `http://127.0.0.1:17861/milvus` 和假令牌 `qa-cloud-token`。集合只存在于模拟服务进程内；保持服务运行并重启桌面应用，可检查云端索引复用。选择 `attention-study.pdf`，提问 `What helps retain learned material overnight?`，预期命中第 2 页；只选择 `education-study.pdf` 提问同题，预期报告无可用段落。该夹具支持分块 SSE、向量接口与集合指纹计数，不能代表真实 Milvus 部署验收。
+When you migrate storage in **Settings → Cache**, `storage-location.json` in the default AppData directory points to the migrated folder. SmartReader deliberately refuses to silently initialize an empty database when the target drive is unavailable—reconnect the drive and relaunch, or migrate back via **Restore Default Location** before disconnecting or downgrading.
 
-建议依次检查：导入四份文件仅出现三篇论文、命中页打开、补录预印本元数据、重启保留人工值、分类与批量操作、加密锁定各入口、错误密码、解锁、厂商切换、AI 自动分类和引用跳页。桌面环境必须已解锁，具体结果和未完成项记录在验收报告中。
+## Roadmap
 
-## 验证与设计文档
+- [x] Local SQLite research library with SHA-256 deduplication and FTS5 CJK/English search
+- [x] Non-destructive PDF annotations, custom PDF outline editor, dual-PDF comparison, and notes PDF export
+- [x] Folder-level `AES-256-GCM` encryption with immediate lock cleanup
+- [x] Pure Rust HNSW + FTS5 hybrid RAG, Milvus REST v2 vector mode, and knowledge hypergraph
+- [x] Offline GitBook / mdBook / Markdown workbench with Typst WASM PDF and single-file HTML export
+- [x] Automated macOS, Windows, and Linux release pipeline (`v0.3.0`)
+- [ ] Optional OCR pipeline for scanned PDFs lacking embedded text layers
+- [ ] Cross-device encrypted synchronization on top of the `LibraryStorage` revision boundary
 
-文档变更运行 `git diff --check`；前端变更运行 `bun run typecheck` 和相关测试；构建链路或原生变更补充 build、Rust 格式检查和测试。构建成功、组件测试成功与真实桌面验收分别记录，不互相替代。
+## Design and Validation Docs
 
-- [桌面文献库与 AI 实施计划](docs/superpowers/plans/2026-10-11-research-library-ai.md)
-- [桌面科研功能验收记录](docs/superpowers/reports/2026-10-11-desktop-research-validation.md)
-- [知识库语义检索实施计划](docs/superpowers/plans/2026-10-13-knowledge-vectors.md)
-- [知识库验证记录](docs/superpowers/reports/2026-10-13-knowledge-validation.md)
-- [原始 PDF 阅读器设计](docs/superpowers/specs/2026-06-15-smartreader-pdf-reader-design.md)
-- [原始实施计划](docs/superpowers/plans/2026-06-15-smartreader-pdf-reader.md)
-- [PDF 核心补全计划](docs/superpowers/plans/2026-06-16-smartreader-pdf-core-completion.md)
+- [Research Library & AI Implementation Plan](docs/superpowers/plans/2026-10-11-research-library-ai.md)
+- [Desktop Research Feature Validation Report](docs/superpowers/reports/2026-10-11-desktop-research-validation.md)
+- [Knowledge Base Semantic Search Plan](docs/superpowers/plans/2026-10-13-knowledge-vectors.md)
+- [Knowledge Base Validation Report](docs/superpowers/reports/2026-10-13-knowledge-validation.md)
+- [Original PDF Reader Design Spec](docs/superpowers/specs/2026-06-15-smartreader-pdf-reader-design.md)
+- [Original PDF Reader Implementation Plan](docs/superpowers/plans/2026-06-15-smartreader-pdf-reader.md)
+- [PDF Core Completion Plan](docs/superpowers/plans/2026-06-16-smartreader-pdf-core-completion.md)
 
-## 问题反馈与贡献
+## Contributing
 
-可以在 [GitHub Issues](https://github.com/AllenDEricDAlexander/SmartReader/issues) 提交问题或功能建议。请在报告中说明操作系统、应用版本和复现步骤，并先移除 API Key、个人路径及论文内容等敏感信息。
+Issues and Pull Requests are welcome! Before opening a large Pull Request, please open an Issue to align on scope and review [CONTRIBUTING.md](CONTRIBUTING.md) for environment setup, architectural invariants, three-theme UI conventions, and verification commands.
 
-准备贡献代码时，请先通过 Issue 讨论改动范围，并参照[开发环境](#开发环境)和[验证与设计文档](#验证与设计文档)中的命令完成本地检查。
+## Maintainers and Acknowledgments
 
-## 许可证
+### Maintainers
 
-当前仓库没有提供 `LICENSE` 文件，因此尚未声明软件的授权和再分发条件。使用或分发前，请先向项目维护者确认许可。
+- [@AllenDEricDAlexander](https://github.com/AllenDEricDAlexander) — Project creator & maintainer
+
+### Acknowledgments
+
+Built on top of open-source foundations including [Tauri](https://tauri.app/), [PDF.js](https://mozilla.github.io/pdf.js/), [SQLite](https://www.sqlite.org/) / [rusqlite](https://github.com/rusqlite/rusqlite), [Milkdown](https://milkdown.dev/), [CodeMirror 6](https://codemirror.net/), and [Typst](https://typst.app/).
+
+## License
+
+SmartReader source code is licensed under the [MIT License](LICENSE).
+
+Bundled offline fonts retain their respective upstream open licenses (distributed under `licenses/` in packaged builds):
+
+- **Noto Sans SC** ([`OFL-NotoSansSC.txt`](src/library/assets/OFL-NotoSansSC.txt)) — SIL Open Font License 1.1
+- **JetBrains Mono** ([`OFL-JetBrainsMono.txt`](src/manuscripts/pdf/assets/OFL-JetBrainsMono.txt)) — SIL Open Font License 1.1
+- **New Computer Modern Math** ([`NOTICE-NewCM.txt`](src/manuscripts/pdf/assets/NOTICE-NewCM.txt)) — GUST Font License
