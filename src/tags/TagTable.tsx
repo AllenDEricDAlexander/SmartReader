@@ -1,4 +1,5 @@
 import {ChevronLeft, ChevronRight, GitMerge, Pencil, Trash2} from 'lucide-react';
+import {formatDateTime} from '../home/homeDisplayUtils';
 import type {TagDashboardTagRow} from './tagModels';
 
 type TagTableProps = {
@@ -46,7 +47,7 @@ export function TagTable({
                         </button>
                         <span>{tag.usageCount}</span>
                         <span>{tag.documentCount}</span>
-                        <span>{tag.recentUsedAt ?? '暂无'}</span>
+                        <span>{tag.recentUsedAt ? formatDateTime(tag.recentUsedAt) : '暂无'}</span>
                         <span>{tag.description}</span>
                         <div className="tag-table-actions">
                             <button type="button" aria-label={`编辑 ${tag.name}`} onClick={() => onEdit(tag)}><Pencil
@@ -61,12 +62,12 @@ export function TagTable({
             </div>
             <footer className="tag-dashboard-pagination">
                 <span>共 {totalCount} 条记录</span>
-                <button type="button" disabled={page <= 1} onClick={() => onPageChange(page - 1)}><ChevronLeft
+                <button type="button" aria-label="上一页" disabled={page <= 1} onClick={() => onPageChange(page - 1)}><ChevronLeft
                     size={15}/></button>
                 <strong>{page}</strong>
                 <span>/</span>
                 <strong>{totalPages}</strong>
-                <button type="button" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}><ChevronRight
+                <button type="button" aria-label="下一页" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}><ChevronRight
                     size={15}/></button>
                 <span>10 条/页</span>
             </footer>

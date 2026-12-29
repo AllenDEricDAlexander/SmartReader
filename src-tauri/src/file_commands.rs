@@ -436,7 +436,7 @@ mod tests {
         let paths = list_desktop_pdfs(dir.to_string_lossy().into_owned()).expect("enumerate");
         assert_eq!(paths.len(), 2);
         assert!(paths[0].ends_with("a.PDF"));
-        assert!(paths[1].ends_with("nested/b.pdf"));
+        assert!(Path::new(&paths[1]).ends_with(Path::new("nested").join("b.pdf")));
         fs::remove_dir_all(dir).expect("remove fixture");
     }
 

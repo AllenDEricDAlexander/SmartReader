@@ -39,6 +39,19 @@ export type PersistedReaderSession = {
     tabs: PersistedSessionTab[];
 };
 
+/** Preorder, with top-level entries at depth 0. A group has no target page. */
+export type PersistedPdfOutlineItem = {
+    title: string;
+    page: number | null;
+    depth: number;
+};
+
+export type PdfOutlinePersistence = {
+    /** null selects the embedded outline. An empty list deliberately hides it. */
+    loadPdfOutlineOverride(documentKey: string): Promise<PersistedPdfOutlineItem[] | null>;
+    savePdfOutlineOverride(documentKey: string, items: PersistedPdfOutlineItem[] | null): Promise<void>;
+};
+
 export type PersistedBookmark = {
     id: number | null;
     documentKey: string;
@@ -109,7 +122,7 @@ export type CacheStats = {
     fileCount: number;
 };
 
-export type CorePersistenceApi = {
+export type CorePersistenceApi = PdfOutlinePersistence & {
     /** Wait for reader changes already submitted to the persistence adapter. */
     flushPendingWrites?(): Promise<void>;
     getDocument?(documentKey: string): Promise<PersistedDocument | null>;
@@ -172,6 +185,12 @@ export function createPersistenceApi(invoke: Invoke = tauriInvoke): PersistenceA
         },
         loadReaderSession() {
             return invoke<PersistedReaderSession | null>('load_reader_session');
+        },
+        loadPdfOutlineOverride(documentKey) {
+            return invoke<PersistedPdfOutlineItem[] | null>('load_pdf_outline_override', {documentKey});
+        },
+        savePdfOutlineOverride(documentKey, items) {
+            return invoke<void>('save_pdf_outline_override', {documentKey, items});
         },
         saveBookmark(bookmark) {
             return invoke<PersistedBookmark>('save_bookmark', {bookmark});

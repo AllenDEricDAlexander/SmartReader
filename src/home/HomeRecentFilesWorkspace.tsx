@@ -1,4 +1,4 @@
-import {FileText, Grid2X2, List, Search, Star, Tags, Trash2,} from 'lucide-react';
+import {FileText, Grid2X2, List, Search, Star, Tags,} from 'lucide-react';
 import {type ChangeEvent, type CSSProperties, useEffect, useMemo, useState,} from 'react';
 import type {PersistedDocument} from '../persistence/persistenceApi';
 import {BookList} from '../components/book-list/BookList';
@@ -7,6 +7,7 @@ import {type BookSourceFilter, documentBookItem, matchesBookSource} from '../com
 import {useBookListPagination} from '../components/book-list/useBookListPagination';
 import type {Paper} from '../library/libraryModels';
 import type {Tag} from '../tags/tagModels';
+import {HomeActionNotice} from './HomeActionNotice';
 import {formatDateTime, formatProgressPercent, getDirectoryPath} from './homeDisplayUtils';
 import {
     buildRecentActivityItems,
@@ -304,14 +305,8 @@ export function HomeRecentFilesWorkspace({
                 <Star size={16} fill={favorite ? 'currentColor' : 'none'}/>
             </button>
             <BookListMenu name={document.displayName} actions={[
-                {label: '打开', onSelect: () => onReopenDocument(document)},
-                {
-                    label: favorite ? '取消收藏' : '收藏',
-                    onSelect: () => onToggleFavorite(document.documentKey, !favorite)
-                },
                 {label: '定位文件', onSelect: () => onLocateFile(document)},
-                {label: '管理标签', onSelect: () => onOpenTags?.()},
-                {label: '从最近记录移除', onSelect: () => removeDocuments([document])},
+                {label: '从最近记录移除', danger: true, onSelect: () => removeDocuments([document])},
             ]}/>
         </div>;
     };
@@ -397,38 +392,23 @@ export function HomeRecentFilesWorkspace({
             : `将 ${selectedDocuments.length} 个文件移出最近列表，不会删除文件本体。`;
 
         return (
-            <div className="tag-dialog-backdrop">
-                <div className="tag-dialog recent-confirm-dialog" role="dialog" aria-labelledby="recent-dialog-title">
-                    <header>
-                        <h2 id="recent-dialog-title">{title}</h2>
-                    </header>
-                    <p>{message}</p>
-                    <footer>
-                        <button
-                            type="button"
-                            className="secondary-button"
-                            onClick={() => setConfirmDialog(null)}
-                        >
-                            取消
-                        </button>
-                        <button
-                            type="button"
-                            className="secondary-button danger"
-                            onClick={() => {
-                                if (clearHistory) {
-                                    void onClearRecentDocuments?.();
-                                    setSelectedDocumentKeys(new Set());
-                                } else {
-                                    removeDocuments(selectedDocuments);
-                                }
-                                setConfirmDialog(null);
-                            }}
-                        >
-                            {clearHistory ? '确认清空' : '确认移出'}
-                        </button>
-                    </footer>
-                </div>
-            </div>
+            <HomeActionNotice
+                title={title}
+                message={message}
+                cancelLabel="取消"
+                confirmLabel={clearHistory ? '确认清空' : '确认移出'}
+                tone="danger"
+                onClose={() => setConfirmDialog(null)}
+                onConfirm={() => {
+                    if (clearHistory) {
+                        void onClearRecentDocuments?.();
+                        setSelectedDocumentKeys(new Set());
+                    } else {
+                        removeDocuments(selectedDocuments);
+                    }
+                    setConfirmDialog(null);
+                }}
+            />
         );
     };
 
@@ -436,7 +416,6 @@ export function HomeRecentFilesWorkspace({
         <section className="home-panel recent-workspace" aria-labelledby="recent-workspace-title">
             <div className="section-heading horizontal recent-workspace-heading">
                 <div>
-                    <p>文档管理</p>
                     <h2 id="recent-workspace-title">最近文件</h2>
                     <span>查看、筛选并继续阅读最近打开过的本地 PDF。</span>
                 </div>
@@ -640,24 +619,6 @@ export function HomeRecentFilesWorkspace({
                             ) : (
                                 <p className="recent-aside-empty">暂无最近活动</p>
                             )}
-                        </section>
-                        <section>
-                            <h3>快速操作</h3>
-                            <button type="button" className="secondary-button" onClick={() => void onOpenPdf()}>
-                                打开本地 PDF
-                            </button>
-                            <button type="button" className="secondary-button" onClick={() => onOpenTags?.()}>
-                                管理标签
-                            </button>
-                            <button
-                                type="button"
-                                className="secondary-button danger"
-                                aria-label="快速清空历史记录"
-                                onClick={() => setConfirmDialog('clear')}
-                            >
-                                <Trash2 size={15}/>
-                                清空历史记录
-                            </button>
                         </section>
                         <section>
                             <h3>本地统计</h3>

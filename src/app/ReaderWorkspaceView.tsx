@@ -18,6 +18,7 @@ import {ReaderStatusBar} from '../reader/ReaderStatusBar';
 import {ReaderToolbar} from '../reader/ReaderToolbar';
 import {ReaderWorkspace} from '../reader/ReaderWorkspace';
 import {PdfOutlineDrawer} from '../reader/PdfOutlineDrawer';
+import type {ReaderOutline} from '../reader/hooks/useReaderOutline';
 import type {ViewerActions} from '../viewer/viewerController';
 import type {ViewerDocumentInfo, ViewerSearchState,} from '../viewer/viewerTypes';
 import type {SettingsSection} from '../settings/SettingsWorkspace';
@@ -33,6 +34,7 @@ type ReaderWorkspaceViewProps = {
     pageInput: string;
     searchState: ViewerSearchState;
     documentInfo: ViewerDocumentInfo | null;
+    outline?: ReaderOutline;
     documentRecord: PersistedDocument | null;
     searchInputRef: RefObject<HTMLInputElement>;
     searchText: string;
@@ -71,6 +73,7 @@ export function ReaderWorkspaceView({
                                         pageInput,
                                         searchState,
                                         documentInfo,
+                                        outline,
                                         documentRecord,
                                         searchInputRef,
                                         searchText,
@@ -124,7 +127,10 @@ export function ReaderWorkspaceView({
                     sidebarOpen={sidebarOpen}
                     outlineOpen={outlineVisible}
                     outlineButtonRef={outlineButton}
-                    onToggleOutline={() => setOutlineOpen((open) => !open)}
+                    onToggleOutline={() => {
+                        if (!outlineOpen) outline?.load();
+                        setOutlineOpen(open => !open);
+                    }}
                     documentInfoOpen={documentInfoOpen}
                     documentInfoButtonRef={documentInfoButton}
                     onToggleDocumentInfo={() => {
@@ -164,6 +170,8 @@ export function ReaderWorkspaceView({
                     items={activeDocumentInfo?.outline}
                     error={activeDocumentInfo?.outlineError}
                     currentPage={activeSession.page}
+                    pageCount={activeDocumentInfo?.pageCount ?? activeSession.totalPages}
+                    outline={outline}
                     onJumpToPage={jumpToActiveDocumentPage}
                     onClose={() => {
                         setOutlineOpen(false);

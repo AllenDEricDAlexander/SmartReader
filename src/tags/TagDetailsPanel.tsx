@@ -1,5 +1,6 @@
 import {Lightbulb, Pencil, X} from 'lucide-react';
 import {BookList} from '../components/book-list/BookList';
+import {formatDateTime} from '../home/homeDisplayUtils';
 import type {TagDashboardDetail, TagDashboardRecommendation} from './tagModels';
 
 type TagDetailsPanelProps = {
@@ -42,11 +43,11 @@ export function TagDetailsPanel({
                             </div>
                             <div>
                                 <dt>最近使用</dt>
-                                <dd>{detail.tag.recentUsedAt ?? '暂无'}</dd>
+                                <dd>{detail.tag.recentUsedAt ? formatDateTime(detail.tag.recentUsedAt) : '暂无'}</dd>
                             </div>
                             <div>
                                 <dt>创建时间</dt>
-                                <dd>{detail.tag.createdAt}</dd>
+                                <dd>{formatDateTime(detail.tag.createdAt)}</dd>
                             </div>
                         </dl>
                         <p>{detail.tag.description}</p>
@@ -80,7 +81,7 @@ export function TagDetailsPanel({
                         <div className="tag-detail-card-heading"><h3>最近活动</h3></div>
                         {detail.activities.length > 0 ? detail.activities.map((activity) => (
                             <div key={activity.id} className="tag-activity-row">
-                                <span>{activity.createdAt}</span>
+                                <span>{formatDateTime(activity.createdAt)}</span>
                                 <strong>{activity.targetLabel ?? activity.action}</strong>
                             </div>
                         )) : <p className="tag-dashboard-empty">暂无活动记录</p>}

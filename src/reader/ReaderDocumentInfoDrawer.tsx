@@ -42,7 +42,7 @@ export function ReaderDocumentInfoDrawer({
     return (
         <ReaderDrawer id="reader-document-info" title="文献信息" icon={<FileText size={16} aria-hidden="true"/>}
                       onClose={onClose}>
-            {paper && research ? <PaperPreview paper={paper} showHeader={false}
+            {paper && research ? <PaperPreview paper={paper} showHeader={false} showAnnotations={false}
                                                fieldUsage={libraryView.snapshot.preferences.fieldUsage}
                                                onEdit={() => setEditingId(paper.id)} onOpenPage={onJumpToPage}
                                                onToggleFavorite={() => research.library.updatePaper(paper.id, {favorite: !paper.favorite})}
@@ -71,10 +71,7 @@ export function ReaderDocumentInfoDrawer({
                         </div>
                         <div>
                             <dt>页数</dt>
-                            <dd>
-                                {activeSession.page}
-                                {activeSession.totalPages ? ` / ${activeSession.totalPages}` : ''}
-                            </dd>
+                            <dd>{documentInfo?.pageCount ?? activeSession.totalPages ?? '未知'}</dd>
                         </div>
                         {/* Embedded metadata is optional, so each entry only appears when the
               document actually carries it rather than showing empty rows. */}
@@ -96,14 +93,6 @@ export function ReaderDocumentInfoDrawer({
                                 <dd title={documentInfo.keywords}>{documentInfo.keywords}</dd>
                             </div>
                         ) : null}
-                        <div>
-                            <dt>缩放</dt>
-                            <dd>{Math.round(activeSession.zoom * 100)}%</dd>
-                        </div>
-                        <div>
-                            <dt>进度</dt>
-                            <dd>{Math.round(activeSession.progress * 100)}%</dd>
-                        </div>
                     </dl>
                     <button
                         type="button"

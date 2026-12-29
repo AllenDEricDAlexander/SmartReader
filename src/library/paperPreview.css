@@ -37,6 +37,12 @@
     background: transparent;
 }
 
+.paper-preview-header button[aria-pressed="true"] {
+    background: var(--sr-primary-soft);
+    border-color: var(--sr-primary-border);
+    color: var(--sr-primary-text);
+}
+
 .paper-preview-body {
     overflow: auto;
     min-height: 0;
@@ -140,6 +146,10 @@
     white-space: pre-wrap;
 }
 
+.paper-preview-field.is-empty .paper-preview-field-value {
+    color: var(--sr-text-faint);
+}
+
 .paper-preview-field.expanded .paper-preview-field-value {
     display: block;
 }
@@ -199,7 +209,7 @@
     position: fixed;
     inset: 0;
     z-index: 300;
-    background: rgba(15, 23, 42, .34);
+    background: var(--sr-backdrop);
     backdrop-filter: blur(6px);
     display: grid;
     place-items: center;
@@ -249,6 +259,7 @@
 
 .library-dialog label {
     display: grid;
+    align-content: start;
     gap: 6px;
     font-size: 12px;
     margin-bottom: 12px;
@@ -284,6 +295,7 @@
 .paper-metadata-form {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
     gap: 2px 16px;
 }
 

@@ -390,11 +390,19 @@ describe('HomeRecentFilesWorkspace', () => {
         expect(listedNames()).toEqual(['Alpha Notes.pdf']);
     });
 
-    it('clears recent history after confirmation', () => {
+    it('clears recent history after confirmation and restores focus on Escape', () => {
         const props = renderWorkspace();
 
-        fireEvent.click(screen.getByRole('button', {name: '清空历史记录'}));
-        expect(screen.getByRole('dialog', {name: '清空历史记录'})).toBeInTheDocument();
+        const clearButton = screen.getByRole('button', {name: '清空历史记录'});
+        clearButton.focus();
+        fireEvent.click(clearButton);
+        const dialog = screen.getByRole('dialog', {name: '清空历史记录'});
+        expect(dialog).toBeInTheDocument();
+        fireEvent.keyDown(dialog, {key: 'Escape'});
+        expect(screen.queryByRole('dialog', {name: '清空历史记录'})).not.toBeInTheDocument();
+        expect(clearButton).toHaveFocus();
+
+        fireEvent.click(clearButton);
         fireEvent.click(screen.getByRole('button', {name: '确认清空'}));
 
         expect(props.onClearRecentDocuments).toHaveBeenCalledTimes(1);

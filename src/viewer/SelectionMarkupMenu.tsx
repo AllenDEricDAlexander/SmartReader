@@ -126,11 +126,11 @@ export function SelectionMarkupMenu({
             <div className="selection-markup-actions">
                 <button type="button" className="selection-style" title="高亮" aria-label="高亮"
                         aria-pressed={style && style === 'highlight'} disabled={disabled} onClick={() => applyStyle('highlight')}>
-                    <Highlighter size={16}/>{existing && '高亮'}
+                    <Highlighter size={16}/>
                 </button>
                 <button type="button" className="selection-style" title="下划线" aria-label="下划线"
                         aria-pressed={style && style === 'underline'} disabled={disabled} onClick={() => applyStyle('underline')}>
-                    <Underline size={16}/>{existing && '下划线'}
+                    <Underline size={16}/>
                 </button>
                 {existing && onOpenNote ? (
                     <button type="button" className="selection-write-note" onClick={() => onOpenNote(annotationKey(existing))}>
@@ -152,9 +152,6 @@ export function SelectionMarkupMenu({
                         <Trash2 size={15}/>
                     </button>
                 )}
-                <button type="button" aria-label={existing ? '关闭标记工具' : '取消标注'} title="关闭 (Esc)" onClick={onDismiss}>
-                    <X size={15}/>
-                </button>
             </div>
             {confirmDelete && editor?.remove && (
                 <div className="selection-delete-confirm" role="group" aria-label={deletePrompt}>

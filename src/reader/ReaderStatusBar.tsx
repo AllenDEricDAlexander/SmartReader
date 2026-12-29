@@ -22,12 +22,9 @@ export function ReaderStatusBar({activeSession, controller}: ReaderStatusBarProp
                 <span className="status-pill">{sourceLabel}</span>
                 <span>{progressLabel}</span>
                 <span>{pageLabel}</span>
-                {activeSession?.source.kind === 'desktop-path' || activeSession?.source.kind === 'library' ? (
-                    <span className="status-ok">阅读进度已自动保存</span>
-                ) : activeSession ? (
+                {activeSession && activeSession.source.kind !== 'desktop-path' && activeSession.source.kind !== 'library' ? (
                     <span>浏览器打开不跨重启恢复</span>
                 ) : null}
-                <span className="shortcut-hint">⌘/Ctrl+F 搜索 · ⌘/Ctrl+D 书签 · 选中文本可添加高亮</span>
             </div>
             <ViewControls
                 key={activeSession?.id}

@@ -138,11 +138,10 @@ export function BookmarkToolbar({
             </label>
             <button
                 type="button"
-                aria-label="重置筛选条件"
                 disabled={!filtering}
                 onClick={onClearFilters}
             >
-                清除筛选
+                重置筛选
             </button>
 
             <div className="bookmark-management-density" aria-label="列表密度">

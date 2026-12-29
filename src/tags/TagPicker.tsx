@@ -13,7 +13,7 @@ export function TagPicker({tags, selectedTagIds, disabled, onToggleTag}: TagPick
     }
 
     return (
-        <div className="tag-picker" aria-label="Annotation tags">
+        <div className="tag-picker" aria-label="批注标签">
             {tags.map((tag) => {
                 const selected = selectedTagIds.includes(tag.id);
 

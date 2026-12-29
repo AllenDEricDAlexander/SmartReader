@@ -1,5 +1,6 @@
 import {type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useState} from 'react';
 import {AlertCircle, Loader2, RotateCcw} from 'lucide-react';
+import {HomeActionNotice} from '../home/HomeActionNotice';
 import type {PersistenceApi} from '../persistence/persistenceApi';
 import type {Tag, TagDashboard, TagDashboardTagRow} from './tagModels';
 import {TagCreateEditDialog} from './TagCreateEditDialog';
@@ -41,6 +42,7 @@ export function TagManager({
     const [page, setPage] = useState(1);
     const [dialogMode, setDialogMode] = useState<'create' | 'edit' | 'merge' | null>(null);
     const [dialogTag, setDialogTag] = useState<TagDashboardTagRow | null>(null);
+    const [pendingDeleteTag, setPendingDeleteTag] = useState<TagDashboardTagRow | null>(null);
     const [saving, setSaving] = useState(false);
     const [mutationError, setMutationError] = useState<string | null>(null);
     const pageSize = 10;
@@ -131,6 +133,7 @@ export function TagManager({
                             query={query}
                             color={color}
                             sortKey={sortKey}
+                            filtering={Boolean(query.trim()) || color !== 'all' || sortKey !== 'usage'}
                             onQueryChange={(value) => {
                                 setQuery(value);
                                 setPage(1);
@@ -169,14 +172,7 @@ export function TagManager({
                             onSelectTag={setSelectedTagId}
                             onEdit={(tag) => openDialog('edit', tag)}
                             onMerge={(tag) => openDialog('merge', tag)}
-                            onDelete={(tag) => void runMutation(async () => {
-                                if (!window.confirm(`删除标签“${tag.name}”？`)) {
-                                    return;
-                                }
-                                await persistence.deleteTag(tag.id);
-                                onTagsChange((current) => current.filter((item) => item.id !== tag.id));
-                                setSelectedTagId(null);
-                            })}
+                            onDelete={(tag) => setPendingDeleteTag(tag)}
                         />
                     </div>
                 ) : null}
@@ -227,6 +223,26 @@ export function TagManager({
                     setSelectedTagId(mergedTag.id);
                 })}
             />
+            {pendingDeleteTag ? (
+                <HomeActionNotice
+                    title="删除标签"
+                    message={`确定删除标签“${pendingDeleteTag.name}”吗？关联文献与批注上的该标签将一并移除。`}
+                    cancelLabel="取消"
+                    confirmLabel="确认删除"
+                    tone="danger"
+                    busy={saving}
+                    onClose={() => setPendingDeleteTag(null)}
+                    onConfirm={() => {
+                        const target = pendingDeleteTag;
+                        void runMutation(async () => {
+                            await persistence.deleteTag(target.id);
+                            onTagsChange((current) => current.filter((item) => item.id !== target.id));
+                            setSelectedTagId((current) => (current === target.id ? null : current));
+                            setPendingDeleteTag(null);
+                        });
+                    }}
+                />
+            ) : null}
         </section>
     );
 }

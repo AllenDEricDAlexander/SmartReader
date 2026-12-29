@@ -252,17 +252,27 @@
     font-size: 11px;
 }
 
-.ai-knowledge-disclosure > summary::after {
-    content: "›";
+.ai-knowledge-chevron,
+.ai-disclosure-chevron {
     flex: 0 0 auto;
-    font-size: 16px;
-    line-height: 1;
-    transform: rotate(0);
-    transition: transform 120ms ease;
+    color: var(--sr-text-muted);
+    transition: transform 140ms var(--sr-ease-out, ease);
 }
 
-.ai-knowledge-disclosure[open] > summary::after {
+.ai-knowledge-disclosure[open] > summary .ai-knowledge-chevron {
+    transform: rotate(180deg);
+}
+
+:is(.ai-sources-panel, .ai-knowledge-removed)[open] > summary .ai-disclosure-chevron {
     transform: rotate(90deg);
+}
+
+:is(.ai-knowledge-disclosure, .ai-sources-panel, .ai-knowledge-removed) > summary {
+    list-style: none;
+}
+
+:is(.ai-knowledge-disclosure, .ai-sources-panel, .ai-knowledge-removed) > summary::-webkit-details-marker {
+    display: none;
 }
 
 .ai-history-tip {
@@ -285,7 +295,6 @@
     align-items: center;
     min-width: 0;
     border: 1px solid transparent;
-    border-left: 3px solid transparent;
     border-radius: 10px;
     background: var(--sr-surface);
     box-shadow: var(--sr-shadow-xs);
@@ -298,7 +307,6 @@
 
 .ai-history-list > li.is-active {
     border-color: var(--sr-primary-border, var(--sr-primary));
-    border-left-color: var(--sr-primary);
     background: var(--sr-primary-soft);
     box-shadow: none;
 }
@@ -519,7 +527,7 @@
         z-index: 6;
         width: min(280px, 90%);
         padding: 12px;
-        box-shadow: 10px 0 25px rgb(0 0 0 / 16%);
+        box-shadow: var(--sr-shadow-lg);
     }
 
     .ai-history-panel[data-open="true"] {
@@ -528,9 +536,9 @@
 
     .ai-history-close {
         display: inline-flex;
-        align-self: flex-end;
         min-width: 30px;
         min-height: 30px;
+        padding: 0;
     }
 
     .ai-history-backdrop {
@@ -538,7 +546,7 @@
         position: absolute;
         inset: 0;
         z-index: 5;
-        background: rgb(0 0 0 / 24%);
+        background: var(--sr-backdrop);
     }
 }
 
@@ -978,10 +986,10 @@
     max-height: min(360px, 34cqh);
     overflow: auto;
     overscroll-behavior: contain;
-    border: 1px solid var(--sr-border);
+    border: 1px solid var(--sr-border-strong);
     border-radius: 10px;
-    background: var(--sr-surface);
-    box-shadow: 0 10px 30px rgb(0 0 0 / 18%);
+    background: var(--sr-surface-elevated, var(--sr-surface));
+    box-shadow: var(--sr-shadow-md);
 }
 
 .ai-knowledge-heading {

@@ -8,11 +8,12 @@ export type BookListMenuAction = {
     disabled?: boolean;
     checked?: boolean;
     keepOpen?: boolean;
+    danger?: boolean;
     onSelect(): void | Promise<void>;
 };
 
-export function BookListMenu({name, actions, disabled = false, triggerLabel, icon}: {
-    name: string; actions: BookListMenuAction[]; disabled?: boolean; triggerLabel?: string; icon?: ReactNode;
+export function BookListMenu({name, actions, disabled = false, triggerLabel, menuLabel, icon}: {
+    name: string; actions: BookListMenuAction[]; disabled?: boolean; triggerLabel?: string; menuLabel?: string; icon?: ReactNode;
 }) {
     const [open, setOpen] = useState(false);
     const [position, setPosition] = useState({top: 0, left: 0});
@@ -79,9 +80,10 @@ export function BookListMenu({name, actions, disabled = false, triggerLabel, ico
                 onClick={() => setOpen((current) => !current)}>
             {icon ?? <MoreVertical size={16}/>}
         </button>
-        {open ? createPortal(<div ref={menu} className="book-list-menu" role="menu" onKeyDown={onKeyDown}
+        {open ? createPortal(<div ref={menu} className="book-list-menu" role="menu" aria-label={menuLabel} onKeyDown={onKeyDown}
                                   style={position}>
             {actions.map((action, index) => <button key={`${action.label}:${index}`} type="button"
+                                                    className={action.danger ? 'danger' : undefined}
                                                     role={action.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
                                                     aria-label={action.ariaLabel} aria-checked={action.checked}
                                                     disabled={action.disabled}

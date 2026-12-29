@@ -2,60 +2,12 @@
     --note-inset: 16px;
     --note-serif: "Songti SC", STSong, "Noto Serif CJK SC", serif;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     flex: 0 1 clamp(248px, 27vw, 334px);
     min-width: 218px;
     border-right: 1px solid var(--sr-border);
     container: notes / inline-size;
     font-size: 13px;
-}
-
-:root[data-theme="light"] :is(.reader-left-panel, .reader-tabs, .reader-toolbar) {
-    --sr-text-muted: #53637a;
-}
-
-:root[data-theme="dark"] .reader-left-panel {
-    --sr-text-muted: #afbed3;
-    --sr-primary-fill: #2563d9;
-}
-
-:root[data-theme="eye-care"] .reader-left-panel {
-    --sr-text-muted: #365640;
-}
-
-.reading-progress {
-    display: grid;
-    align-items: center;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 10px;
-    padding: 17px var(--note-inset) 8px;
-}
-
-.reading-progress strong {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 14px;
-    font-weight: 600;
-}
-
-.reading-progress > span {
-    color: var(--sr-text-muted);
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-}
-
-.reading-progress > div {
-    grid-column: 1 / -1;
-    border-radius: 4px;
-    background: var(--sr-border);
-}
-
-.reading-progress > div > span {
-    display: block;
-    height: 4px;
-    border-radius: inherit;
-    background: var(--sr-primary);
 }
 
 .annotation-panel {
@@ -74,7 +26,8 @@
 .annotation-nav {
     justify-content: space-between;
     position: relative;
-    margin-inline: var(--note-inset);
+    min-height: 49px;
+    padding-inline: var(--note-inset);
     border-bottom: 1px solid var(--sr-border);
 }
 

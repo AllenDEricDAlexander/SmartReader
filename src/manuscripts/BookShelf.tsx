@@ -1,5 +1,6 @@
 import {BookOpenText, BookPlus, FileText, FolderClosed, FolderOpen, MoreHorizontal, Search, X} from 'lucide-react';
-import {useEffect, useState} from 'react';
+import {useState} from 'react';
+import {BookListMenu} from '../components/book-list/BookListMenu';
 import {BookDialog} from './BookDialog';
 import {bookFiles, type BookSnapshot} from './bookFiles';
 import {validateName} from './bookPaths';
@@ -47,10 +48,13 @@ function NewBook({busy, onClose, onCreate, error}: {
                         <small>{choice === 'gitbook' ? 'SUMMARY.md' : 'book.toml + src/'}</small>
                     </button>)}
             </div>
-            <button type="button" className="book-folder-button" disabled={busy} onClick={() => void choose()}>
-                <FolderOpen size={16}/><span>{folder || '选择保存位置'}</span>
-            </button>
-            <small>将以书名创建一个新文件夹，正文和图片保存在其中。</small>
+            <div className="book-field">
+                <span>保存位置</span>
+                <button type="button" className="book-folder-button" disabled={busy} onClick={() => void choose()}>
+                    <FolderOpen size={16}/><span>{folder || '选择保存位置'}</span>
+                </button>
+                <small>将以书名创建一个新文件夹，正文和图片保存在其中。</small>
+            </div>
             {(issue || error) && <p role="alert">{issue || error}</p>}
             <footer>
                 <button type="button" disabled={busy} onClick={onClose}>取消</button>
@@ -74,7 +78,6 @@ function Cover({title}: {title: string}) {
 
 export default function BookShelf({onOpen}: ShelfProps) {
     const [items, setItems] = useState(recentBooks);
-    const [menu, setMenu] = useState('');
     const [term, setTerm] = useState('');
     const [busy, setBusy] = useState(false);
     const [creating, setCreating] = useState(false);
@@ -82,24 +85,9 @@ export default function BookShelf({onOpen}: ShelfProps) {
     const matching = items.filter(item => [item.title, item.location, formatNames[item.format]].some(value =>
         value.toLocaleLowerCase().includes(term.trim().toLocaleLowerCase())));
 
-    useEffect(() => {
-        if (!menu) return;
-        const close = (event: PointerEvent) => {
-            if (!(event.target as Element).closest('.book-row-tools')) setMenu('');
-        };
-        const escape = (event: KeyboardEvent) => {if (event.key === 'Escape') setMenu('');};
-        document.addEventListener('pointerdown', close);
-        document.addEventListener('keydown', escape);
-        return () => {
-            document.removeEventListener('pointerdown', close);
-            document.removeEventListener('keydown', escape);
-        };
-    }, [menu]);
-
     async function load(action: () => Promise<BookSnapshot | null>) {
         if (busy) return;
         setBusy(true);
-        setMenu('');
         setError('');
         try {
             const snapshot = await action();
@@ -118,19 +106,19 @@ export default function BookShelf({onOpen}: ShelfProps) {
         <header className="book-shelf-heading">
             <h1>我的书稿</h1>
             <div className="book-actions">
-                <button onClick={() => pick(bookFiles.chooseFile)} disabled={busy} title="打开 Markdown 文件、SUMMARY.md 或项目配置">
+                <button type="button" onClick={() => pick(bookFiles.chooseFile)} disabled={busy} title="打开 Markdown 文件、SUMMARY.md 或项目配置">
                     <FileText size={16}/>打开 MD
                 </button>
-                <button onClick={() => pick(bookFiles.chooseFolder)} disabled={busy}>
+                <button type="button" onClick={() => pick(bookFiles.chooseFolder)} disabled={busy}>
                     <FolderOpen size={16}/>打开文件夹
                 </button>
-                <button className="primary-action" onClick={() => {setError(''); setCreating(true);}} disabled={busy}>
+                <button type="button" className="primary-action" onClick={() => {setError(''); setCreating(true);}} disabled={busy}>
                     <BookPlus size={16}/>新建书稿
                 </button>
             </div>
         </header>
         {error && !creating && <div className="book-shelf-error" role="alert">{error}
-            <button className="book-icon" aria-label="关闭书稿提示" onClick={() => setError('')}><X size={15}/></button>
+            <button type="button" className="book-icon" aria-label="关闭书稿提示" onClick={() => setError('')}><X size={15}/></button>
         </div>}
         {items.length > 0 && <div className="book-shelf-filter">
             <label className="book-search"><Search size={17}/>
@@ -143,12 +131,12 @@ export default function BookShelf({onOpen}: ShelfProps) {
             <div aria-hidden="true" className="book-empty-art"><Cover title="卷一"/><Cover title="卷二"/><Cover title="卷三"/></div>
             <h2>{busy ? '正在打开书稿…' : '还没有书稿'}</h2>
             <p>新建一本书，或打开已有的 GitBook、mdBook 文件夹。</p>
-            <button onClick={() => pick(bookFiles.chooseFolder)} disabled={busy}>
+            <button type="button" onClick={() => pick(bookFiles.chooseFolder)} disabled={busy}>
                 <BookOpenText size={16}/>打开已有书稿</button>
         </div> : <div className="book-recent" role="list">
             {!matching.length && <p className="book-no-result">没有找到匹配的书稿</p>}
             {matching.map(book => <div className="book-row" key={book.location} role="listitem">
-                <button className="book-list-open" title={book.location} disabled={busy}
+                <button type="button" className="book-list-open" title={book.location} disabled={busy}
                         onClick={() => void load(() => bookFiles.open(book.location))}>
                     <Cover title={book.title}/>
                     <span className="book-list-title">
@@ -160,18 +148,22 @@ export default function BookShelf({onOpen}: ShelfProps) {
                         {year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false})}</time>
                 </button>
                 <div className="book-row-tools">
-                    <button className="book-icon" title="更多" aria-expanded={menu === book.location}
-                            aria-label={'管理书稿 ' + book.title} onClick={() => setMenu(menu === book.location ? '' : book.location)}>
-                        <MoreHorizontal size={17}/>
-                    </button>
-                    {menu === book.location && <div className="book-row-menu">
-                        <button onClick={() => {
-                            forgetBook(book.location);
-                            setMenu('');
-                            setItems(recentBooks());
-                        }}>从最近打开中移除</button>
-                        <small>保留本地文件</small>
-                    </div>}
+                    <BookListMenu
+                        name={book.title}
+                        triggerLabel={'管理书稿 ' + book.title}
+                        icon={<MoreHorizontal size={17}/>}
+                        disabled={busy}
+                        actions={[
+                            {
+                                label: '从最近打开中移除（保留本地文件）',
+                                ariaLabel: '从最近打开中移除',
+                                onSelect: () => {
+                                    forgetBook(book.location);
+                                    setItems(recentBooks());
+                                },
+                            },
+                        ]}
+                    />
                 </div>
             </div>)}
         </div>}

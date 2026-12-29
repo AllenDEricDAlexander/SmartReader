@@ -72,20 +72,21 @@ describe('PDF outline drawer', () => {
         expect(screen.queryByText('小节')).not.toBeInTheDocument();
     });
 
-    it('applies recursive actions at every branch depth without changing sibling chapters', () => {
+    it('applies recursive Alt+click actions at every branch depth without right-side duplicate arrows', () => {
         const onJumpToPage = vi.fn();
         render(<PdfOutlineDrawer {...drawerProps} items={nestedOutline} onJumpToPage={onJumpToPage}/>);
+        expect(screen.queryByRole('button', {name: /的子目录/})).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', {name: '全部展开'}));
-        fireEvent.click(screen.getByRole('button', {name: '全部折叠 第一节 的子目录'}));
+        fireEvent.click(screen.getByRole('button', {name: '收起 第一节'}), {altKey: true});
         expect(screen.queryByText('小节')).not.toBeInTheDocument();
         expect(screen.getByText('附录内容')).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', {name: '全部展开 第一节 的子目录'}));
+        fireEvent.click(screen.getByRole('button', {name: '展开 第一节'}), {altKey: true});
         expect(screen.getByText('正文')).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', {name: '全部折叠 小节 的子目录'}));
+        fireEvent.click(screen.getByRole('button', {name: '收起 小节'}), {altKey: true});
         expect(screen.queryByText('正文')).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', {name: '全部展开 小节 的子目录'}));
+        fireEvent.click(screen.getByRole('button', {name: '展开 小节'}), {altKey: true});
         expect(screen.getByText('正文')).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', {name: '全部折叠 第一章 的子目录'}));
+        fireEvent.click(screen.getByRole('button', {name: '收起 第一章'}), {altKey: true});
         fireEvent.click(screen.getByRole('button', {name: '展开 第一章'}));
         expect(screen.getByRole('button', {name: '展开 第一节'})).toHaveAttribute('aria-expanded', 'false');
         expect(screen.getByText('附录内容')).toBeInTheDocument();

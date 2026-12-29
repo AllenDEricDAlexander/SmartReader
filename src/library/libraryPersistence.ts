@@ -254,6 +254,26 @@ export function createLibraryPersistence(base: PersistenceApi, library: LibraryS
                 tabs: tabs.map((tab, tabOrder) => ({...tab, tabOrder})),
             } satisfies PersistedReaderSession;
         },
+        async loadPdfOutlineOverride(key) {
+            if (!managed(key)) return base.loadPdfOutlineOverride(key);
+            const access = library.captureAccess();
+            await writes;
+            await library.initialize();
+            const paper = requirePaper(key);
+            requireAccess(paper.id, access);
+            return structuredClone(paper.outlineOverride ?? null);
+        },
+        async savePdfOutlineOverride(key, items) {
+            if (!managed(key)) return track(base.savePdfOutlineOverride(key, items));
+            const access = library.captureAccess();
+            const outlineOverride = structuredClone(items);
+            await write(async () => {
+                const paper = requirePaper(key);
+                requireAccess(paper.id, access);
+                await library.updatePaper(paper.id, {outlineOverride});
+            });
+            requireAccess(paperIdFromDocumentKey(key)!, access);
+        },
         async saveBookmark(record) {
             if (!managed(record.documentKey)) {
                 if (record.id !== null && record.id < 0) return Promise.reject(new Error('库内书签不能保存到外部文档。'));

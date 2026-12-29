@@ -1650,7 +1650,6 @@ export function ReaderApp({
                                                                                     exportSourcesError={globalSearchAnnotationError || bookmarkDashboardError ? '部分旧文档的批注或书签加载失败，文献列表可能不完整；请重新打开笔记管理后重试。' : null}
                                                                                     error={globalSearchAnnotationError}
                                                                                     canOpenAnnotation={(annotation) => canOpenRecordPage(annotation.documentKey, annotation.documentPath, annotation.documentMissing)}
-                                                                                    onClose={openHomeWorkspace}
                                                                                     onOpenAnnotation={(annotation) => void openRecordPage(annotation.documentKey, annotation.documentPath, annotation.page, annotation.documentMissing, annotation.id)}/>
                 : research && homeSidebarPage === 'sessionRestore' ?
                     <SessionRestoreWorkspace sessions={displayDocuments.sessions}
@@ -1713,12 +1712,22 @@ export function ReaderApp({
                     />
                 }
                 workspaceContent={workspaceContent}
-                importContent={research ? <section className="research-import-workspace">
-                    <header className="workspace-header"><h1>导入文献</h1>
-                        <button type="button" onClick={closeToolWorkspace}>返回</button>
-                    </header>
-                    {libraryWorkspace}
-                </section> : undefined}
+                importContent={research ? <LibraryWorkspace
+                    library={research.library}
+                    ai={research.ai}
+                    persistence={persistence}
+                    tags={availableTags}
+                    onExportError={reportExportError}
+                    onOpenPaper={openResearchPaper}
+                    onImport={async (folderId) => {
+                        await importPdfs(folderId);
+                    }}
+                    onOpenAiSettings={() => openSettingsWorkspace('ai')}
+                    onClose={closeToolWorkspace}
+                    importing={importing}
+                    importProgress={importProgress}
+                    initialFolderView
+                /> : undefined}
                 onImportFolder={research ? async () => {
                     await importPdfs(undefined, true);
                 } : undefined}

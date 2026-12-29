@@ -36,7 +36,7 @@ export function SessionRestoreWorkspace({
     return (
         <section className="home-panel research-session-workspace" aria-label="会话恢复工作区">
             <header className="workspace-header">
-                <div><p>Reading sessions</p><h1>会话恢复</h1></div>
+                <h1>会话恢复</h1>
                 <button type="button" className="primary-action" disabled={restoring} onClick={() => void restore()}>
                     {restoring ? '正在恢复…' : '恢复上次会话'}
                 </button>

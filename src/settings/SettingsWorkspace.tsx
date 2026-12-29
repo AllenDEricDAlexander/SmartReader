@@ -1,5 +1,4 @@
 import {
-    ArrowLeft,
     BarChart3,
     Database,
     FileCog,
@@ -401,14 +400,6 @@ export function SettingsWorkspace({
         >
             <aside className="settings-sidebar">
                 <div className="settings-sidebar-heading">
-                    <button
-                        type="button"
-                        className="settings-icon-button"
-                        aria-label="返回阅读工作台"
-                        onClick={handleClose}
-                    >
-                        <ArrowLeft size={17}/>
-                    </button>
                     <strong>设置</strong>
                 </div>
                 <div className="settings-search">

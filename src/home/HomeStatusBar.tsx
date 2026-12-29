@@ -1,4 +1,4 @@
-import {CheckCircle2, Info} from 'lucide-react';
+import {AlertCircle, CheckCircle2, Loader2} from 'lucide-react';
 import {CheckUpdatesButton} from '../settings/CheckUpdatesButton';
 import {ViewControls} from '../viewer/ViewControls';
 import {maxZoom, minZoom} from '../viewer/zoomLevels';
@@ -34,11 +34,16 @@ export function HomeStatusBar({
                 <span>本地模式</span>
                 <span aria-hidden="true">·</span>
                 <span>所有数据保存在本地</span>
-                <Info size={14} aria-hidden="true"/>
             </div>
             <div className="home-status-right">
         <span className={taskStatus === 'error' ? 'home-task-status error' : 'home-task-status'}>
-          <CheckCircle2 size={15} aria-hidden="true"/>
+          {taskStatus === 'error' ? (
+              <AlertCircle size={15} aria-hidden="true"/>
+          ) : taskStatus === 'idle' ? (
+              <CheckCircle2 size={15} aria-hidden="true"/>
+          ) : (
+              <Loader2 size={15} className="sr-spin" aria-hidden="true"/>
+          )}
           <span>{taskStatusLabels[taskStatus]}</span>
         </span>
                 <ViewControls

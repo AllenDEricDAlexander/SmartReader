@@ -1,4 +1,5 @@
 import {type FormEvent, type KeyboardEvent, useEffect, useRef, useState,} from 'react';
+import {createPortal} from 'react-dom';
 import {X} from 'lucide-react';
 import type {BookmarkManagementRecord, BookmarkUpdateInput,} from './bookmarkManagementUtils';
 
@@ -73,7 +74,7 @@ export function BookmarkEditorDialog({
         });
     };
     const handleKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             requestClose();
             return;
@@ -81,8 +82,15 @@ export function BookmarkEditorDialog({
         trapDialogFocus(event, dialogRef.current);
     };
 
-    return (
-        <div className="bookmark-management-dialog-backdrop">
+    return createPortal(
+        <div
+            className="bookmark-management-dialog-backdrop"
+            onMouseDown={(event) => {
+                if (event.target === event.currentTarget) {
+                    requestClose();
+                }
+            }}
+        >
             <form
                 ref={dialogRef}
                 className="bookmark-management-dialog"
@@ -138,7 +146,8 @@ export function BookmarkEditorDialog({
                     </button>
                 </footer>
             </form>
-        </div>
+        </div>,
+        document.body,
     );
 }
 
@@ -162,7 +171,7 @@ export function BookmarkConfirmDialog({
     }, []);
 
     const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             if (!busy) {
                 onCancel();
@@ -172,8 +181,15 @@ export function BookmarkConfirmDialog({
         trapDialogFocus(event, dialogRef.current);
     };
 
-    return (
-        <div className="bookmark-management-dialog-backdrop">
+    return createPortal(
+        <div
+            className="bookmark-management-dialog-backdrop"
+            onMouseDown={(event) => {
+                if (!busy && event.target === event.currentTarget) {
+                    onCancel();
+                }
+            }}
+        >
             <div
                 ref={dialogRef}
                 className="bookmark-management-dialog"
@@ -199,7 +215,8 @@ export function BookmarkConfirmDialog({
                     </button>
                 </footer>
             </div>
-        </div>
+        </div>,
+        document.body,
     );
 }
 

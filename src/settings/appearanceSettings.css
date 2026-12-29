@@ -182,17 +182,3 @@
         font-size: 12px;
     }
 }
-
-@media (min-width: 960px) {
-    .settings-appearance .settings-row-copy {
-        display: grid;
-        grid-template-columns: 180px minmax(0, 1fr);
-        align-items: center;
-    }
-
-    .settings-appearance .settings-row-description {
-        margin: 0;
-        padding-left: 20px;
-        border-left: 1px solid var(--sr-border-strong);
-    }
-}

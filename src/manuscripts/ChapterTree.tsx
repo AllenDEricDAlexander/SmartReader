@@ -3,7 +3,8 @@ import {
     BookOpen, ChevronDown, ChevronRight, ExternalLink, File, FileCode, FilePlus, FileQuestion,
     FileText, Folder, FolderPlus, GripVertical, ListPlus, MoreHorizontal, Move, Pencil, Plus, Search, Unlink,
 } from 'lucide-react';
-import {type RefObject, useEffect, useMemo, useState} from 'react';
+import {type KeyboardEvent as ReactKeyboardEvent, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {type BookProject, type BookRow, type Chapter, rowsOf} from './bookStructure';
 import {type BookSession, messageOf} from './bookSession';
 import type {Placement} from './chapterActions';
@@ -19,7 +20,7 @@ type Props = {
     onShelf(): void;
     onError(message: string): void;
 };
-type Anchor = {top: number; left: number; node?: Chapter};
+type Anchor = {top: number; left: number; node?: Chapter; trigger?: HTMLElement};
 type Drop = {targetId: string; placement: Placement};
 
 function locationOf({source, target, position}: DragEndEvent['operation']): Drop | undefined {
@@ -30,35 +31,40 @@ function locationOf({source, target, position}: DragEndEvent['operation']): Drop
     return {targetId: String(target.id), placement: inside ? 'inside' : y < .5 ? 'before' : 'after'};
 }
 
-function ChapterRow({row, active, missing, folded, toggle, select, menu, canMove, placement}: {
-    row: BookRow; active: boolean; missing: boolean; folded: boolean; canMove: boolean; placement?: Placement;
+function ChapterRow({row, active, missing, folded, hasBranches, menuOpen, toggle, select, menu, canMove, placement}: {
+    row: BookRow; active: boolean; missing: boolean; folded: boolean; hasBranches: boolean; menuOpen: boolean; canMove: boolean; placement?: Placement;
     toggle(): void; select(): void; menu(element: HTMLElement): void;
 }) {
     const {node, depth} = row;
     const {ref, handleRef, isDragging} = useDraggable({id: node.id, disabled: !canMove});
     const {ref: dropRef} = useDroppable({id: node.id, disabled: !canMove});
     const expandable = node.children.length > 0;
+    const isGroupBranch = node.kind === 'group' && expandable;
     const Icon = missing || node.kind === 'invalid' ? FileQuestion : node.kind === 'group' ? Folder
         : node.kind === 'link' ? ExternalLink : node.kind === 'draft' ? File : FileText;
     return <div ref={el => {ref(el); dropRef(el);}} className={'chapter-row chapter-' + node.kind}
                 data-current={active || undefined} data-dragging={isDragging || undefined} data-drop={placement}
                 data-parent={!node.unnumbered && ['page','draft','group'].includes(node.kind)}
-                style={{paddingLeft: Math.min(5, depth) * 14 + 2}}
+                style={{paddingLeft: Math.min(5, depth) * 14 + 4}}
                 onContextMenu={event => {
                     if (canMove) {event.preventDefault(); menu(event.currentTarget);}
                 }}>
-        {canMove && <button className="chapter-handle" ref={handleRef} type="button" aria-label={'拖动 ' + node.label}
+        {canMove && <button className="chapter-handle" ref={handleRef} type="button" tabIndex={-1} aria-label={'拖动 ' + node.label}
                             title="拖动调整顺序或层级"><GripVertical size={13}/></button>}
-        {expandable ? <button className="chapter-toggle" type="button" aria-expanded={!folded}
+        {expandable && !isGroupBranch ? <button className="chapter-toggle" type="button" aria-expanded={!folded}
                              aria-label={(folded ? '展开 ' : '折叠 ') + node.label} onClick={toggle}>
             {folded ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}
-        </button> : <span className="chapter-gap"/>}
-        <button className="chapter-name" type="button" aria-current={active ? 'page' : undefined}
+        </button> : !isGroupBranch && hasBranches ? <span className="chapter-gap"/> : null}
+        <button className="chapter-name" type="button"
+                aria-current={active ? 'page' : undefined}
+                aria-expanded={isGroupBranch ? !folded : undefined}
                 title={node.path || node.url || node.label} onClick={select}>
-            <Icon size={15}/><span>{node.label}</span>
+            {isGroupBranch ? (folded ? <ChevronRight size={14}/> : <ChevronDown size={14}/>) : <Icon size={15}/>}
+            <span>{node.label}</span>
             {missing && <small>缺失</small>}{node.kind === 'draft' && <small>草稿</small>}
         </button>
         {canMove && <button type="button" className="chapter-more" title="章节操作" aria-label={'管理章节 ' + node.label}
+                             aria-haspopup="menu" aria-expanded={menuOpen}
                              onClick={event => menu(event.currentTarget)}><MoreHorizontal size={15}/></button>}
     </div>;
 }
@@ -69,7 +75,10 @@ export function ChapterTree({project, path, session, searchRef, onSelect, onShel
     const [menu, setMenu] = useState<Anchor>();
     const [dialog, setDialog] = useState<ChapterPrompt>();
     const [drop, setDrop] = useState<Drop>();
+    const menuRef = useRef<HTMLDivElement>(null);
     const rows = useMemo(() => rowsOf(project.nodes), [project.nodes]);
+    const expandableIds = useMemo(() => rows.filter(r => r.node.children.length > 0).map(r => r.node.id), [rows]);
+    const hasBranches = expandableIds.length > 0;
     const editable = Boolean(project.summary && !project.structuralError);
     const filter = query.trim().toLowerCase();
     const result = useMemo(() => {
@@ -88,11 +97,37 @@ export function ChapterTree({project, path, session, searchRef, onSelect, onShel
         return visible;
     }, [project, rows, folded, filter]);
 
+    useLayoutEffect(() => {
+        if (!menu || !menuRef.current) return;
+        if (menu.trigger) {
+            const anchor = menu.trigger.getBoundingClientRect();
+            const bounds = menuRef.current.getBoundingClientRect();
+            const top = anchor.bottom + bounds.height + 4 > window.innerHeight
+                ? Math.max(6, anchor.top - bounds.height - 4)
+                : anchor.bottom + 4;
+            const left = Math.max(6, Math.min(anchor.right - bounds.width, window.innerWidth - bounds.width - 6));
+            if (menu.top !== top || menu.left !== left) {
+                setMenu(current => current ? {...current, top, left} : undefined);
+            }
+        }
+        menuRef.current.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    }, [menu]);
+
     useEffect(() => {
         if (!menu) return;
         const dismiss = () => setMenu(undefined);
-        const pointer = (e: PointerEvent) => {if (!(e.target as Element).closest('.chapter-menu')) dismiss();};
-        const key = (e: KeyboardEvent) => {if (e.key === 'Escape') dismiss();};
+        const pointer = (e: PointerEvent) => {
+            const node = e.target as Node | null;
+            if (node && (menuRef.current?.contains(node) || menu.trigger?.contains(node))) return;
+            dismiss();
+        };
+        const key = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                const trigger = menu.trigger;
+                dismiss();
+                if (trigger?.isConnected) trigger.focus();
+            }
+        };
         document.addEventListener('pointerdown', pointer);
         document.addEventListener('keydown', key);
         window.addEventListener('resize', dismiss);
@@ -114,8 +149,23 @@ export function ChapterTree({project, path, session, searchRef, onSelect, onShel
     }, [path, rows]);
 
     function showMenu(element: HTMLElement, node?: Chapter) {
+        if (menu?.trigger === element) {
+            setMenu(undefined);
+            return;
+        }
         const rect = element.getBoundingClientRect();
-        setMenu({left: Math.max(6, rect.right - 134), top: Math.max(6, Math.min(rect.bottom, window.innerHeight - 242)), node});
+        setMenu({left: Math.max(6, Math.min(rect.right - 162, window.innerWidth - 168)), top: Math.max(6, Math.min(rect.bottom + 4, window.innerHeight - 242)), node, trigger: element});
+    }
+    function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+        const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+        if (!items.length) return;
+        const index = Math.max(0, items.findIndex(item => item === document.activeElement));
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+            event.preventDefault();
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+                : event.key === 'ArrowDown' ? (index + 1) % items.length : (index - 1 + items.length) % items.length;
+            items[next]?.focus();
+        }
     }
     function prompt(request: ChapterPrompt) {
         setMenu(undefined);
@@ -154,6 +204,7 @@ export function ChapterTree({project, path, session, searchRef, onSelect, onShel
             {editable && <button type="button" className="book-icon" title="新建章节" aria-label="新建章节"
                                  onClick={() => prompt({action:'create'})}><Plus size={17}/></button>}
             {summary && <button type="button" className="book-icon" aria-label="目录操作" title="目录操作"
+                                aria-haspopup="menu" aria-expanded={Boolean(menu && !menu.node)}
                                 onClick={e => showMenu(e.currentTarget)}><MoreHorizontal size={17}/></button>}
         </div>
         <label className="book-search"><Search size={15}/>
@@ -161,8 +212,8 @@ export function ChapterTree({project, path, session, searchRef, onSelect, onShel
                    onKeyDown={e => {if (e.key === 'Escape') setQuery('');}}
                    onChange={e => setQuery(e.target.value)}/>
         </label>
-        {project.structuralError && <button className="chapter-notice" onClick={showSource}>{project.structuralError}</button>}
-        {summary && !project.files.has(summary) && <button className="chapter-notice" onClick={() => change({kind:'initialize'})}>
+        {project.structuralError && <button type="button" className="chapter-notice" onClick={showSource}>{project.structuralError}</button>}
+        {summary && !project.files.has(summary) && <button type="button" className="chapter-notice" onClick={() => change({kind:'initialize'})}>
             根据文件生成目录
         </button>}
         <div className="chapter-scroll" onScroll={() => setMenu(undefined)}>
@@ -189,7 +240,9 @@ export function ChapterTree({project, path, session, searchRef, onSelect, onShel
                     {result.map(row => row.node.kind === 'separator' ? <hr key={row.node.id}/> :
                         <ChapterRow key={row.node.id} row={row} active={row.node.path === path}
                                     missing={Boolean(row.node.path && !project.files.has(row.node.path))}
-                                    folded={folded.has(row.node.id)} toggle={() => toggle(row.node.id)}
+                                    folded={folded.has(row.node.id)} hasBranches={hasBranches}
+                                    menuOpen={menu?.node === row.node}
+                                    toggle={() => toggle(row.node.id)}
                                     select={() => select(row.node)} canMove={editable}
                                     placement={drop?.targetId === row.node.id ? drop.placement : undefined}
                                     menu={element => showMenu(element, row.node)}/>)}
@@ -206,21 +259,25 @@ export function ChapterTree({project, path, session, searchRef, onSelect, onShel
                 </details>}
             </>}
         </div>
-        {menu && <div className="chapter-menu" style={{left:menu.left, top:menu.top}} aria-label="目录操作面板">
+        {menu && createPortal(<div ref={menuRef} className="chapter-menu" role="menu" onKeyDown={handleMenuKeyDown} style={{left:menu.left, top:menu.top}} aria-label="目录操作面板">
             {target ? <>
                 {!target.unnumbered && ['group','page','draft'].includes(target.kind) &&
-                    <button onClick={() => prompt({action:'create',parent:target})}><FilePlus/>新建子章节</button>}
-                <button onClick={() => prompt({action:'rename',node:target})}><Pencil/>修改目录名称</button>
-                <button onClick={() => prompt({action:'move',node:target})}><Move/>移动章节</button>
-                <button onClick={() => prompt({action:'remove',node:target})}><Unlink/>移出目录</button>
+                    <button type="button" role="menuitem" onClick={() => prompt({action:'create',parent:target})}><FilePlus/>新建子章节</button>}
+                <button type="button" role="menuitem" onClick={() => prompt({action:'rename',node:target})}><Pencil/>修改目录名称</button>
+                <button type="button" role="menuitem" onClick={() => prompt({action:'move',node:target})}><Move/>移动章节</button>
+                <button type="button" role="menuitem" onClick={() => prompt({action:'remove',node:target})}><Unlink/>移出目录</button>
             </> : <>
-                {editable && <button onClick={() => prompt({action:'group'})}><FolderPlus/>新建分组</button>}
-                {summary && project.files.has(summary) && <button onClick={showSource}><FileCode/>编辑目录源码</button>}
-                <button onClick={() => {setFolded(new Set(rows.map(row => row.node.id)));setMenu(undefined);}}>
-                    <ChevronRight/>全部折叠</button>
-                <button onClick={() => {setFolded(new Set());setMenu(undefined);}}><ChevronDown/>全部展开</button>
+                {editable && <button type="button" role="menuitem" onClick={() => prompt({action:'group'})}><FolderPlus/>新建分组</button>}
+                {summary && project.files.has(summary) && <button type="button" role="menuitem" onClick={showSource}><FileCode/>编辑目录源码</button>}
+                {hasBranches && <>
+                    <button type="button" role="menuitem" disabled={expandableIds.every(id => folded.has(id))}
+                            onClick={() => {setFolded(new Set(expandableIds));setMenu(undefined);}}>
+                        <ChevronRight/>全部折叠</button>
+                    <button type="button" role="menuitem" disabled={folded.size === 0}
+                            onClick={() => {setFolded(new Set());setMenu(undefined);}}><ChevronDown/>全部展开</button>
+                </>}
             </>}
-        </div>}
+        </div>, document.body)}
         {dialog && <ChapterDialog request={dialog} session={session} project={project} onClose={() => setDialog(undefined)}/>}
     </aside>;
 }

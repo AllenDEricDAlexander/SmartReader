@@ -17,27 +17,18 @@ export function CompareWorkspace({
     return (
         <section className="tool-workspace" aria-label="对比阅读工作区">
             <header className="workspace-header">
-                <div>
-                    <p>Compare</p>
-                    <h1>对比阅读</h1>
-                </div>
+                <h1>对比阅读</h1>
                 <button type="button" aria-label="返回首页" onClick={onClose}>
                     <X size={14}/>
                 </button>
             </header>
-            <div className="tool-workspace-content two-column">
+            <div className="tool-workspace-content">
                 <section className="tool-panel">
                     <div className="panel-title">
                         <Columns2 size={18}/>
-                        <h2>选择第一份文档</h2>
+                        <h2>从最近文件打开阅读</h2>
                     </div>
-                    <DocumentPickList documents={recentDocuments} onOpenDocument={onOpenDocument}/>
-                </section>
-                <section className="tool-panel">
-                    <div className="panel-title">
-                        <Columns2 size={18}/>
-                        <h2>选择第二份文档</h2>
-                    </div>
+                    <p className="muted-copy">导入本地文献库后可启用左右双栏独立缩放对比；在浏览器壳中可直接打开最近 PDF。</p>
                     <DocumentPickList documents={recentDocuments} onOpenDocument={onOpenDocument}/>
                 </section>
             </div>

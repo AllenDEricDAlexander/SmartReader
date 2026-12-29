@@ -1,12 +1,3 @@
-.reader-toolbar .toolbar-ai-toggle {
-    color: var(--sr-primary-text);
-    background: var(--sr-primary-soft);
-}
-
-.reader-toolbar .toolbar-ai-toggle[aria-expanded='true'] {
-    border-color: var(--sr-primary-border);
-}
-
 #reader-ai {
     flex: 0 0 clamp(310px, 32%, 440px);
 }
@@ -315,18 +306,18 @@
 
 #reader-ai .reader-ai-starters button {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: start;
     justify-items: start;
-    gap: 6px;
+    gap: 8px;
     min-height: 55px;
-    padding: 8px;
+    padding: 9px 10px;
     border-radius: var(--sr-radius-sm);
     background: var(--sr-surface-muted);
     color: var(--sr-text-secondary);
     text-align: left;
-    font-size: 11px;
-    line-height: 1.5;
+    font-size: 11.5px;
+    line-height: 1.45;
     overflow-wrap: anywhere;
 }
 

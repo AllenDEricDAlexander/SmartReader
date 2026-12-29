@@ -7,6 +7,7 @@ type TagDashboardToolbarProps = {
     query: string;
     color: string;
     sortKey: TagSortKey;
+    filtering?: boolean;
     onQueryChange(value: string): void;
     onColorChange(value: string): void;
     onSortChange(value: TagSortKey): void;
@@ -34,6 +35,7 @@ export function TagDashboardToolbar({
                                         query,
                                         color,
                                         sortKey,
+                                        filtering = true,
                                         onQueryChange,
                                         onColorChange,
                                         onSortChange,
@@ -83,7 +85,7 @@ export function TagDashboardToolbar({
                     <option value="recent">最近使用</option>
                 </select>
             </label>
-            <button type="button" className="tag-dashboard-ghost" onClick={onClear}>清除筛选</button>
+            <button type="button" className="tag-dashboard-ghost" disabled={!filtering} onClick={onClear}>清除筛选</button>
             <button type="button" className="tag-dashboard-primary" onClick={onCreate}>
                 <Plus size={15}/>
                 创建标签

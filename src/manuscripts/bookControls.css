@@ -12,7 +12,7 @@
     font-size: 14px;
     line-height: 1.5;
 }
-.book-dialog::backdrop {background: rgba(12,21,40,.25)}
+.book-dialog::backdrop {background: var(--sr-backdrop); backdrop-filter: blur(6px)}
 .book-dialog > header, .book-dialog footer, .book-dialog .book-choice {display:flex;align-items:center;gap:8px}
 .book-dialog > header {justify-content:space-between;margin-bottom:17px}
 .book-dialog h2 {margin:0;font-size:18px;font-weight:650}
@@ -48,7 +48,9 @@ button.book-icon:hover:not(:disabled),button.book-icon[aria-pressed="true"],butt
 .book-search:focus-within {border-color:var(--sr-primary);box-shadow:0 0 0 2px var(--sr-primary-soft)}
 .book-search input {background:none;color:var(--sr-text);border:0;outline:0;min-width:0;width:100%;padding:0}
 .book-search input::placeholder {color:var(--sr-text-muted)}
-@media (prefers-reduced-motion:no-preference) {
-    .book-dialog[open] {animation:book-dialog-enter 130ms ease-out}
-    @keyframes book-dialog-enter {from {transform:translateY(4px);opacity:0}}
+.book-dialog[open] {animation:book-dialog-enter 170ms var(--sr-ease-out, cubic-bezier(0.23, 1, 0.32, 1))}
+@keyframes book-dialog-enter {from {transform:translateY(4px) scale(0.975);opacity:0}}
+@media (prefers-reduced-motion:reduce) {
+    .book-dialog[open] {animation:book-dialog-fade 120ms ease}
+    @keyframes book-dialog-fade {from {opacity:0}}
 }

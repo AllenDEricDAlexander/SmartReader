@@ -13,6 +13,7 @@ export function BookPreview({project, session, path, text, anchor, onNavigate}: 
     const [external, setExternal] = useState('');
     const [copied, setCopied] = useState(false);
     const article = useRef<HTMLElement>(null);
+    const renderedPath = useRef('');
     useEffect(() => {
         const controller = new AbortController();
         const {signal} = controller;
@@ -24,11 +25,15 @@ export function BookPreview({project, session, path, text, anchor, onNavigate}: 
             else pages.push({title: path, depth: 0, path, markdown: text});
             const {renderBook} = await import('./render/bookRender');
             const rendered = await renderBook(project.title, pages, session.readAsset, signal, path);
-            if (!signal.aborted) setBook(rendered);
+            if (!signal.aborted) {
+                renderedPath.current = path;
+                setBook(rendered);
+            }
         };
+        const delay = renderedPath.current === path ? 130 : 0;
         const timer = setTimeout(() => void render().catch(e => {
             if (!signal.aborted) setIssue(messageOf(e));
-        }), 130);
+        }), delay);
         return () => {clearTimeout(timer);controller.abort();};
     }, [session, path, project, text]);
 
@@ -44,13 +49,14 @@ export function BookPreview({project, session, path, text, anchor, onNavigate}: 
     return <>
         {book.warnings.length > 0 && <details className="book-preview-issues">
             <summary>{book.warnings.length} 项预览提示</summary>
-            {book.warnings.map(warning => <p key={warning}>{warning}</p>)}
+            {book.warnings.map((warning, i) => <p key={`${warning}:${i}`}>{warning}</p>)}
         </details>}
-        {external && <div className="book-preview-issues" role="status">外部链接 · {external}{' '}
-            <button onClick={() => void navigator.clipboard.writeText(external).then(() => setCopied(true), () => setCopied(false))}>
+        {external && <div className="book-preview-issues book-preview-external" role="status">
+            <span>外部链接 · {external}</span>
+            <button type="button" onClick={() => void navigator.clipboard.writeText(external).then(() => setCopied(true), () => setCopied(false))}>
                 {copied ? '已复制' : '复制链接'}
             </button>
-            <button onClick={() => setExternal('')}>关闭</button>
+            <button type="button" onClick={() => setExternal('')}>关闭</button>
         </div>}
         <article ref={article} className="sr-book-content" aria-label="正文预览"
                  onClick={event => {

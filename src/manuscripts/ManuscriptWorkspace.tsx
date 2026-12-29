@@ -51,7 +51,11 @@ export default function ManuscriptWorkspace({session, active, onShelf}: Props) {
     const compactSplit = narrow && mode === 'split';
     const left = compactSplit ? splitLeft : normalLeft;
     const setLeft = compactSplit ? setSplitLeft : setNormalLeft;
-    const [right, setRight] = useState(() => window.innerWidth >= 1030);
+    const [wideRight, setWideRight] = useState(true);
+    const [narrowRight, setNarrowRight] = useState(false);
+    const right = narrow ? narrowRight : wideRight;
+    const setRight = narrow ? setNarrowRight : setWideRight;
+    const previousNonSplitMode = useRef<Exclude<Mode, 'split'>>('rich');
     const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
     const [exporting, setExporting] = useState(false);
     const [newPage, setNewPage] = useState(false);
@@ -106,8 +110,13 @@ export default function ManuscriptWorkspace({session, active, onShelf}: Props) {
         try {
             await session.capture();
             if (next === 'rich' && !supportsRichEditing(session.getSnapshot().text)) {
-                setNotice('本章包含扩展语法，请在源码模式编辑，以保留原始格式。');
+                if (!fallback) {
+                    setNotice('本章包含扩展语法，请在源码模式编辑，以保留原始格式。');
+                }
                 return;
+            }
+            if (next !== 'split') {
+                previousNonSplitMode.current = next;
             }
             choose({mode: next});
             setAnchor(undefined);
@@ -180,10 +189,7 @@ export default function ManuscriptWorkspace({session, active, onShelf}: Props) {
         return () => window.removeEventListener('keydown', keys, true);
     }, [active, session, save, setLeft, narrow, compactSplit]);
     useEffect(() => {
-        const resize = () => {
-            setNarrow(window.innerWidth < 1030);
-            if (window.innerWidth < 1030) setRight(false);
-        };
+        const resize = () => setNarrow(window.innerWidth < 1030);
         window.addEventListener('resize', resize);
         return () => window.removeEventListener('resize', resize);
     }, []);
@@ -230,7 +236,7 @@ export default function ManuscriptWorkspace({session, active, onShelf}: Props) {
 
     return <div className="manuscript" data-left={left} data-right={showRight} data-mode={mode}>
         <header className="book-bar">
-            <button className="book-icon" aria-label="全书目录" aria-pressed={left} title="显示或隐藏全书目录"
+            <button type="button" className="book-icon" aria-label="全书目录" aria-pressed={left} title="显示或隐藏全书目录"
                     onClick={() => {
                         if (narrow && !left && !compactSplit) setRight(false);
                         setLeft(!left);
@@ -240,24 +246,26 @@ export default function ManuscriptWorkspace({session, active, onShelf}: Props) {
                     aria-pressed={mode === key}
                     disabled={!path || (summary && key !== 'source') || busy}
                     onClick={() => void changeMode(key)}>{label}</button>)}
-                <button title="源码与预览并排" aria-label="分屏预览" aria-pressed={mode === 'split'}
+                <button type="button" title="源码与预览并排" aria-pressed={mode === 'split'}
                         disabled={!path || summary || busy}
-                        onClick={() => void changeMode(mode === 'split' ? 'source' : 'split')}><Columns2 size={14}/>分屏</button>
+                        onClick={() => void changeMode(mode === 'split' ? previousNonSplitMode.current : 'split')}><Columns2 size={14}/>分屏</button>
             </div>
             <div className="book-format-slot" ref={setToolbar}/>
             <div className="book-bar-actions">
-                <button className="book-save" title="保存当前章节 (⌘ / Ctrl + S)" aria-label="保存当前章节"
-                        disabled={!path || saving || busy} onClick={() => void save()}>
+                <button type="button" className="book-save"
+                        data-state={error ? 'error' : dirty ? 'dirty' : 'saved'}
+                        title="保存当前章节 (⌘ / Ctrl + S)" aria-label="保存当前章节"
+                        disabled={!path || saving || busy || (!dirty && !error)} onClick={() => void save()}>
                     {error ? <CircleAlert size={15}/> : dirty || saving ? <Save size={15}/> : <Check size={15}/>}
                     <span>{status}</span>
                 </button>
-                <button className="book-icon" title="重新载入磁盘文件" aria-label="重新载入书稿"
+                <button type="button" className="book-icon" title="重新载入磁盘文件" aria-label="重新载入书稿"
                         disabled={busy || saving} onClick={() => void reload()}><RefreshCw size={15}/></button>
                 <button className="primary-action" type="button" disabled={busy || !path}
                         onClick={() => void openExport()}><Download size={16}/>导出</button>
-                <button className="book-icon" title="显示或隐藏本章大纲" aria-label="本章大纲" aria-pressed={showRight}
+                <button type="button" className="book-icon" title="显示或隐藏本章大纲" aria-label="本章大纲" aria-pressed={showRight}
                         disabled={!path || mode === 'split' || summary} onClick={() => {
-                            if (window.innerWidth < 1030 && !right) setLeft(false);
+                            if (narrow && !right) setLeft(false);
                             setRight(!right);
                         }}><ListTree size={17}/></button>
             </div>
@@ -265,11 +273,11 @@ export default function ManuscriptWorkspace({session, active, onShelf}: Props) {
         {(error || issue || notice) && <div className="book-alert" role={error || issue ? 'alert' : 'status'}>
             <span>{issue || error || notice}</span>
             {error && <>
-                <button onClick={() => void save()} disabled={saving || copying}>重试保存</button>
-                <button disabled={saving || copying} onClick={() => void saveCopy()}>{copying ? '正在保存…' : '另存副本'}</button>
-                <button disabled={saving || copying} onClick={() => void reload()}>重新载入</button>
+                <button type="button" onClick={() => void save()} disabled={saving || copying}>重试保存</button>
+                <button type="button" disabled={saving || copying} onClick={() => void saveCopy()}>{copying ? '正在保存…' : '另存副本'}</button>
+                <button type="button" disabled={saving || copying} onClick={() => void reload()}>重新载入</button>
             </>}
-            {!error && <button className="book-icon" aria-label="关闭书稿提示" onClick={() => {
+            {!error && <button type="button" className="book-icon" aria-label="关闭书稿提示" onClick={() => {
                 setIssue('');setNotice('');
             }}><X size={16}/></button>}
         </div>}
@@ -277,7 +285,7 @@ export default function ManuscriptWorkspace({session, active, onShelf}: Props) {
             {left && <ChapterTree session={session} project={project} path={path} searchRef={search}
                                   onSelect={select} onShelf={onShelf} onError={setIssue}/>}
             {!path ? <div className="book-empty"><BookOpen size={34}/><h2>还没有章节</h2>
-                <button onClick={() => setNewPage(true)}><FilePlus2 size={16}/>新建章节</button>
+                <button type="button" onClick={() => setNewPage(true)}><FilePlus2 size={16}/>新建章节</button>
             </div> : <div className="book-stage">
                 {mode !== 'preview' && <div ref={scroll} className="book-scroll" onScroll={trackHeading} onClickCapture={editLink}>
                     <div className="book-sheet">
@@ -296,6 +304,10 @@ export default function ManuscriptWorkspace({session, active, onShelf}: Props) {
                     <div className="book-scroll book-reading" key={path} ref={mode === 'preview' ? scroll : undefined}
                          onScroll={mode === 'preview' ? trackHeading : undefined}>
                         <div className="book-sheet">
+                            {mode === 'preview' && <div className="book-breadcrumb">
+                                <span title={path}>{current?.group && current.group + '　/　'}{path}</span>
+                                <small>{text.replace(/\s/g, '').length.toLocaleString() + ' 字'}</small>
+                            </div>}
                             <BookPreview session={session} project={project} path={path} text={delayedText}
                                          anchor={anchor} onNavigate={select}/>
                         </div>
@@ -303,18 +315,22 @@ export default function ManuscriptWorkspace({session, active, onShelf}: Props) {
             </div>}
             {showRight && <aside className="book-outline" aria-label="本章大纲">
                 <h2><ListTree size={16}/>本章大纲</h2>
-                {headings.map((item, i) => <button key={i} title={item.text} aria-current={i === highlight ? 'location' : undefined}
+                {headings.map((item, i) => <button type="button" key={i} title={item.text} aria-current={i === highlight ? 'location' : undefined}
                         style={{paddingLeft:10 + Math.min(4, item.depth - 1) * 12}} onClick={() => jump(i)}>{item.text}</button>)}
                 {!headings.length && <p>在正文中添加标题后，这里会显示大纲。</p>}
             </aside>}
         </div>
         <footer className="book-status">
             <span>{formatNames[project.format]}</span><span title={project.root}>{project.root}</span>
-            <button type="button" title="上一章" aria-label="上一章" disabled={index <= 0 || busy}
-                    onClick={() => select(chapters[index - 1].path)}><ChevronLeft size={15}/></button>
-            <span>{index < 0 ? summary ? '目录源码' : '未收录' : `${index + 1} / ${chapters.length} 章`}</span>
-            <button type="button" title="下一章" aria-label="下一章" disabled={!chapters[index + 1] || busy}
-                    onClick={() => select(chapters[index + 1].path)}><ChevronRight size={15}/></button>
+            {index < 0 ? (
+                <span>{summary ? '目录源码' : '未收录'}</span>
+            ) : chapters.length > 1 ? <>
+                <button type="button" title="上一章" aria-label="上一章" disabled={index <= 0 || busy}
+                        onClick={() => select(chapters[index - 1].path)}><ChevronLeft size={15}/></button>
+                <span>{`${index + 1} / ${chapters.length} 章`}</span>
+                <button type="button" title="下一章" aria-label="下一章" disabled={index >= chapters.length - 1 || busy}
+                        onClick={() => select(chapters[index + 1].path)}><ChevronRight size={15}/></button>
+            </> : <span>共 1 章</span>}
         </footer>
         {active && link && <BookLink link={link} session={session} onClose={() => setLink(undefined)}
             onError={setIssue} onNavigate={async (target, heading) => {

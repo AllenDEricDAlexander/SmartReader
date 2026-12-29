@@ -1,7 +1,7 @@
-import {fireEvent, render, screen} from '@testing-library/react';
+import {fireEvent, render, screen, within} from '@testing-library/react';
 import type {ComponentType} from 'react';
 import {describe, expect, it, vi} from 'vitest';
-import {createEmptyDocumentState} from '../documents/documentSessionStore';
+import {addDocumentSession, createEmptyDocumentState} from '../documents/documentSessionStore';
 import type {ReaderPreferences} from '../preferences/preferencesModels';
 import {defaultReaderPreferences} from '../preferences/preferencesStore';
 import {CommandRegistry} from '../commands/commandRegistry';
@@ -126,6 +126,39 @@ function renderSwitch(overrides: Partial<ReaderWorkspaceSwitchTestProps> = {}) {
 }
 
 describe('ReaderWorkspaceSwitch', () => {
+    it('loads the outline on demand and saves corrected targets through the active document adapter', async () => {
+        const documents = addDocumentSession(createEmptyDocumentState(), {
+            kind: 'desktop-path', path: '/tmp/test.pdf', name: 'test.pdf',
+        });
+        const activeSession = {...documents.sessions[0], status: 'ready' as const, totalPages: 10, page: 4};
+        const persistence = {
+            ...createTagPersistence(),
+            loadPdfOutlineOverride: vi.fn().mockResolvedValue(null),
+            savePdfOutlineOverride: vi.fn().mockResolvedValue(undefined),
+        };
+        const jumpToActiveDocumentPage = vi.fn();
+        renderSwitch({
+            documents, activeSession, persistence, jumpToActiveDocumentPage, activeWorkspace: 'reader',
+            documentInfo: {
+                sessionId: activeSession.id, pageCount: 10, pdfVersion: null, title: null, author: null,
+                subject: null, keywords: null, creator: null, producer: null,
+                outline: [{id: '0', title: '目录错误', page: null, children: []}],
+            },
+        });
+        expect(persistence.loadPdfOutlineOverride).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', {name: '目录'}));
+        fireEvent.click(await screen.findByRole('button', {name: '编辑目录'}));
+        expect(persistence.loadPdfOutlineOverride).toHaveBeenCalledExactlyOnceWith(activeSession.documentKey);
+        const editor = within(screen.getByRole('complementary', {name: '编辑目录'}));
+        fireEvent.change(editor.getByLabelText('章节标题'), {target: {value: '修正章节'}});
+        fireEvent.click(editor.getByRole('button', {name: '使用当前页（4）'}));
+        fireEvent.click(editor.getByRole('button', {name: '保存目录'}));
+        fireEvent.click(await screen.findByRole('button', {name: '修正章节，第 4 页'}));
+        expect(jumpToActiveDocumentPage).toHaveBeenCalledExactlyOnceWith(4);
+        expect(persistence.savePdfOutlineOverride).toHaveBeenCalledExactlyOnceWith(activeSession.documentKey,
+            [{title: '修正章节', page: 4, depth: 0}]);
+    });
+
     it('renders the home dashboard branch', () => {
         renderSwitch();
 

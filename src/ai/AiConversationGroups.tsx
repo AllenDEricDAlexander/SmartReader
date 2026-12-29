@@ -172,7 +172,7 @@ export function AiConversationGroups({
     }
 
     return <section className="ai-history-groups" aria-label="会话分组管理">
-        <label><span>会话分组</span><select aria-label="筛选会话分组"
+        <label><select aria-label="筛选会话分组"
                                             disabled={!activity.sessionLoaded || activity.conversationBusy}
                                             value={selectedId === undefined ? 'all' : selectedId ?? ''}
                                             onChange={(event) => {
@@ -215,7 +215,7 @@ export function AiConversationGroups({
             </div>
         </div> : null}
         {error ? <p className="settings-error" role="alert">{error}</p> : null}
-        {notice ? <p className="ai-muted" role="status">{notice}</p> : null}
+        {notice ? <p className={notice === '分组已折叠。' || notice === '分组已展开。' ? 'ai-message-announcement' : 'ai-muted'} role="status">{notice}</p> : null}
         {groups.length ? <ul className="ai-group-list" aria-label="会话分组" ref={groupList}>
             {visibleGroups.map((group) => {
                 const expanded = !group.collapsed || searching;

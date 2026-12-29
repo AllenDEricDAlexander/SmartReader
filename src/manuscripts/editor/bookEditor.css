@@ -22,6 +22,12 @@
     color: var(--sr-text-secondary);
     cursor: pointer;
 }
+.manuscript-format-button.manuscript-format-dropdown {
+    flex: 0 0 auto;
+    width: auto;
+    padding: 0 6px;
+    gap: 2px;
+}
 .manuscript-format-button:hover:not(:disabled),
 .manuscript-format-menu-item:hover,
 .manuscript-format-menu-item[data-selected="true"] {
@@ -41,8 +47,7 @@
     .manuscript-format-extra { display: none; }
 }
 @container (min-width: 330px) and (max-width: 391px) {
-    .manuscript-format-extra:nth-of-type(6), .manuscript-format-extra:nth-of-type(7),
-    .manuscript-format-extra:nth-of-type(8) { display: flex; }
+    .manuscript-format-extra.manuscript-format-priority { display: flex; }
 }
 .manuscript-format-popover {
     position: fixed;
@@ -56,6 +61,7 @@
     color: var(--sr-text);
     max-height: min(420px, 70vh);
     overflow-y: auto;
+    transform-origin: top left;
 }
 .manuscript-format-menu-item {
     display: flex;
@@ -154,8 +160,8 @@
 .manuscript-rich-editor .ProseMirror blockquote {
     margin: 1em 0;
     padding: .55em 1.1em;
-    border-left: 2px solid var(--sr-primary);
-    border-radius: 4px;
+    border: 1px solid var(--sr-primary-border);
+    border-radius: 6px;
     background: var(--sr-primary-soft);
     color: var(--sr-text-secondary);
     font-style: italic;
@@ -195,7 +201,7 @@
     border-bottom: 1px solid var(--sr-border);
     padding: 3px 1em;
     color: var(--sr-text-muted);
-    font: 12px/1.45 Inter, -apple-system, sans-serif;
+    font: 12px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
 }
 .manuscript-rich-editor .ProseMirror hr { border: 0; border-top: 1px solid var(--sr-border-strong); margin: 1.5em 0; }
 .manuscript-rich-editor .ProseMirror table { border-collapse: collapse; table-layout: fixed; width: 100%; margin: 1em 0; font-size: .93em; }
@@ -211,7 +217,7 @@
 .manuscript-rich-editor .ProseMirror .manuscript-image { display: inline-block; max-width: 100%; vertical-align: middle; }
 .manuscript-rich-editor .ProseMirror .manuscript-image img { max-width: 100%; max-height: 70vh; object-fit: contain; border-radius: 4px; }
 .manuscript-rich-editor .ProseMirror .manuscript-image-status {
-    display: inline-block; padding: 5px 9px; font: 12px/1.6 Inter, -apple-system, sans-serif;
+    display: inline-block; padding: 5px 9px; font: 12px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
     background: var(--sr-surface-muted); color: var(--sr-text-secondary); border: 1px dashed var(--sr-border-strong); border-radius: 5px;
 }
 .manuscript-rich-editor .ProseMirror .manuscript-image [hidden] { display: none; }

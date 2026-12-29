@@ -44,8 +44,7 @@ export function LibraryCompareWorkspace({library, onClose, renderer}: LibraryCom
         <section className="library-compare" aria-label="对比阅读工作区">
             <header className="library-compare-header">
                 <div>
-                    <span><Columns2 size={16} aria-hidden="true"/>Compare</span>
-                    <h1>对比阅读</h1>
+                    <h1><Columns2 size={18} aria-hidden="true"/> 对比阅读</h1>
                     <p>左右独立定位与缩放，已有批注以只读方式展示。</p>
                 </div>
                 <button type="button" aria-label="返回首页" onClick={onClose}><X size={16}/></button>
@@ -157,7 +156,7 @@ function ComparePane({side, defaultIndex, library, papers, renderer}: {
                                                       value={item.id}>{item.metadata.title || item.fileName}</option>)}
                     </select>
                 </label>
-                {paper ? <p title={paper.fileName}>{paper.fileName}</p> : <p>选择已导入并解锁的 PDF</p>}
+                {paper ? (paper.metadata.title && paper.metadata.title !== paper.fileName ? <p title={paper.fileName}>{paper.fileName}</p> : null) : <p>选择已导入并解锁的 PDF</p>}
             </div>
             <div className="library-compare-toolbar" aria-label={`${side}阅读工具`}>
                 <form onSubmit={(event) => {

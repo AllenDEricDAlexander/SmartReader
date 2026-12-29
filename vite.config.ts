@@ -23,6 +23,8 @@ export default defineConfig({
     exclude: [
       '**/node_modules/**',
       '**/dist/**',
+      '**/.agents/**',
+      '**/.oil-ui/**',
       '**/.worktrees/**',
       '**/src-tauri/target/**',
       '**/src-tauri/gen/**',

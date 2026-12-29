@@ -94,13 +94,14 @@ describe('ShortcutSettings', () => {
         expect(screen.getByRole('button', {name: '录制 Global Search'})).toBeInTheDocument();
     });
 
-    it('records a chord from the pencil without dispatching it as a workspace shortcut', () => {
+    it('records a chord from the keycap button without dispatching it as a workspace shortcut', () => {
         const {onChange} = renderShortcuts();
         const handleGlobalKeyDown = vi.fn();
         window.addEventListener('keydown', handleGlobalKeyDown);
         try {
             const record = screen.getByRole('button', {name: '录制 Open File'});
-            fireEvent.click(screen.getByRole('button', {name: '编辑 Open File'}));
+            record.focus();
+            fireEvent.click(record);
             expect(record).toHaveFocus();
             expect(record).toHaveAttribute('aria-pressed', 'true');
             fireEvent.keyDown(record, {key: 'Control', ctrlKey: true});

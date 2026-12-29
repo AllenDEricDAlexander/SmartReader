@@ -53,9 +53,6 @@ export function SessionRestoreSettings({
                     >
                         全部标签
                     </button>
-                    <button type="button" disabled title="即将支持">
-                        最近项目 <small>即将支持</small>
-                    </button>
                 </div>
             </SettingsRow>
         </SettingsGroup>

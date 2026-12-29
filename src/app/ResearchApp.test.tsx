@@ -61,6 +61,8 @@ function basePersistence(): PersistenceApi {
             session = structuredClone(next);
         }),
         loadReaderSession: vi.fn(async () => structuredClone(session)),
+        loadPdfOutlineOverride: vi.fn(async () => null),
+        savePdfOutlineOverride: vi.fn(async () => undefined),
         saveBookmark: vi.fn(async (bookmark) => ({...bookmark, id: bookmark.id ?? 100})),
         listBookmarks: vi.fn(async () => []),
         listAllBookmarks: vi.fn(async () => []),

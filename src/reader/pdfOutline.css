@@ -1,0 +1,269 @@
+#reader-outline .pdf-outline-document {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    gap: 6px;
+    padding: 6px 10px 6px 14px;
+    min-height: 40px;
+    border-bottom: 1px solid var(--sr-border);
+}
+
+#reader-outline {
+    min-width: 204px;
+}
+
+.pdf-outline-row:has([aria-current="location"]) {
+    background: var(--sr-primary-soft);
+    color: var(--sr-primary-text);
+    box-shadow: inset 0 0 0 1px var(--sr-primary-border);
+}
+
+.pdf-outline-document span {
+    flex: 1;
+    min-width: 0;
+}
+
+.pdf-outline-document small,
+.pdf-outline-document button {
+    flex: none;
+}
+
+.pdf-outline-document small {
+    font-size: 11px;
+    white-space: nowrap;
+    color: var(--sr-text-muted);
+}
+
+#reader-outline .toolbar-text-button {
+    gap: 4px;
+    padding-inline: 6px;
+    font-size: 12px;
+}
+
+.pdf-outline-document button,
+.outline-page button {
+    color: var(--sr-primary-text);
+}
+
+.outline-load-error {
+    padding: 6px 8px;
+    font-size: 12px;
+    color: var(--sr-danger-text);
+}
+
+.outline-create {
+    display: flex;
+    margin: 0 auto 20px;
+    padding: 0 12px;
+    font-size: 13px;
+    color: var(--sr-primary-text);
+}
+
+#reader-outline:has(.outline-editor) {
+    flex: 0 0 clamp(270px, 23vw, 300px);
+}
+
+#reader-outline .reader-drawer-content:has(.outline-editor) {
+    flex: 1;
+}
+
+.outline-save {
+    min-height: 29px;
+    padding: 0 12px;
+    font-size: 12px;
+}
+
+.outline-editor {
+    display: grid;
+    grid-template-rows: auto minmax(86px, 1fr) auto;
+    height: 100%;
+    color: var(--sr-text-secondary);
+    font-size: 13px;
+}
+
+.outline-tools, .outline-moves, .outline-reset, .outline-confirm div, .outline-shift div {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.outline-tools {
+    justify-content: space-between;
+    padding: 5px 8px;
+    background: var(--sr-surface-muted);
+    border-bottom: 1px solid var(--sr-border);
+}
+
+.outline-tools button, .outline-reset button:not(.danger-action) {
+    color: var(--sr-text-secondary);
+}
+
+.outline-edit-list {
+    margin: 0;
+    padding: 8px;
+    list-style: none;
+    overflow-y: auto;
+}
+
+.outline-edit-list li {
+    display: flex;
+    align-items: center;
+    margin-bottom: 2px;
+    border-radius: var(--sr-radius-sm);
+}
+
+.outline-edit-list li[data-depth="0"] {
+    font-weight: 600;
+    color: var(--sr-text);
+}
+
+.outline-pick:disabled {
+    opacity: 1;
+}
+
+.outline-edit-list li:hover {
+    background: var(--sr-surface-muted);
+}
+
+.outline-edit-list li.is-selected {
+    background: var(--sr-primary-soft);
+    color: var(--sr-primary-text);
+    box-shadow: inset 0 0 0 1px var(--sr-primary-border);
+    font-weight: 600;
+}
+
+.outline-edit-list button {
+    min-height: 30px;
+    background: transparent;
+    border: none;
+    color: inherit;
+    padding: 4px 6px;
+}
+
+.outline-edit-list .outline-pick {
+    flex: 1;
+    justify-content: flex-start;
+    min-width: 0;
+    text-align: left;
+    gap: 5px;
+}
+
+.outline-pick svg {
+    flex: none;
+    color: var(--sr-text-muted);
+}
+
+.outline-pick span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.outline-preview, .outline-no-target {
+    min-width: 40px;
+    text-align: center;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.outline-edit-list .outline-preview:hover {
+    color: var(--sr-primary-text);
+    text-decoration: underline;
+}
+
+.outline-edit-empty {
+    justify-content: center;
+    margin-top: 24px;
+    color: var(--sr-text-muted);
+}
+
+.outline-editor-footer {
+    padding: 6px 10px 8px;
+    border-top: 1px solid var(--sr-border);
+    background: var(--sr-surface);
+    font-size: 12px;
+}
+
+.outline-fields, .outline-shift {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+    border: 0;
+}
+
+.outline-moves button:last-child, .outline-reset .danger-action {
+    margin-left: auto;
+}
+
+.outline-editor-footer label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    color: var(--sr-text-muted);
+}
+
+.outline-editor-footer :is(input, select) {
+    width: 100%;
+    height: 32px;
+    font-size: 13px;
+}
+
+.outline-editor-footer input::placeholder {
+    color: var(--sr-text-muted);
+}
+
+.outline-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 6px;
+}
+
+.outline-reset:not(:empty) {
+    margin-top: 6px;
+    justify-content: space-between;
+}
+
+.outline-confirm, .outline-shift {
+    padding-block: 6px;
+}
+
+.outline-editor-footer p {
+    margin: 6px 0;
+    line-height: 1.6;
+}
+
+.outline-editor-footer [role="alert"] {
+    color: var(--sr-danger-text);
+}
+
+.outline-confirm div, .outline-shift div {
+    justify-content: flex-end;
+}
+
+.outline-confirm button, .outline-shift button {
+    padding: 0 8px;
+}
+
+@media (max-width: 1120px) {
+    #reader-outline .outline-tools button, #reader-outline .outline-reset button {
+        padding-inline: 4px;
+    }
+}
+
+/* Leave the notes controls usable when all three side panels are open. */
+@media (min-width: 841px) and (max-width: 1040px) {
+    .reader-body:has(#reader-outline):has(#reader-current-reading) #reader-ai {
+        flex-basis: 28%;
+    }
+
+    .reader-body:has(#reader-outline):has(#reader-ai) .reader-left-panel {
+        min-width: 184px;
+    }
+
+    .reader-body:has(#reader-outline):has(#reader-ai) .viewer-pane {
+        flex-basis: 18%;
+    }
+}

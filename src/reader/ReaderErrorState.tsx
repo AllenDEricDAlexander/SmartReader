@@ -9,10 +9,10 @@ export function ReaderErrorState({title, message, canRetry, onRetry}: ReaderErro
     return (
         <section className="reader-error" role="alert">
             <h2>{title}</h2>
-            <p>{message ?? 'PDF failed to load.'}</p>
+            <p>{message ?? 'PDF 加载失败。'}</p>
             {canRetry ? (
                 <button type="button" onClick={() => void onRetry()}>
-                    Retry
+                    重试
                 </button>
             ) : null}
         </section>

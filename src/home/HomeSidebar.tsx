@@ -236,7 +236,7 @@ export function HomeSidebar({
                 <SidebarGroup activePage={activePage} label="工具" items={toolItems}/>
             </nav>
             <div className="home-sidebar-actions">
-                <AccountCenter key={activePage}/>
+                <AccountCenter activePage={activePage}/>
                 <button type="button" className="home-sidebar-action" aria-label="打开设置" title="设置"
                         onClick={onOpenSettings}>
                     <Settings size={16} aria-hidden="true"/>

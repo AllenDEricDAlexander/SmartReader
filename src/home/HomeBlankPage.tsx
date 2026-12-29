@@ -24,7 +24,6 @@ export function HomeBlankPage({page}: HomeBlankPageProps) {
     return (
         <section className="home-panel home-blank-page" aria-labelledby="home-blank-page-title">
             <div className="section-heading">
-                <p>SmartReader</p>
                 <h2 id="home-blank-page-title">{label}</h2>
             </div>
         </section>

@@ -148,7 +148,7 @@
 .account-nav button[aria-current="page"]::after {
     content: "";
     position: absolute;
-    inset: auto 0 -2px;
+    inset: auto 0 -1px;
     height: 2px;
     background: var(--sr-primary);
 }
@@ -305,15 +305,10 @@
 }
 
 .account-actions {
+    justify-content: flex-end;
     padding: 12px 22px;
     border-top: 1px solid var(--sr-border);
-    gap: 6px;
-}
-
-.account-actions span {
-    color: var(--sr-text-muted);
-    font-size: 12px;
-    margin-right: auto;
+    gap: 8px;
 }
 
 .account-actions button:not(.library-primary) {
@@ -323,17 +318,4 @@
 .account-retry {
     justify-content: flex-end;
     margin-top: 12px;
-}
-
-@media (max-width: 960px) {
-    .account-entry.home-sidebar-action {
-        gap: 2px;
-        padding: 4px 0;
-        font-size: 11px;
-    }
-
-    .account-entry .home-nav-label {
-        display: block;
-        max-width: 100%;
-    }
 }

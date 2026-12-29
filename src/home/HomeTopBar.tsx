@@ -1,4 +1,4 @@
-import {BookMarked, Columns2, FileInput, FolderOpen, LibraryBig, Search, Settings,} from 'lucide-react';
+import {Bookmark, FileInput, FolderOpen, GitCompare, Highlighter, Search, Settings,} from 'lucide-react';
 import {type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, useRef} from 'react';
 import appLogoUrl from '../../favicon.png';
 
@@ -113,23 +113,23 @@ export function HomeTopBar({
 
             {themeSwitcher}
             <nav className="top-shortcuts" aria-label="全局快捷入口">
-                <button type="button" aria-label="导入文献" onClick={onOpenImport}>
+                <button type="button" aria-label="导入文献" title="导入文献" onClick={onOpenImport}>
                     <FileInput size={18}/>
                     <span>导入文献</span>
                 </button>
-                <button type="button" aria-label="对比阅读" onClick={onOpenCompare}>
-                    <Columns2 size={18}/>
+                <button type="button" aria-label="对比阅读" title="对比阅读" onClick={onOpenCompare}>
+                    <GitCompare size={18}/>
                     <span>对比阅读</span>
                 </button>
-                <button type="button" aria-label="批注管理" onClick={onOpenAnnotations}>
-                    <LibraryBig size={18}/>
+                <button type="button" aria-label="批注管理" title="批注管理" onClick={onOpenAnnotations}>
+                    <Highlighter size={18}/>
                     <span>批注管理</span>
                 </button>
-                <button type="button" aria-label="书签" onClick={onOpenBookmarks}>
-                    <BookMarked size={18}/>
+                <button type="button" aria-label="书签" title="书签管理" onClick={onOpenBookmarks}>
+                    <Bookmark size={18}/>
                     <span>书签</span>
                 </button>
-                <button type="button" aria-label="设置" onClick={onOpenSettings}>
+                <button type="button" aria-label="设置" title="设置" onClick={onOpenSettings}>
                     <Settings size={18}/>
                     <span>设置</span>
                 </button>

@@ -44,7 +44,7 @@ type PdfExtractor = (bytes: Uint8Array, options?: {
 }) => Promise<PdfExtraction>;
 type PaperUpdates = Partial<Pick<Paper,
     'favorite' | 'pinned' | 'lastPage' | 'zoom' | 'lastReadAt' | 'recentHidden' |
-    'readingSeconds' | 'annotations' | 'bookmarks' | 'tagIds' | 'aiStatus' | 'aiError' | 'knowledgeExcluded'
+    'readingSeconds' | 'annotations' | 'bookmarks' | 'outlineOverride' | 'tagIds' | 'aiStatus' | 'aiError' | 'knowledgeExcluded'
 >>;
 type LibraryTransaction = {
     snapshot: LibrarySnapshot;

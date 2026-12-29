@@ -125,6 +125,13 @@ export function HomeFavoriteFilesWorkspace({
         }
     };
 
+    const filtering =
+        query.trim() !== '' ||
+        progressFilter !== 'all' ||
+        tagFilter !== 'all' ||
+        directoryFilter !== 'all' ||
+        sourceFilter !== 'all';
+
     const clearFilters = () => {
         setQuery('');
         setSortMode('recent');
@@ -172,8 +179,6 @@ export function HomeFavoriteFilesWorkspace({
                 <Star size={16} fill="currentColor"/>
             </button>
             <BookListMenu name={document.displayName} disabled={batchBusy} actions={[
-                {label: '打开', onSelect: () => onOpenDocument(document)},
-                {label: '取消收藏', onSelect: () => onToggleFavorite(document.documentKey, false)},
                 {label: '定位文件', onSelect: () => onLocateFile(document)},
             ]}/>
         </div>
@@ -217,10 +222,10 @@ export function HomeFavoriteFilesWorkspace({
                 </div>
                 <div className="favorite-workspace-progress">
                     <span>阅读进度</span>
-                    <div className="recent-progress" aria-label={`阅读进度 ${progressPercent}`}>
-                        <span style={{width: progressPercent}}/>
+                    <div className="recent-progress" aria-label={`阅读进度 ${progressPercent}%`}>
+                        <span style={{width: `${progressPercent}%`}}/>
                     </div>
-                    <strong>{progressPercent}</strong>
+                    <strong>{progressPercent}%</strong>
                 </div>
                 {renderTags(document)}
                 {renderActions(document)}
@@ -233,7 +238,6 @@ export function HomeFavoriteFilesWorkspace({
             <section className="home-panel favorite-workspace" aria-labelledby="favorite-workspace-title">
                 <div className="section-heading horizontal recent-workspace-heading">
                     <div>
-                        <p>文档管理</p>
                         <h2 id="favorite-workspace-title">收藏文件</h2>
                         <span>集中管理已收藏的本地 PDF。</span>
                     </div>
@@ -346,7 +350,7 @@ export function HomeFavoriteFilesWorkspace({
                                     列表视图
                                 </button>
                             </div>
-                            <button type="button" className="text-link-button" onClick={clearFilters}>
+                            <button type="button" className="text-link-button" disabled={!filtering} onClick={clearFilters}>
                                 清除筛选
                             </button>
                         </div>

@@ -171,6 +171,57 @@ describe('library reader persistence adapter', () => {
         expect(paperToPersistedDocument({...paper, lastReadAt: time, pageCount: 0}).progress).toBe(0);
     });
 
+    it('keeps custom outlines with each paper across progress saves, reload, clear, reset and deletion', async () => {
+        const {api, base, library, paper, key, backend, extract} = await fixture();
+        const other = await library.importPdf(new TextEncoder().encode('%PDF-1.7\nother'), 'research.pdf');
+        const items = [{title: '分组', page: null, depth: 0}, {title: '正文', page: 2, depth: 1}];
+        await expect(api.loadPdfOutlineOverride(key)).resolves.toBeNull();
+        const saving = api.savePdfOutlineOverride(key, items);
+        const reading = api.loadPdfOutlineOverride(key);
+        await saving;
+        expect(await reading).toEqual(items);
+        await api.saveDocument({...paperToPersistedDocument(paper), lastPage: 5});
+        await expect(api.loadPdfOutlineOverride(paperDocumentKey(other.id))).resolves.toBeNull();
+        const reopened = new LibraryService(backend.storage, extract);
+        const restored = createLibraryPersistence(base, reopened);
+        const copy = await restored.loadPdfOutlineOverride(key);
+        expect(copy).toEqual(items);
+        copy![0].title = 'changed';
+        await expect(restored.loadPdfOutlineOverride(key)).resolves.toEqual(items);
+        await restored.savePdfOutlineOverride(key, []);
+        await expect(restored.loadPdfOutlineOverride(key)).resolves.toEqual([]);
+        await restored.savePdfOutlineOverride(key, null);
+        await expect(restored.loadPdfOutlineOverride(key)).resolves.toBeNull();
+        await restored.savePdfOutlineOverride(key, items);
+        await reopened.deletePapers([paper.id]);
+        await expect(restored.loadPdfOutlineOverride(key)).rejects.toThrow('不存在');
+        expect(JSON.stringify(backend.snapshot())).not.toContain('正文');
+    });
+
+    it('protects private outlines in the vault and routes only legacy keys to native outline storage', async () => {
+        const {api, base, library, key, backend, encrypt} = await fixture();
+        const save = vi.spyOn(base, 'savePdfOutlineOverride').mockResolvedValue(undefined);
+        const load = vi.spyOn(base, 'loadPdfOutlineOverride').mockResolvedValue([]);
+        const items = [{title: 'Private chapter', page: 3, depth: 0}];
+        await api.savePdfOutlineOverride(key, items);
+        const vault = await encrypt();
+        expect(JSON.stringify(backend.snapshot())).not.toContain('Private chapter');
+        await api.savePdfOutlineOverride(key, [{...items[0], page: 8}]);
+        await library.lockVault(vault.id);
+        await expect(api.loadPdfOutlineOverride(key)).rejects.toThrow('锁定');
+        await expect(api.savePdfOutlineOverride(key, null)).rejects.toThrow('锁定');
+        expect(JSON.stringify(backend.snapshot())).not.toContain('Private chapter');
+        await library.unlockVault(vault.id, 'strong password');
+        await expect(api.loadPdfOutlineOverride(key)).resolves.toEqual([{...items[0], page: 8}]);
+        expect(save).not.toHaveBeenCalled();
+        expect(load).not.toHaveBeenCalled();
+        const legacy = 'desktop:/tmp/research.pdf';
+        await api.savePdfOutlineOverride(legacy, []);
+        expect(save).toHaveBeenCalledExactlyOnceWith(legacy, []);
+        await expect(api.loadPdfOutlineOverride(legacy)).resolves.toEqual([]);
+        expect(load).toHaveBeenCalledExactlyOnceWith(legacy);
+    });
+
     it('maps managed documents without exposing file paths or overwriting edited metadata', async () => {
         const {api, base, library, paper, key} = await fixture();
         await library.editMetadata(paper.id, {title: 'User title', year: '2026'});

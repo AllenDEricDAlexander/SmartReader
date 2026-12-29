@@ -13,24 +13,19 @@
     justify-content: space-between;
     gap: 20px;
     flex: 0 0 auto;
-    padding: 18px 24px;
+    padding: 12px 20px;
     border-bottom: 1px solid var(--sr-border);
     background: var(--sr-header-bg, var(--sr-surface));
     backdrop-filter: blur(10px);
 }
 
-.library-compare-header span {
+.library-compare-header h1 {
     display: flex;
     align-items: center;
-    gap: 7px;
-    color: var(--sr-primary);
-    font-size: 12px;
-}
-
-.library-compare-header h1 {
-    margin: 6px 0;
-    font-size: 23px;
-    line-height: 1.4;
+    gap: 8px;
+    margin: 0 0 3px;
+    font-size: 18px;
+    line-height: 1.35;
 }
 
 .library-compare-header p,
@@ -118,10 +113,11 @@
 .library-compare-toolbar {
     flex: 0 0 auto;
     flex-wrap: wrap;
-    padding: 8px 10px;
+    padding: 8px 12px;
     border-bottom: 1px solid var(--sr-border);
     background: var(--sr-surface-muted);
-    font-size: 11px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
 }
 
 .library-compare-toolbar form {
@@ -129,29 +125,31 @@
 }
 
 .library-compare-toolbar input {
-    width: 48px;
+    width: 52px;
     min-width: 0;
     padding: 4px;
     border: 1px solid var(--sr-border);
-    border-radius: 4px;
+    border-radius: 6px;
     background: var(--sr-surface);
     color: var(--sr-text);
     text-align: center;
+    font-variant-numeric: tabular-nums;
 }
 
 .library-compare-toolbar button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 26px;
-    padding: 4px 6px;
-    font-size: 10px;
+    min-height: 28px;
+    padding: 4px 8px;
+    font-size: 12px;
     white-space: nowrap;
 }
 
 .library-compare-toolbar output {
-    min-width: 35px;
+    min-width: 40px;
     text-align: center;
+    font-variant-numeric: tabular-nums;
 }
 
 .library-compare-viewer {

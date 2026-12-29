@@ -1,4 +1,4 @@
-import {ChevronLeft, ChevronRight, Cloud, Database, KeyRound, Layers3, Plus, Server, ShieldCheck, SlidersHorizontal, Trash2} from 'lucide-react';
+import {Cloud, Database, KeyRound, Layers3, Plus, Server, ShieldCheck, SlidersHorizontal, Trash2} from 'lucide-react';
 import {type FormEvent, useEffect, useId, useRef, useState, useSyncExternalStore} from 'react';
 import type {AiService} from '../ai/aiService';
 import {isProviderReady} from '../ai/readerProviderSelection';
@@ -86,7 +86,6 @@ export function AiSettings({library, ai}: AiSettingsProps) {
     const providerNameRef = useRef<HTMLInputElement>(null);
     const providerListRef = useRef<HTMLDivElement>(null);
     const selectedProviderRef = useRef<HTMLButtonElement>(null);
-    const [providerListScroll, setProviderListScroll] = useState({before: false, after: false});
     const unlockFormId = useId();
     const apiKeyHelpId = useId();
     const generationHelpId = useId();
@@ -122,25 +121,6 @@ export function AiSettings({library, ai}: AiSettingsProps) {
             setKnowledgeDraft(settings.knowledge ?? {backend: 'local', milvusUrl: ''});
         }
     }, [libraryView.loaded, settings, currentProviderId]);
-
-    useEffect(() => {
-        const list = providerListRef.current;
-        if (!list) return;
-        const measure = () => {
-            const before = list.scrollLeft > 1;
-            const after = list.scrollWidth - list.clientWidth - list.scrollLeft > 1;
-            setProviderListScroll((previous) => previous.before === before && previous.after === after
-                ? previous : {before, after});
-        };
-        measure();
-        list.addEventListener('scroll', measure, {passive: true});
-        const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
-        observer?.observe(list);
-        return () => {
-            list.removeEventListener('scroll', measure);
-            observer?.disconnect();
-        };
-    }, [settings.providers.length]);
 
     useEffect(() => {
         const list = providerListRef.current;
@@ -255,20 +235,6 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                             <span>{settings.providers.length} 个</span>
                         </div>
                         <div className="ai-provider-directory-actions">
-                            {(providerListScroll.before || providerListScroll.after) && (
-                                <div className="ai-provider-scroll-controls">
-                                    <button type="button" className="settings-icon-button" aria-label="向左滚动厂商"
-                                            disabled={!providerListScroll.before}
-                                            onClick={() => providerListRef.current?.scrollBy({left: -220, behavior: 'instant'})}>
-                                        <ChevronLeft size={15} aria-hidden="true"/>
-                                    </button>
-                                    <button type="button" className="settings-icon-button" aria-label="向右滚动厂商"
-                                            disabled={!providerListScroll.after}
-                                            onClick={() => providerListRef.current?.scrollBy({left: 220, behavior: 'instant'})}>
-                                        <ChevronRight size={15} aria-hidden="true"/>
-                                    </button>
-                                </div>
-                            )}
                             <button type="button" className="ai-provider-add" aria-pressed={!draft.id} disabled={disabled}
                                     onClick={() => {
                                         if (draft.id) selectDraft();
@@ -375,9 +341,6 @@ export function AiSettings({library, ai}: AiSettingsProps) {
                         <section className="ai-provider-section" aria-label="密钥与连接验证">
                             <div className="ai-provider-section-heading ai-provider-security-heading">
                                 <h3><KeyRound size={15} aria-hidden="true"/> 密钥与连接</h3>
-                                <SettingsBadge tone={selectedKeyState?.tone}>
-                                    {selectedKeyState?.label ?? '未配置'}
-                                </SettingsBadge>
                             </div>
                             <div className="settings-ai-block settings-ai-form-grid">
                                 <label>

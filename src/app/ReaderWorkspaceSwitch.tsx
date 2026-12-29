@@ -17,6 +17,7 @@ import type {
     PersistedAnnotationRecord,
     PersistedBookmark,
     PersistedDocument,
+    PdfOutlinePersistence,
 } from '../persistence/persistenceApi';
 import type {ReaderPreferences} from '../preferences/preferencesModels';
 import {type SettingsSection, SettingsWorkspace} from '../settings/SettingsWorkspace';
@@ -34,6 +35,7 @@ import {useResearch} from './ResearchContext';
 import type {AppWorkspace} from './appTypes';
 import {type ChangeMarkup, NoteDrafts} from '../reader/annotations/NoteDrafts';
 import {ReaderWorkspaceView} from './ReaderWorkspaceView';
+import {useReaderOutline} from '../reader/hooks/useReaderOutline';
 
 type AppVersion = {
     version: string;
@@ -67,7 +69,7 @@ type ReaderWorkspaceSwitchProps = {
     bookmarkDashboardError: string | null;
     bookmarkDashboardLoading: boolean;
     pageInput: string;
-    persistence: Parameters<typeof TagManager>[0]['persistence'];
+    persistence: Parameters<typeof TagManager>[0]['persistence'] & PdfOutlinePersistence;
     readerPreferences: ReaderPreferences;
     preferencesReady?: boolean;
     recentDocuments: PersistedDocument[];
@@ -235,6 +237,7 @@ export function ReaderWorkspaceSwitch({
                                           updateManagedBookmark,
                                       }: ReaderWorkspaceSwitchProps) {
     const research = useResearch();
+    const outline = useReaderOutline(documents.sessions, activeSession, persistence);
     const [readerAiOpen, setReaderAiOpen] = useState(false);
     const [readerAiTurns, setReaderAiTurns] = useState(new Map<string, readonly ReaderAiTurn[]>());
 
@@ -342,6 +345,7 @@ export function ReaderWorkspaceSwitch({
             {activeWorkspace === 'reader' && activeSession ? (
                 <ReaderWorkspaceView
                     key={activeSession.id}
+                    outline={outline}
                     themeSwitcher={themeSwitcher}
                     activeAnnotations={activeAnnotations}
                     activeBookmarks={activeBookmarks}

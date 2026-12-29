@@ -36,10 +36,7 @@ export function ImportWorkspace({
     return (
         <section className="tool-workspace" aria-label="文献导入工作区">
             <header className="workspace-header">
-                <div>
-                    <p>Import</p>
-                    <h1>导入文献</h1>
-                </div>
+                <h1>导入文献</h1>
                 <button type="button" aria-label="返回首页" onClick={onClose}>
                     <X size={14}/>
                 </button>
@@ -59,10 +56,6 @@ export function ImportWorkspace({
                         >
                             <FolderOpen size={18}/>
                             打开本地 PDF
-                        </button>
-                        <button type="button" className="secondary-action" onClick={openBrowserFilePicker}>
-                            <Upload size={18}/>
-                            选择 PDF 文件
                         </button>
                         <input
                             ref={fileInputRef}

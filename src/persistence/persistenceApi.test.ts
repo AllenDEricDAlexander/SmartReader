@@ -81,6 +81,19 @@ describe('persistenceApi', () => {
         expect(invoke).toHaveBeenCalledWith('load_reader_session');
     });
 
+    it('passes custom, empty and reset outlines through separate native commands', async () => {
+        const documentKey = 'desktop:/tmp/book.pdf';
+        const items = [{title: 'Chapter', page: null, depth: 0}, {title: 'Section', page: 5, depth: 1}];
+        const invoke = vi.fn().mockResolvedValueOnce(items);
+        const api = createPersistenceApi(invoke);
+        await expect(api.loadPdfOutlineOverride(documentKey)).resolves.toEqual(items);
+        expect(invoke).toHaveBeenCalledWith('load_pdf_outline_override', {documentKey});
+        for (const next of [items, [], null]) {
+            await api.savePdfOutlineOverride(documentKey, next);
+            expect(invoke).toHaveBeenLastCalledWith('save_pdf_outline_override', {documentKey, items: next});
+        }
+    });
+
     it('persists bookmarks and annotations', async () => {
         const invoke = vi.fn().mockResolvedValue([]);
         const api = createPersistenceApi(invoke);

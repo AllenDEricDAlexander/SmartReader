@@ -89,7 +89,9 @@
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 1px;
+    border: 1px solid var(--sr-border);
     border-radius: var(--sr-radius);
+    background: var(--sr-border);
     overflow: hidden;
     margin: 0;
     font-variant-numeric: tabular-nums;

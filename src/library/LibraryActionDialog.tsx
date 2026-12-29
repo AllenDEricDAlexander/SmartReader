@@ -127,7 +127,11 @@ export function LibraryActionDialog({action, library, view, onClose, onComplete}
     };
     const passwordAction = action.kind === 'encryptFolder' || action.kind === 'unlockVault' || action.kind === 'reindex';
 
-    return <LibraryDialog title={titles[action.kind]} busy={saving} onClose={onClose}>
+    const dialogTitle = action.kind === 'categorize' && action.paperIds.length === 1
+        ? '文献归类'
+        : titles[action.kind];
+
+    return <LibraryDialog title={dialogTitle} busy={saving} onClose={onClose}>
         <form onSubmit={(event) => void submit(event)}>
             {action.kind === 'createFolder' || action.kind === 'renameFolder' ?
                 <label><span>分类名称</span><input aria-label="分类名称" data-autofocus value={name} maxLength={100}

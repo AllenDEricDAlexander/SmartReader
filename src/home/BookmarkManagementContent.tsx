@@ -236,6 +236,13 @@ export function BookmarkManagementContent({
                 {management.batchMode ? (
                     <BookmarkBatchToolbar
                         selectedCount={selectedBatchBookmarks.length}
+                        selectedOnPageCount={management.derived.visibleBookmarks.filter(
+                            (bookmark) =>
+                                bookmark.id != null && management.selectedBatchIds.has(bookmark.id),
+                        ).length}
+                        hasVisibleBookmarks={management.derived.visibleBookmarks.length > 0}
+                        allVisibleSelected={management.allVisibleSelected}
+                        onToggleVisible={management.toggleVisibleBatchSelection}
                         onRequestDelete={() =>
                             setDeleteConfirmation({
                                 kind: 'batch',
@@ -264,12 +271,10 @@ export function BookmarkManagementContent({
                             selectedBookmarkId={management.selectedBookmarkId}
                             batchMode={management.batchMode}
                             selectedBatchIds={management.selectedBatchIds}
-                            allVisibleSelected={management.allVisibleSelected}
                             pendingFocusId={management.pendingFocusId}
                             onToggleDocument={management.toggleDocument}
                             onSelectBookmark={management.selectBookmark}
                             onToggleBatchSelection={management.toggleBatchSelection}
-                            onToggleVisibleBatchSelection={management.toggleVisibleBatchSelection}
                             onPendingFocusHandled={() => management.setPendingFocusId(null)}
                             canOpenBookmark={canOpenBookmark}
                             onOpenBookmark={(bookmark) => void onOpenBookmark(bookmark)}
@@ -399,9 +404,17 @@ export function BookmarkManagementContent({
 
 function BookmarkBatchToolbar({
                                   selectedCount,
+                                  selectedOnPageCount,
+                                  hasVisibleBookmarks,
+                                  allVisibleSelected,
+                                  onToggleVisible,
                                   onRequestDelete,
                               }: {
     selectedCount: number;
+    selectedOnPageCount: number;
+    hasVisibleBookmarks: boolean;
+    allVisibleSelected: boolean;
+    onToggleVisible(selected: boolean): void;
     onRequestDelete(): void;
 }) {
     return (
@@ -410,7 +423,25 @@ function BookmarkBatchToolbar({
             role="region"
             aria-label="书签批量操作"
         >
-            <strong>已选择 {selectedCount} 条书签</strong>
+            <div className="bookmark-management-batch-summary">
+                {hasVisibleBookmarks ? (
+                    <label className="bookmark-management-batch-select">
+                        <input
+                            type="checkbox"
+                            aria-label="选择当前页书签"
+                            checked={allVisibleSelected}
+                            ref={(element) => {
+                                if (element) {
+                                    element.indeterminate = selectedOnPageCount > 0 && !allVisibleSelected;
+                                }
+                            }}
+                            onChange={(event) => onToggleVisible(event.currentTarget.checked)}
+                        />
+                        <span>全选本页</span>
+                    </label>
+                ) : null}
+                <strong>已选择 {selectedCount} 条书签</strong>
+            </div>
             <button type="button" disabled={selectedCount === 0} onClick={onRequestDelete}>
                 批量删除 {selectedCount} 条书签
             </button>

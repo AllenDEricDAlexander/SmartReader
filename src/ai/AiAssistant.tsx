@@ -3,6 +3,8 @@ import {theme as antTheme, type ThemeConfig} from 'antd';
 import {
     ArrowDown,
     BookOpen,
+    ChevronRight,
+    ChevronUp,
     Network,
     PanelLeft,
     Plus,
@@ -54,27 +56,48 @@ const questionPrompts = {
     direct: ['帮我梳理这个研究问题', '解释一个研究概念'],
 };
 
+const assistantThemeTokens: Record<ReaderTheme, NonNullable<ThemeConfig['token']>> = {
+    light: {
+        colorPrimary: '#2f54eb',
+        colorText: '#0f172a',
+        colorTextSecondary: '#53637a',
+        colorBgBase: '#f5f6f8',
+        colorBgContainer: '#ffffff',
+        colorBgElevated: '#ffffff',
+        colorBorder: 'rgba(15, 23, 42, 0.08)',
+        borderRadius: 8,
+        fontFamily: 'inherit',
+    },
+    dark: {
+        colorPrimary: '#2563d9',
+        colorText: '#e2e8f0',
+        colorTextSecondary: '#acb9cc',
+        colorBgBase: '#0f172a',
+        colorBgContainer: '#172033',
+        colorBgElevated: '#1e293b',
+        colorBorder: 'rgba(148, 163, 184, 0.14)',
+        borderRadius: 8,
+        fontFamily: 'inherit',
+    },
+    'eye-care': {
+        colorPrimary: '#276641',
+        colorText: '#1c3523',
+        colorTextSecondary: '#345640',
+        colorBgBase: '#C7EDCC',
+        colorBgContainer: '#d4f2d8',
+        colorBgElevated: '#dcf5df',
+        colorBorder: 'rgba(32, 68, 39, 0.14)',
+        borderRadius: 8,
+        fontFamily: 'inherit',
+    },
+};
+
 function useAssistantTheme(theme: ReaderTheme | undefined): ThemeConfig {
-    const [token, setToken] = useState<ThemeConfig['token']>();
-    useEffect(() => {
-        const styles = getComputedStyle(document.documentElement);
-        const color = (name: string) => styles.getPropertyValue(name).trim() || undefined;
-        setToken({
-            colorPrimary: color('--sr-primary-fill'),
-            colorText: color('--sr-text'),
-            colorTextSecondary: color('--sr-text-muted'),
-            colorBgBase: color('--sr-bg'),
-            colorBgContainer: color('--sr-surface'),
-            colorBgElevated: color('--sr-surface'),
-            colorBorder: color('--sr-border'),
-            borderRadius: 8,
-            fontFamily: 'inherit',
-        });
-    }, [theme]);
+    const resolved = theme ?? 'light';
     return useMemo(() => ({
-        algorithm: theme === 'dark' ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
-        token,
-    }), [theme, token]);
+        algorithm: resolved === 'dark' ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
+        token: assistantThemeTokens[resolved],
+    }), [resolved]);
 }
 
 const retrievalLabels: Record<AiRetrieval, string> = {
@@ -779,6 +802,7 @@ function AiAssistantContent({
                                     <summary ref={knowledgeTrigger}>
                                         <span><BookOpen size={15} aria-hidden="true"/>知识库与检索范围</span>
                                         <small>{grounding === 'direct' ? '当前未使用' : `${scope === 'all' ? '全部' : '已选'} ${scopedCount} 份 · ${ragMode === 'hypergraph' ? '超图推理' : knowledgeLabel}`}</small>
+                                        <ChevronUp size={13} aria-hidden="true" className="ai-knowledge-chevron"/>
                                     </summary>
                                     <div
                                         className={`ai-knowledge-popover${knowledgePane === 'graph' ? ' ai-knowledge-popover-graph' : ''}`}>
@@ -880,7 +904,7 @@ function AiAssistantContent({
                                                         </div>
                                                     </>}
                                                 {removedPapers.length ? <details className="ai-knowledge-removed">
-                                                    <summary>已移除文件（{removedPapers.length}）</summary>
+                                                    <summary><ChevronRight size={13} aria-hidden="true" className="ai-disclosure-chevron"/>已移除文件（{removedPapers.length}）</summary>
                                                     <div className="ai-knowledge-list">
                                                         <BookList compact showHeader={false} label="已移除的知识库文献"
                                                                   items={removedPapers.map(paperBookItem)}
@@ -925,7 +949,7 @@ function AiAssistantContent({
                                 <ConversationUsage messages={messages} onOpenUsage={onOpenUsage}
                                                    contextWindow={modelAvailable ? provider?.contextWindow : undefined}
                                                    providerName={provider?.name} model={selectedModel}/>
-                                <small className="ai-draft-count">{visibleDraft.length} / {maxQuestionLength}</small>
+                                {visibleDraft.length > 0 ? <small className="ai-draft-count">{visibleDraft.length} / {maxQuestionLength}</small> : null}
                                 {pending || activity.asking
                                     ?
                                     <button type="button" className="ai-stop-answer" onClick={cancel}><Square size={14}
@@ -986,7 +1010,7 @@ function AssistantAnswer({message, thinkingStartedAt, onOpenSource, onOpenHyperg
             </p> : null}
             {message.sources?.length ? (
                 <details className="ai-sources-panel">
-                    <summary><BookOpen size={15} aria-hidden="true"/><span>{message.sources.length} 条来源</span>
+                    <summary><ChevronRight size={13} aria-hidden="true" className="ai-disclosure-chevron"/><BookOpen size={15} aria-hidden="true"/><span>{message.sources.length} 条来源</span>
                     </summary>
                     <div className="ai-source-list" aria-label="回答来源">
                         {message.sources.map((source) => (

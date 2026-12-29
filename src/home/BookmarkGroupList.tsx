@@ -1,5 +1,6 @@
-import {type KeyboardEvent, useEffect, useRef, useState} from 'react';
-import {ChevronDown, ChevronRight, FileText, MoreVertical} from 'lucide-react';
+import {type KeyboardEvent, useEffect, useRef} from 'react';
+import {ChevronDown, ChevronRight, FileText} from 'lucide-react';
+import {BookListMenu} from '../components/book-list/BookListMenu';
 import {formatDateTime} from './homeDisplayUtils';
 import {
     type BookmarkDensity,
@@ -16,12 +17,10 @@ type BookmarkGroupListProps = {
     selectedBookmarkId: number | null;
     batchMode: boolean;
     selectedBatchIds: Set<number>;
-    allVisibleSelected: boolean;
     pendingFocusId: number | null;
     onToggleDocument(documentKey: string): void;
     onSelectBookmark(bookmark: BookmarkManagementRecord): void;
     onToggleBatchSelection(id: number, selected: boolean): void;
-    onToggleVisibleBatchSelection(selected: boolean): void;
     onPendingFocusHandled(): void;
     canOpenBookmark(bookmark: BookmarkManagementRecord): boolean;
     onOpenBookmark(bookmark: BookmarkManagementRecord): void;
@@ -37,12 +36,10 @@ export function BookmarkGroupList({
                                       selectedBookmarkId,
                                       batchMode,
                                       selectedBatchIds,
-                                      allVisibleSelected,
                                       pendingFocusId,
                                       onToggleDocument,
                                       onSelectBookmark,
                                       onToggleBatchSelection,
-                                      onToggleVisibleBatchSelection,
                                       onPendingFocusHandled,
                                       canOpenBookmark,
                                       onOpenBookmark,
@@ -70,29 +67,6 @@ export function BookmarkGroupList({
             data-testid="bookmark-management-list"
             data-density={density}
         >
-            {batchMode ? (
-                <div className="bookmark-management-batch-toolbar">
-                    <input
-                        type="checkbox"
-                        aria-label="选择当前页书签"
-                        checked={allVisibleSelected}
-                        ref={(element) => {
-                            if (element) {
-                                const selectedOnPage = groups
-                                    .flatMap((group) => group.bookmarks)
-                                    .filter(
-                                        (bookmark) =>
-                                            bookmark.id != null && selectedBatchIds.has(bookmark.id),
-                                    ).length;
-                                element.indeterminate = selectedOnPage > 0 && !allVisibleSelected;
-                            }
-                        }}
-                        onChange={(event) =>
-                            onToggleVisibleBatchSelection(event.currentTarget.checked)
-                        }
-                    />
-                </div>
-            ) : null}
             {groups.map((group) => {
                 const expanded = expandedDocumentKeys.has(group.document.documentKey);
                 const encodedKey = encodeURIComponent(group.document.documentKey);
@@ -238,47 +212,12 @@ function BookmarkListItem({
     onDelete(): void;
 }) {
     const progress = formatBookmarkPageProgress(bookmark);
-    const [menuOpen, setMenuOpen] = useState(false);
-    const triggerRef = useRef<HTMLButtonElement>(null);
-    const menuItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const handleKeyboardSelection = (event: KeyboardEvent<HTMLTableRowElement>) => {
         if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             onSelect();
         }
     };
-    const menuItems = [
-        {
-            label: `跳转到书签 ${bookmark.title}`,
-            disabled: !canOpen,
-            action: onOpen,
-        },
-        {
-            label: `编辑书签 ${bookmark.title}`,
-            disabled: false,
-            action: onEdit,
-        },
-        {
-            label: `复制引用 ${bookmark.title}`,
-            disabled: false,
-            action: onCopy,
-        },
-        {
-            label: `删除书签 ${bookmark.title}`,
-            disabled: false,
-            action: onDelete,
-        },
-    ];
-
-    useEffect(() => {
-        if (!menuOpen) {
-            return;
-        }
-        menuItemRefs.current.find((item) => item && !item.disabled)?.focus();
-    }, [menuOpen]);
-
-    const closeMenu = () => setMenuOpen(false);
-    const restoreTriggerFocus = () => triggerRef.current?.focus();
 
     return (
         <tr
@@ -325,89 +264,36 @@ function BookmarkListItem({
                 onClick={(event) => event.stopPropagation()}
                 onKeyDown={(event) => event.stopPropagation()}
             >
-                <button
-                    ref={triggerRef}
-                    type="button"
-                    aria-label={`打开书签操作 ${bookmark.title}`}
-                    aria-haspopup="menu"
-                    aria-expanded={menuOpen}
-                    onClick={() => setMenuOpen((current) => !current)}
-                >
-                    <MoreVertical size={16} aria-hidden="true"/>
-                </button>
-                {menuOpen ? (
-                    <div
-                        className="bookmark-management-menu"
-                        role="menu"
-                        aria-label={`书签操作 ${bookmark.title}`}
-                        onKeyDown={(event) =>
-                            moveMenuFocus(
-                                event,
-                                menuItemRefs.current.filter(
-                                    (item): item is HTMLButtonElement => item != null,
-                                ),
-                                closeMenu,
-                                restoreTriggerFocus,
-                            )
-                        }
-                    >
-                        {menuItems.map((item, index) => (
-                            <button
-                                key={item.label}
-                                ref={(element) => {
-                                    menuItemRefs.current[index] = element;
-                                }}
-                                type="button"
-                                role="menuitem"
-                                aria-label={item.label}
-                                disabled={item.disabled}
-                                onClick={() => {
-                                    closeMenu();
-                                    item.action();
-                                }}
-                            >
-                                {item.label.replace(` ${bookmark.title}`, '')}
-                            </button>
-                        ))}
-                    </div>
-                ) : null}
+                <BookListMenu
+                    name={bookmark.title}
+                    triggerLabel={`打开书签操作 ${bookmark.title}`}
+                    menuLabel={`书签操作 ${bookmark.title}`}
+                    actions={[
+                        {
+                            label: '跳转到书签',
+                            ariaLabel: `跳转到书签 ${bookmark.title}`,
+                            disabled: !canOpen,
+                            onSelect: onOpen,
+                        },
+                        {
+                            label: '编辑书签',
+                            ariaLabel: `编辑书签 ${bookmark.title}`,
+                            onSelect: onEdit,
+                        },
+                        {
+                            label: '复制引用',
+                            ariaLabel: `复制引用 ${bookmark.title}`,
+                            onSelect: onCopy,
+                        },
+                        {
+                            label: '删除书签',
+                            ariaLabel: `删除书签 ${bookmark.title}`,
+                            danger: true,
+                            onSelect: onDelete,
+                        },
+                    ]}
+                />
             </td>
         </tr>
     );
-}
-
-function moveMenuFocus(
-    event: KeyboardEvent<HTMLElement>,
-    items: HTMLButtonElement[],
-    close: () => void,
-    restore: () => void,
-) {
-    if (event.key === 'Escape') {
-        event.preventDefault();
-        close();
-        restore();
-        return;
-    }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-        return;
-    }
-
-    event.preventDefault();
-    const enabledItems = items.filter((item) => !item.disabled);
-    if (enabledItems.length === 0) {
-        return;
-    }
-    const current = Math.max(
-        0,
-        enabledItems.indexOf(document.activeElement as HTMLButtonElement),
-    );
-    const index =
-        event.key === 'Home'
-            ? 0
-            : event.key === 'End'
-                ? enabledItems.length - 1
-                : event.key === 'ArrowDown'
-                    ? (current + 1) % enabledItems.length
-                    : (current - 1 + enabledItems.length) % enabledItems.length;
-    enabledItems[index]?.focus();
 }

@@ -56,6 +56,10 @@ const MIGRATIONS: &[Migration] = &[
         version: "012_knowledge_hnsw",
         sql: include_str!("migrations/012_knowledge_hnsw.sql"),
     },
+    Migration {
+        version: "013_pdf_outline_overrides",
+        sql: include_str!("migrations/013_pdf_outline_overrides.sql"),
+    },
 ];
 const READER_PREFERENCES_KEY: &str = "reader_preferences";
 pub const DEFAULT_CACHE_TOTAL_BYTES: i64 = 5 * 1024 * 1024 * 1024;
@@ -75,6 +79,8 @@ pub enum DbError {
     Io(#[from] std::io::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("PDF 目录无效：{0}")]
+    InvalidPdfOutline(String),
 }
 
 impl serde::Serialize for DbError {
@@ -103,6 +109,14 @@ pub struct PersistedDocument {
     pub last_opened_at: Option<String>,
     #[serde(default)]
     pub tag_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedPdfOutlineItem {
+    pub title: String,
+    pub page: Option<i64>,
+    pub depth: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -510,6 +524,112 @@ pub async fn get_document(
     let active = state.active.read().await;
     let connection = active.rb.acquire().await?;
     get_document_tx(&connection, &document_key).await
+}
+
+#[tauri::command]
+pub async fn load_pdf_outline_override(
+    state: State<'_, DatabaseState>,
+    document_key: String,
+) -> Result<Option<Vec<PersistedPdfOutlineItem>>, DbError> {
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
+    load_pdf_outline_override_tx(&connection, &document_key).await
+}
+
+#[tauri::command]
+pub async fn save_pdf_outline_override(
+    state: State<'_, DatabaseState>,
+    document_key: String,
+    items: Option<Vec<PersistedPdfOutlineItem>>,
+) -> Result<(), DbError> {
+    let active = state.active.read().await;
+    let connection = active.rb.acquire().await?;
+    save_pdf_outline_override_tx(&connection, &document_key, items.as_deref()).await
+}
+
+fn validate_pdf_outline_document_key(document_key: &str) -> Result<(), DbError> {
+    if document_key.trim().is_empty() || document_key.starts_with("paper:") {
+        return Err(DbError::InvalidPdfOutline(
+            "文档标识无效，库内文献目录需通过文献库存储。".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_pdf_outline(items: &[PersistedPdfOutlineItem]) -> Result<(), DbError> {
+    let mut previous_depth: u32 = 0;
+    for (index, item) in items.iter().enumerate() {
+        if item.title.trim().is_empty() {
+            return Err(DbError::InvalidPdfOutline(format!(
+                "第 {} 项缺少标题。",
+                index + 1
+            )));
+        }
+        if item
+            .page
+            .is_some_and(|page| page <= 0 || page > 9_007_199_254_740_991)
+        {
+            return Err(DbError::InvalidPdfOutline(format!(
+                "第 {} 项的页码必须为正整数或空值。",
+                index + 1
+            )));
+        }
+        if (index == 0 && item.depth != 0) || item.depth > previous_depth.saturating_add(1) {
+            return Err(DbError::InvalidPdfOutline(format!(
+                "第 {} 项的层级无效。",
+                index + 1
+            )));
+        }
+        previous_depth = item.depth;
+    }
+    Ok(())
+}
+
+pub async fn load_pdf_outline_override_tx(
+    connection: &dyn Executor,
+    document_key: &str,
+) -> Result<Option<Vec<PersistedPdfOutlineItem>>, DbError> {
+    validate_pdf_outline_document_key(document_key)?;
+    let row = sql::optional(
+        connection,
+        "SELECT CAST(outline_json AS BLOB) AS outline_json FROM pdf_outline_overrides WHERE document_key = ?1",
+        sql_params![document_key],
+    )
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let items: Vec<PersistedPdfOutlineItem> =
+        serde_json::from_str(&row.named::<String>("outline_json")?)?;
+    validate_pdf_outline(&items)?;
+    Ok(Some(items))
+}
+
+pub async fn save_pdf_outline_override_tx(
+    connection: &dyn Executor,
+    document_key: &str,
+    items: Option<&[PersistedPdfOutlineItem]>,
+) -> Result<(), DbError> {
+    validate_pdf_outline_document_key(document_key)?;
+    if let Some(items) = items {
+        validate_pdf_outline(items)?;
+        connection
+            .exec(
+                "INSERT INTO pdf_outline_overrides (document_key, outline_json) VALUES (?1, ?2)
+                 ON CONFLICT(document_key) DO UPDATE SET outline_json = excluded.outline_json",
+                sql_params![document_key, serde_json::to_string(items)?],
+            )
+            .await?;
+    } else {
+        // Absence means use the PDF's embedded outline. An empty array hides it.
+        connection
+            .exec(
+                "DELETE FROM pdf_outline_overrides WHERE document_key = ?1",
+                sql_params![document_key],
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 pub async fn get_document_tx(
@@ -2239,6 +2359,202 @@ mod tests {
         let connection = open_memory().await;
         apply_migrations(&connection).await.expect("schema applies");
         connection
+    }
+
+    fn outline_item(title: &str, page: Option<i64>, depth: u32) -> PersistedPdfOutlineItem {
+        PersistedPdfOutlineItem {
+            title: title.to_owned(),
+            page,
+            depth,
+        }
+    }
+
+    #[tokio::test]
+    async fn pdf_outline_override_migrates_existing_database() {
+        let connection = open_memory().await;
+        sql::script(
+            &connection,
+            "CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)",
+        )
+        .await
+        .unwrap();
+        for migration in &MIGRATIONS[..12] {
+            apply_migration(&connection, migration).await.unwrap();
+        }
+        let document = test_document("desktop:/legacy.pdf", "Legacy PDF");
+        upsert_document(&connection, &document).await.unwrap();
+        assert!(!table_exists(&connection, "pdf_outline_overrides")
+            .await
+            .unwrap());
+
+        apply_migrations(&connection).await.unwrap();
+        apply_migrations(&connection).await.unwrap();
+
+        assert!(table_exists(&connection, "pdf_outline_overrides")
+            .await
+            .unwrap());
+        assert_eq!(
+            load_pdf_outline_override_tx(&connection, &document.document_key)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            get_document_tx(&connection, &document.document_key)
+                .await
+                .unwrap()
+                .unwrap()
+                .display_name,
+            document.display_name
+        );
+        let migration_count: i64 = sql::scalar(
+            &connection,
+            "SELECT count(*) FROM schema_migrations WHERE version = '013_pdf_outline_overrides'",
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert_eq!(migration_count, 1);
+    }
+
+    #[tokio::test]
+    async fn pdf_outline_override_round_trips_per_document_and_distinguishes_empty_from_reset() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("outline.sqlite3");
+        let connection = open_database(&path).await.unwrap();
+        let mut document = test_document("desktop:/论文.pdf", "论文");
+        let key = document.document_key.clone();
+        let other_key = "browser:another.pdf:100:0";
+        let original = vec![
+            outline_item("第一章", Some(3), 0),
+            outline_item("[1,2]", Some(5), 1),
+            outline_item("附录", None, 0),
+        ];
+        let other = vec![outline_item("另一文档", Some(1), 0)];
+        upsert_document(&connection, &document).await.unwrap();
+        assert_eq!(
+            load_pdf_outline_override_tx(&connection, &key)
+                .await
+                .unwrap(),
+            None
+        );
+        save_pdf_outline_override_tx(&connection, &key, Some(&original))
+            .await
+            .unwrap();
+        save_pdf_outline_override_tx(&connection, other_key, Some(&other))
+            .await
+            .unwrap();
+
+        document.last_page = 2;
+        upsert_document(&connection, &document).await.unwrap();
+        remove_recent_document_tx(&connection, &key).await.unwrap();
+        drop(connection);
+
+        let connection = open_database(&path).await.unwrap();
+        assert_eq!(
+            load_pdf_outline_override_tx(&connection, &key)
+                .await
+                .unwrap(),
+            Some(original)
+        );
+        let updated = vec![outline_item("修订目录", Some(2), 0)];
+        save_pdf_outline_override_tx(&connection, &key, Some(&updated))
+            .await
+            .unwrap();
+        assert_eq!(
+            load_pdf_outline_override_tx(&connection, &key)
+                .await
+                .unwrap(),
+            Some(updated)
+        );
+        save_pdf_outline_override_tx(&connection, &key, Some(&[]))
+            .await
+            .unwrap();
+        assert_eq!(
+            load_pdf_outline_override_tx(&connection, &key)
+                .await
+                .unwrap(),
+            Some(vec![])
+        );
+        save_pdf_outline_override_tx(&connection, &key, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            load_pdf_outline_override_tx(&connection, &key)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            load_pdf_outline_override_tx(&connection, other_key)
+                .await
+                .unwrap(),
+            Some(other)
+        );
+    }
+
+    #[tokio::test]
+    async fn pdf_outline_override_rejects_invalid_inputs_and_keeps_previous_outline() {
+        let connection = migrated_test_connection().await;
+        let key = "desktop:/valid.pdf";
+        let valid = vec![outline_item("有效目录", Some(2), 0)];
+        save_pdf_outline_override_tx(&connection, key, Some(&valid))
+            .await
+            .unwrap();
+        let invalid = [
+            vec![outline_item("  ", Some(1), 0)],
+            vec![outline_item("无效页码", Some(0), 0)],
+            vec![outline_item("无效页码", Some(-1), 0)],
+            vec![outline_item("无效页码", Some(i64::MAX), 0)],
+            vec![outline_item("首项不是顶层", Some(1), 1)],
+            vec![outline_item("顶层", None, 0), outline_item("跨级", None, 2)],
+        ];
+        for items in invalid {
+            assert!(matches!(
+                save_pdf_outline_override_tx(&connection, key, Some(&items)).await,
+                Err(DbError::InvalidPdfOutline(_))
+            ));
+        }
+        assert_eq!(
+            load_pdf_outline_override_tx(&connection, key)
+                .await
+                .unwrap(),
+            Some(valid.clone())
+        );
+        assert!(
+            serde_json::from_value::<PersistedPdfOutlineItem>(serde_json::json!({
+                "title": "非整数页码", "page": 1.5, "depth": 0
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<PersistedPdfOutlineItem>(serde_json::json!({
+                "title": "负数层级", "page": 1, "depth": -1
+            }))
+            .is_err()
+        );
+        for key in ["paper:private", ""] {
+            assert!(matches!(
+                save_pdf_outline_override_tx(&connection, key, Some(&valid)).await,
+                Err(DbError::InvalidPdfOutline(_))
+            ));
+            assert!(matches!(
+                save_pdf_outline_override_tx(&connection, key, None).await,
+                Err(DbError::InvalidPdfOutline(_))
+            ));
+            assert!(matches!(
+                load_pdf_outline_override_tx(&connection, key).await,
+                Err(DbError::InvalidPdfOutline(_))
+            ));
+        }
+        let stored_rows: i64 = sql::scalar(
+            &connection,
+            "SELECT count(*) FROM pdf_outline_overrides",
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored_rows, 1);
     }
 
     #[tokio::test]

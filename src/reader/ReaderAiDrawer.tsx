@@ -1,5 +1,4 @@
 import {
-    ArrowDownLeft,
     ArrowUp,
     BookOpen,
     BookOpenText,
@@ -133,11 +132,14 @@ export function ReaderAiDrawer({
             controller?.abort();
         };
     }, [ai, library, session.id]);
+    const autoFocused = useRef(false);
     useLayoutEffect(() => {
-        if (canAsk && !input.current?.closest('#reader-ai')?.contains(document.activeElement)) {
+        if (!canAsk || autoFocused.current) return;
+        autoFocused.current = true;
+        if (!input.current?.closest('#reader-ai')?.contains(document.activeElement)) {
             input.current?.focus({preventScroll: true});
         }
-    }, [canAsk, session.id]);
+    }, [canAsk]);
     useLayoutEffect(() => {
         const textarea = input.current;
         if (!textarea) return;
@@ -376,7 +378,6 @@ export function ReaderAiDrawer({
                         }}>
                             <Icon size={16} aria-hidden="true"/>
                             <span>{label}<small>{scope === 'page' ? '当前页' : '全文'}</small></span>
-                            <ArrowDownLeft size={13} aria-hidden="true" className="reader-ai-starter-arrow"/>
                         </button>
                     ))}</div>
                 </div> : null}

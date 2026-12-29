@@ -148,4 +148,29 @@ describe('TagManager', () => {
         );
         await waitFor(() => expect(persistence.loadTagDashboard).toHaveBeenCalledTimes(2));
     });
+
+    it('traps focus, supports keyboard color selection, ignores IME Escape, and restores trigger focus', async () => {
+        renderTagManager();
+
+        await screen.findByRole('heading', {name: '标签管理'});
+        const trigger = screen.getByRole('button', {name: '创建标签'});
+        trigger.focus();
+        fireEvent.click(trigger);
+
+        const dialog = screen.getByRole('dialog', {name: '创建标签'});
+        const nameInput = screen.getByLabelText('标签名称');
+        expect(nameInput).toHaveFocus();
+
+        const firstColor = screen.getByRole('radio', {name: '选择颜色 #2563eb'});
+        expect(firstColor).toHaveAttribute('aria-checked', 'true');
+        fireEvent.keyDown(firstColor, {key: 'ArrowRight'});
+        expect(screen.getByRole('radio', {name: '选择颜色 #f97316'})).toHaveAttribute('aria-checked', 'true');
+
+        fireEvent.keyDown(dialog, {key: 'Escape', isComposing: true, keyCode: 229});
+        expect(screen.getByRole('dialog', {name: '创建标签'})).toBeInTheDocument();
+
+        fireEvent.keyDown(dialog, {key: 'Escape'});
+        expect(screen.queryByRole('dialog', {name: '创建标签'})).not.toBeInTheDocument();
+        expect(trigger).toHaveFocus();
+    });
 });

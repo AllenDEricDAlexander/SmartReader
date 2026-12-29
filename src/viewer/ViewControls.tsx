@@ -1,4 +1,4 @@
-import {ChevronDown, Maximize2, X, ZoomIn, ZoomOut} from 'lucide-react';
+import {ChevronDown, Maximize2, MoveHorizontal, ZoomIn, ZoomOut} from 'lucide-react';
 import {useEffect, useId, useRef, useState} from 'react';
 import {zoomLevels} from './zoomLevels';
 
@@ -100,17 +100,6 @@ export function ViewControls({
                     aria-label={`${label}视图控制`}
                     tabIndex={-1}
                 >
-                    <div className="assist-card-heading">
-                        <strong>{label}视图控制</strong>
-                        <button
-                            type="button"
-                            className="icon-button"
-                            aria-label="关闭视图控制"
-                            onClick={closePanel}
-                        >
-                            <X size={14}/>
-                        </button>
-                    </div>
                     <div className="view-controls-presets" role="group" aria-label="常用缩放比例">
                         {zoomLevels.map((level) => (
                             <button key={level} type="button" disabled={disabled} aria-pressed={scale === level}
@@ -125,7 +114,7 @@ export function ViewControls({
                     {onFitWidth || onFitPage ? (
                         <div className="view-controls-actions">
                             {onFitWidth ? <button type="button" aria-label="Fit width" disabled={disabled}
-                                                  onClick={onFitWidth}>适合宽度</button> : null}
+                                                  onClick={onFitWidth}><MoveHorizontal size={14}/>适合宽度</button> : null}
                             {onFitPage ?
                                 <button type="button" aria-label="Fit page" disabled={disabled} onClick={onFitPage}>
                                     <Maximize2 size={14}/>适合整页</button> : null}

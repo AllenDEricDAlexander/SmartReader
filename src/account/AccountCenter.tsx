@@ -29,13 +29,20 @@ function displayName(identity: Identity) {
     return identity.nickname?.trim() || identity.customerNo || '我的账号';
 }
 
-export function AccountCenter() {
-    return isTauriRuntimeAvailable() ? <AccountEntry/> : null;
+export function AccountCenter({activePage}: {activePage?: string} = {}) {
+    return isTauriRuntimeAvailable() ? <AccountEntry activePage={activePage}/> : null;
 }
 
-function AccountEntry() {
+function AccountEntry({activePage}: {activePage?: string}) {
     const [open, setOpen] = useState(false);
     const [identity, setIdentity] = useState<Identity | null>(null);
+    const previousPage = useRef(activePage);
+    useEffect(() => {
+        if (previousPage.current !== activePage) {
+            previousPage.current = activePage;
+            setOpen(false);
+        }
+    }, [activePage]);
     useEffect(() => {
         let cancelled = false;
         if (!open) {
@@ -257,7 +264,6 @@ function AccountDialog({onClose, onIdentity}: {onClose(): void; onIdentity(value
                     : <Devices devices={devices} loading={pending === 'devices'} refresh={() => void loadDevices()}/>}
             </div>
             <footer className="account-actions">
-                <span>内网测试环境</span>
                 {pending === 'login' || pending === 'cancel'
                     ? <button type="button" ref={primaryButton} disabled={pending === 'cancel'} onClick={() => void cancelLogin(false)}>
                         {pending === 'cancel' ? '正在取消…' : '取消登录'}

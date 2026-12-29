@@ -112,7 +112,7 @@ export function ReaderToolbar({
                     aria-controls={sidebarOpen ? 'reader-current-reading' : undefined}
                 >
                     {sidebarOpen ? <PanelLeftClose size={16} aria-hidden="true"/> :
-                        <PanelLeftOpen size={16} aria-hidden="true"/>}当前阅读
+                        <PanelLeftOpen size={16} aria-hidden="true"/>}<span>当前阅读</span>
                 </button>
                 <button type="button" className="toolbar-text-button toolbar-panel-toggle" ref={documentInfoButtonRef} aria-label="文献信息"
                         onClick={onToggleDocumentInfo}
@@ -211,10 +211,11 @@ export function ReaderToolbar({
                     <span className="toolbar-page-total" aria-hidden="true">
             / {totalPages ?? '—'}
           </span>
-                    <button type="button" className="toolbar-text-button" onClick={onJumpToPage} aria-label="Go to page"
-                            disabled={!activeSession || !Number.isSafeInteger(targetPage) || targetPage <= 0}>
-                        跳转
-                    </button>
+                    {activeSession && Number.isSafeInteger(targetPage) && targetPage > 0 && targetPage !== activeSession.page ? (
+                        <button type="button" className="toolbar-text-button" onClick={onJumpToPage} aria-label="Go to page">
+                            跳转
+                        </button>
+                    ) : null}
                 </div>
                 <button
                     type="button"
@@ -229,7 +230,7 @@ export function ReaderToolbar({
             </div>
 
             <div className="toolbar-group push">
-                {onToggleAi ? <button type="button" className="toolbar-text-button toolbar-ai-toggle" ref={aiButtonRef} aria-label="AI 助手"
+                {onToggleAi ? <button type="button" className="toolbar-text-button toolbar-panel-toggle toolbar-ai-toggle" ref={aiButtonRef} aria-label="AI 助手"
                                       onClick={onToggleAi} aria-expanded={aiOpen}
                                       aria-controls={aiOpen ? 'reader-ai' : undefined}
                                       title={aiOpen ? '收起 AI 阅读助手' : '展开 AI 阅读助手'}>

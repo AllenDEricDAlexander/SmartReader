@@ -12,7 +12,7 @@ type AnnotationManagerWorkspaceProps = {
     annotations: PersistedAnnotationRecord[];
     error: string | null;
     canOpenAnnotation(annotation: PersistedAnnotationRecord): boolean;
-    onClose(): void;
+    onClose?(): void;
     onOpenAnnotation(annotation: PersistedAnnotationRecord): void;
     exportSources?: NotesExportSource[];
     exportSourcesError?: string | null;
@@ -135,9 +135,11 @@ export function AnnotationManagerWorkspace({
                             <ChevronDown size={13} aria-hidden="true"/>
                         </button>
                     )}
-                    <button type="button" className="annotation-manager-close" aria-label="返回首页" title="返回首页" onClick={onClose}>
-                        <X size={18} aria-hidden="true"/>
-                    </button>
+                    {onClose ? (
+                        <button type="button" className="annotation-manager-close" aria-label="返回首页" title="返回首页" onClick={onClose}>
+                            <X size={18} aria-hidden="true"/>
+                        </button>
+                    ) : null}
                 </div>
             </header>
             <div className="annotation-manager-toolbar">
@@ -219,6 +221,7 @@ export function AnnotationManagerWorkspace({
                                 ) : <p className="annotation-manager-empty">{exportSources?.length ? '没有匹配的文献。' : '暂无可导出的文献。'}</p>}
                                 <div className="notes-export-actions">
                                     {exportOpen && exportFeedback}
+                                    <button type="button" disabled={exporting} onClick={() => setExportOpen(false)}>收起</button>
                                     <button type="button" className="primary-action" disabled={!selectedSources.length || exporting}
                                             onClick={() => void exportSelected()}>
                                         <Download size={15} aria-hidden="true"/>

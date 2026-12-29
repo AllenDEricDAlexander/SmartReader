@@ -30,8 +30,7 @@
 }
 
 .ai-provider-directory-title,
-.ai-provider-directory-actions,
-.ai-provider-scroll-controls {
+.ai-provider-directory-actions {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -41,10 +40,6 @@
     font-size: 12px;
     color: var(--sr-text-muted);
     white-space: nowrap;
-}
-
-.ai-provider-scroll-controls {
-    gap: 2px;
 }
 
 .ai-provider-list {

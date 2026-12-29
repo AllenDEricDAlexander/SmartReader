@@ -52,8 +52,12 @@ describe('我的书稿', () => {
         fireEvent.click(screen.getByRole('button', {name: /写作手册.*mdBook/}));
         await waitFor(() => expect(onOpen).toHaveBeenCalledTimes(2));
         expect(onOpen.mock.calls[1][0].getSnapshot().path).toBe('src/work.md');
-        fireEvent.click(button('管理书稿 写作手册'));
-        fireEvent.click(button('从最近打开中移除'));
+        const trigger = button('管理书稿 写作手册');
+        fireEvent.click(trigger);
+        fireEvent.keyDown(screen.getByRole('menu'), {key: 'Escape'});
+        expect(trigger).toHaveFocus();
+        fireEvent.click(trigger);
+        fireEvent.click(screen.getByRole('menuitem', {name: '从最近打开中移除'}));
         expect(recentBooks()).toEqual([]);
         expect(screen.getByText('还没有书稿')).toBeInTheDocument();
     });
@@ -69,7 +73,7 @@ describe('我的书稿', () => {
         expect(await screen.findByText('先记录想法。')).toBeInTheDocument();
         expect(save).not.toHaveBeenCalled();
         fireEvent.click(button('管理章节 正文'));
-        fireEvent.click(button('新建子章节'));
+        fireEvent.click(screen.getByRole('menuitem', {name: '新建子章节'}));
         const dialog = within(screen.getByRole('dialog'));
         fireEvent.change(dialog.getByLabelText('章节名称'), {target: {value: '案例'}});
         fireEvent.click(dialog.getByRole('button', {name: '创建'}));

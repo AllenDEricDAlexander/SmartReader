@@ -1,5 +1,6 @@
 import type {Bookmark, ReaderAnnotation} from '../annotations/annotationModels';
 import type {AiTokenUsage} from '../ai/openAiClient';
+import type {PersistedPdfOutlineItem} from '../persistence/persistenceApi';
 
 export const MAX_AI_TOKEN_LIMIT = 10_000_000;
 
@@ -54,6 +55,7 @@ export type Paper = {
     knowledgeExcluded?: boolean;
     annotations: ReaderAnnotation[];
     bookmarks: Bookmark[];
+    outlineOverride?: PersistedPdfOutlineItem[] | null;
     tagIds: number[];
 };
 

@@ -44,10 +44,7 @@ export function BookmarkDetailPanel({
     return (
         <aside className="bookmark-management-detail" aria-label="书签详情">
             <header>
-                <div>
-                    <span>书签详情</span>
-                    <h2>{bookmark.title}</h2>
-                </div>
+                <h2>{bookmark.title}</h2>
                 <button type="button" aria-label="关闭书签详情" onClick={onClearSelection}>
                     <X size={16} aria-hidden="true"/>
                 </button>
@@ -67,8 +64,7 @@ export function BookmarkDetailPanel({
             </section>
 
             <section className="bookmark-management-detail-card">
-                <h3>书签内容</h3>
-                <strong>{bookmark.title}</strong>
+                <h3>书签备注</h3>
                 <p>{bookmark.note || '—'}</p>
             </section>
 

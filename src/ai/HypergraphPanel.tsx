@@ -1,4 +1,4 @@
-import {BookOpen, Network} from 'lucide-react';
+import {BookOpen, ChevronRight, Network} from 'lucide-react';
 import {useEffect, useId, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {errorMessage} from '../library/libraryService';
 import type {AiGraphContext, KnowledgeEntityType} from '../library/libraryModels';
@@ -426,7 +426,7 @@ function GraphClaims({claims, paperTitle, onOpenClaim}: EvidenceProps & { claims
 export function HypergraphReasoning({context, paperTitle, onOpenClaim}: EvidenceProps & { context: AiGraphContext }) {
     if (!context.entities.length && !context.hyperedges.length) return null;
     return <details className="ai-sources-panel ai-graph-reasoning">
-        <summary><Network size={15} aria-hidden="true"/>知识图谱推理脉络</summary>
+        <summary><ChevronRight size={13} aria-hidden="true" className="ai-disclosure-chevron"/><Network size={15} aria-hidden="true"/>知识图谱推理脉络</summary>
         {context.entities.length ? <ul className="ai-graph-entities" aria-label="命中实体">
             {context.entities.map((entity) => <li key={entity.id}><GraphEntity entity={entity}/></li>)}
         </ul> : null}

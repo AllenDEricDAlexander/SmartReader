@@ -8,19 +8,6 @@
     font-size: 13px;
 }
 
-:root:not([data-theme="dark"], [data-theme="eye-care"]) :is(.annotation-manager, .app-shell:has(.annotation-manager) :is(.home-sidebar, .home-top-bar)) {
-    --sr-text-muted: #53637a;
-}
-
-:root[data-theme="dark"] :is(.annotation-manager, .app-shell:has(.annotation-manager) :is(.home-sidebar, .home-top-bar)) {
-    --sr-text-muted: #acb9cc;
-    --sr-primary-fill: #2563d9;
-}
-
-:root[data-theme="eye-care"] :is(.annotation-manager, .app-shell:has(.annotation-manager) :is(.home-sidebar, .home-top-bar)) {
-    --sr-text-muted: #345640;
-}
-
 .annotation-manager :is(button, input, select):focus-visible {
     outline: 2px solid var(--sr-primary);
     outline-offset: 2px;
@@ -44,7 +31,9 @@
 .annotation-manager-header h1 {
     margin: 0;
     color: var(--sr-text-strong);
-    font: 700 23px/1.3 var(--annotation-manager-serif);
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.3;
     white-space: nowrap;
 }
 

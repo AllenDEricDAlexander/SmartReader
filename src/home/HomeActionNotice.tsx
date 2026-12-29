@@ -1,10 +1,13 @@
 import {type KeyboardEvent, useEffect, useRef} from 'react';
+import {createPortal} from 'react-dom';
 
 type HomeActionNoticeProps = {
     title: string;
     message: string;
     confirmLabel?: string;
     cancelLabel?: string;
+    tone?: 'primary' | 'danger';
+    busy?: boolean;
     onConfirm?(): void;
     onClose(): void;
 };
@@ -14,6 +17,8 @@ export function HomeActionNotice({
                                      message,
                                      confirmLabel,
                                      cancelLabel = '关闭',
+                                     tone = 'primary',
+                                     busy = false,
                                      onConfirm,
                                      onClose,
                                  }: HomeActionNoticeProps) {
@@ -37,10 +42,12 @@ export function HomeActionNotice({
     }, []);
 
     const handleDialogKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             event.stopPropagation();
-            onClose();
+            if (!busy) {
+                onClose();
+            }
             return;
         }
 
@@ -66,27 +73,37 @@ export function HomeActionNotice({
         actions[nextIndex].focus();
     };
 
-    return (
-        <div className="home-notice-backdrop" role="presentation">
+    return createPortal(
+        <div
+            className="home-notice-backdrop"
+            role="presentation"
+            onMouseDown={(event) => {
+                if (!busy && event.target === event.currentTarget) {
+                    onClose();
+                }
+            }}
+        >
             <section
                 className="home-action-notice"
                 role="dialog"
                 aria-modal="true"
                 aria-label={title}
+                aria-busy={busy || undefined}
                 tabIndex={-1}
                 onKeyDown={handleDialogKeyDown}
             >
                 <h2>{title}</h2>
                 <p>{message}</p>
                 <div className="home-notice-actions">
-                    <button ref={closeButtonRef} type="button" onClick={onClose}>
+                    <button ref={closeButtonRef} type="button" disabled={busy} onClick={onClose}>
                         {cancelLabel}
                     </button>
                     {onConfirm && confirmLabel ? (
                         <button
                             ref={confirmButtonRef}
                             type="button"
-                            className="primary-action"
+                            className={tone === 'danger' ? 'danger-action' : 'primary-action'}
+                            disabled={busy}
                             onClick={onConfirm}
                         >
                             {confirmLabel}
@@ -94,6 +111,7 @@ export function HomeActionNotice({
                     ) : null}
                 </div>
             </section>
-        </div>
+        </div>,
+        document.body,
     );
 }

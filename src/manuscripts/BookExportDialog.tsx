@@ -89,10 +89,10 @@ export function BookExportDialog({session, onClose}: {session: BookSession; onCl
             <p className="book-export-done"><CheckCircle2 size={18}/>{result}</p>
             {error && <p role="alert">{error}</p>}
             <footer>
-                <button onClick={() => void createTauriBridge().revealFile?.(result).catch(e => setError(messageOf(e)))}>
+                <button type="button" onClick={() => void createTauriBridge().revealFile?.(result).catch(e => setError(messageOf(e)))}>
                     <FolderOpen size={15}/>显示文件
                 </button>
-                <button className="primary-action" onClick={close}>完成</button>
+                <button type="button" className="primary-action" onClick={close}>完成</button>
             </footer>
         </> : <form onSubmit={e => {e.preventDefault();void generate();}}>
             <div className="book-choice" role="group" aria-label="导出格式">

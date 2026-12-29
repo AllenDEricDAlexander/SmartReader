@@ -25,7 +25,7 @@ export function LibraryDialog({title, busy = false, wide = false, children, onCl
     }, []);
 
     const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             event.stopPropagation();
             if (!busy) onClose();

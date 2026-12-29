@@ -1,6 +1,6 @@
 import {FileText, Star} from 'lucide-react';
 import type {FavoriteDocument} from '../favorites/favoriteModels';
-import {getDirectoryPath} from './homeDisplayUtils';
+import {formatShortDate, getDirectoryPath} from './homeDisplayUtils';
 
 type HomeFavoritesProps = {
     documents: FavoriteDocument[];
@@ -24,7 +24,6 @@ export function HomeFavorites({
         >
             <div className="section-heading horizontal">
                 <div>
-                    <p>收藏的 PDF 文件</p>
                     <h2 id="home-favorites-title">收藏文件</h2>
                 </div>
                 <button type="button" className="text-link-button" onClick={onOpenAll}>
@@ -49,7 +48,7 @@ export function HomeFavorites({
                     <strong title={document.displayName}>{document.displayName}</strong>
                     <span
                         title={document.path ?? (document.documentKey.startsWith('paper:') ? '本地文献库' : '本地浏览器文件')}>
-                      {getDirectoryPath(document.path)}
+                      {getDirectoryPath(document.path, document.documentKey)}
                     </span>
                   </span>
                                 </button>
@@ -65,7 +64,7 @@ export function HomeFavorites({
                             </div>
                             <div className="favorite-card-footer">
                                 <span>第 {document.lastPage} 页</span>
-                                <span>日期未知</span>
+                                <span>{formatShortDate(document.lastOpenedAt)}</span>
                             </div>
                         </article>
                     ))}

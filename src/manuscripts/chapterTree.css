@@ -8,10 +8,10 @@
     font-size:13px;
 }
 .chapter-header {
-    padding:12px 9px 9px 16px;
+    padding:10px 10px 8px 12px;
     display:flex;
     align-items:center;
-    min-height:54px;
+    min-height:52px;
 }
 .chapter-header .chapter-shelf {
     font-size:14px;color:var(--sr-text-strong);font-weight:650;
@@ -19,8 +19,8 @@
 }
 .chapter-shelf svg,.chapter-name svg {flex:none}
 .chapter-shelf svg {color:var(--sr-primary)}
-.chapter-pane .book-search {height:33px;margin:0 14px 13px;flex-shrink:0}
-.chapter-scroll {padding:0 9px 32px 5px;overflow:auto;min-height:0;flex:1}
+.chapter-pane .book-search {height:33px;margin:0 10px 10px;flex-shrink:0}
+.chapter-scroll {padding:0 8px 28px;overflow:auto;min-height:0;flex:1}
 .chapter-row {
     position:relative;
     display:flex;
@@ -77,10 +77,11 @@
 .chapter-results button[aria-current="page"] {background:var(--sr-primary-soft);color:var(--sr-primary-text)}
 .chapter-results span {font-size:12px;color:var(--sr-text-muted)}
 .chapter-menu {
-    position:fixed;z-index:65;
-    background:var(--sr-surface-elevated);border:1px solid var(--sr-border);
+    position:fixed;z-index:1000;
+    background:var(--sr-surface-elevated);border:1px solid var(--sr-border-strong);
     padding:5px;border-radius:10px;box-shadow:var(--sr-shadow-md);
-    display:grid;min-width:162px;
+    display:grid;min-width:162px;gap:2px;
 }
-.chapter-menu button {border:0;background:none;justify-content:flex-start;color:var(--sr-text-secondary);font-size:13px;gap:10px;padding:4px 12px}
+.chapter-menu button {border:0;border-radius:6px;background:none;justify-content:flex-start;color:var(--sr-text-secondary);font-size:13px;gap:10px;padding:5px 10px}
+.chapter-menu button:hover:not(:disabled),.chapter-menu button:focus-visible {background:var(--sr-primary-soft);color:var(--sr-primary-text);outline:none}
 .chapter-menu svg {width:15px;height:15px}

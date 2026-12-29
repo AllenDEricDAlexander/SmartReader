@@ -43,6 +43,7 @@ export type LibraryWorkspaceProps = {
     onOpenPaper(id: string, page?: number): void | Promise<void>;
     onImport(folderId?: string): void | Promise<void>;
     onOpenAiSettings?(): void;
+    onClose?(): void;
     onExportError?(failure: unknown): void;
     importing?: boolean;
     importProgress?: string;
@@ -57,6 +58,7 @@ export function LibraryWorkspace({
                                      onOpenPaper,
                                      onImport,
                                      onOpenAiSettings,
+                                     onClose,
                                      onExportError,
                                      importing = false,
                                      importProgress,
@@ -67,6 +69,9 @@ export function LibraryWorkspace({
     const [query, setQuery] = useState('');
     const [folderId, setFolderId] = useState<string | null>(null);
     const [foldersOpen, setFoldersOpen] = useState(initialFolderView);
+    useEffect(() => {
+        setFoldersOpen(initialFolderView);
+    }, [initialFolderView]);
     const [sort, setSort] = useState<'recent' | 'title' | 'year'>('recent');
     const [favoriteOnly, setFavoriteOnly] = useState(false);
     const [tagFilter, setTagFilter] = useState('all');
@@ -312,7 +317,7 @@ export function LibraryWorkspace({
         <section className="library-workspace" aria-label="科研文献库">
             <header className="library-workspace-header">
                 <div><h1><BookOpen size={21} aria-hidden="true"/>文献库</h1><p>本地保存 · 自动索引 ·
-                    一篇文献，多种归档</p><p>笔记 PDF 未加密，导出时需选择新文件名。</p></div>
+                    一篇文献，多种归档</p></div>
                 <div className="library-header-actions">
                     <button className="library-tree-toggle" type="button" aria-label="切换分类目录"
                             aria-pressed={foldersOpen} onClick={() => setFoldersOpen((current) => !current)}><PanelLeft
@@ -324,6 +329,8 @@ export function LibraryWorkspace({
                     <button type="button" className="library-primary" disabled={disabled || importing}
                             onClick={() => void perform(() => onImport(selectedFolder?.id))}><Upload
                         size={15}/>{importing ? '导入中…' : '导入 PDF'}</button>
+                    {onClose ? <button type="button" className="icon-button" aria-label="返回首页" title="返回首页"
+                                       onClick={onClose}><X size={16}/></button> : null}
                 </div>
             </header>
             {importing || importProgress ?
@@ -371,15 +378,23 @@ export function LibraryWorkspace({
                     setFavoriteOnly((value) => !value);
                     setSelected(new Set());
                     if (mode === 'hover') setPreviewId(null);
-                }}><Star size={14}/>仅收藏
+                }}><Star size={14} fill={favoriteOnly ? 'currentColor' : 'none'}/>仅收藏
                 </button>
                 {mode === 'off' ? <button type="button" disabled={busy}
                                           onClick={() => void perform(() => library.savePreferences({previewMode: 'hover'}))}>显示预览</button> : null}
             </div>
             <div className="library-location-bar">
                 <strong><Folder
-                    size={15}/>{selectedFolder?.name ?? '全部文献'}<span>{papers.length} 篇可访问</span></strong>
+                    size={15}/>{selectedFolder?.name ?? '全部文献'}<span>{query.trim() ? `检索结果 ${papers.length} 篇` : `${papers.length} 篇可访问`}</span></strong>
                 <div>
+                    {papers.length > page.items.length ?
+                        <button type="button" disabled={disabled} onClick={() => setSelected((current) => {
+                            const next = new Set(current);
+                            for (const paper of papers) allSelected ? next.delete(paper.id) : next.add(paper.id);
+                            return next;
+                        })}>
+                            {allSelected ? '取消选择全部筛选结果' : `选择全部 ${papers.length} 条筛选结果`}
+                        </button> : null}
                     <button type="button" disabled={disabled} aria-label="新建分类"
                             onClick={() => setAction({kind: 'createFolder', parentId: null})}><FolderPlus size={14}/>新建分类
                     </button>
@@ -488,20 +503,8 @@ export function LibraryWorkspace({
                                            counts={folderCounts} protectedIds={protectedFolderIds}
                                            onSelect={selectFolder} disabled={disabled}/> :
                         <p className="library-folder-empty">创建课题分类，或使用 AI 根据研究领域等五个维度自动归档。</p>}
-                    <p className="library-folder-tip">同一篇论文可归入多个分类，文件只保存一份。</p>
                 </nav> : null}
                 <div className="library-list-panel">
-                    <div className="library-list-heading">
-                        <strong>{query.trim() ? `检索结果 ${papers.length} 篇` : '文献列表'}</strong>
-                        {papers.length > page.items.length ?
-                            <button type="button" disabled={disabled} onClick={() => setSelected((current) => {
-                                const next = new Set(current);
-                                for (const paper of papers) allSelected ? next.delete(paper.id) : next.add(paper.id);
-                                return next;
-                            })}>
-                                {allSelected ? '取消选择全部筛选结果' : `选择全部 ${papers.length} 条筛选结果`}
-                            </button> : null}
-                        <span>{snapshot.ai.autoEnrich ? '导入后自动 AI 分类' : '导入后自动建立索引'}</span></div>
                     <div className="library-list-scroll">
                         {view.lockedPaperIds.length ? <div className="library-locked-message"><LockKeyhole size={18}/>
                             <div><p>{view.lockedPaperIds.length} 篇文献已锁定或正在锁定，解锁后可查看和检索。</p>
@@ -555,7 +558,7 @@ export function LibraryWorkspace({
                                         return paperTags.length ?
                                             <div className="book-list-tags">{paperTags.map((tag) =>
                                                 <button key={tag.id} type="button" className="book-list-tag"
-                                                        style={{color: tag.color, borderColor: tag.color}}
+                                                        style={{color: tag.color}}
                                                         onClick={() => {
                                                             setTagFilter(String(tag.id));
                                                             setSelected(new Set());

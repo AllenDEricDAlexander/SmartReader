@@ -78,6 +78,8 @@ function createEmptyPersistence(): PersistenceApi {
         clearRecentDocuments: vi.fn(),
         saveReaderSession: vi.fn(),
         loadReaderSession: vi.fn().mockResolvedValue(null),
+        loadPdfOutlineOverride: vi.fn().mockResolvedValue(null),
+        savePdfOutlineOverride: vi.fn().mockResolvedValue(undefined),
         saveBookmark: vi.fn(),
         listBookmarks: vi.fn().mockResolvedValue([]),
         listAllBookmarks: vi.fn().mockResolvedValue([]),

@@ -1,4 +1,4 @@
-import {Pencil, RotateCcw, Search, X} from 'lucide-react';
+import {RotateCcw, Search, X} from 'lucide-react';
 import {type KeyboardEvent, useRef, useState} from 'react';
 import {type Command, type CommandId, type CommandRegistry, defaultShortcutAliases} from '../commands/commandRegistry';
 import {getShortcutFromKeyboardEvent} from '../commands/shortcutController';
@@ -238,12 +238,8 @@ export function ShortcutSettings({commandRegistry, preferences, onChange}: Short
                                     onChange={(event) => setShortcut(id, event.target.value.trim() || null)}
                                 />
                             ) : null}
-                            <span className="settings-shortcut-actions">
-                <button type="button" aria-label={`编辑 ${label}`} title="录制快捷键"
-                        onClick={() => startRecording(id)}>
-                  <Pencil size={14} aria-hidden="true"/>
-                </button>
-                                {editing ? <>
+                            {editing ? (
+                                <span className="settings-shortcut-actions">
                                     <button type="button" aria-label={`清除 ${label}`} title="清除快捷键"
                                             disabled={!shortcut} onClick={() => setShortcut(id, null)}>
                                         <X size={14} aria-hidden="true"/>
@@ -252,8 +248,8 @@ export function ShortcutSettings({commandRegistry, preferences, onChange}: Short
                                             disabled={shortcut === defaults} onClick={() => setShortcut(id, defaults)}>
                                         <RotateCcw size={14} aria-hidden="true"/>
                                     </button>
-                                </> : null}
-              </span>
+                                </span>
+                            ) : null}
                         </div>
                     </SettingsRow>
                 );

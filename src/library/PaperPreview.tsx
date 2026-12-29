@@ -10,6 +10,7 @@ export type PaperPreviewProps = {
     fieldUsage?: Partial<Record<MetadataField, number>>;
     mode?: 'hover' | 'pinned';
     showHeader?: boolean;
+    showAnnotations?: boolean;
     onModeChange?(mode: 'hover' | 'pinned' | 'off'): void | Promise<void>;
     onEdit?(): void;
     onOpenPage?(page: number): void | Promise<void>;
@@ -27,6 +28,7 @@ function PreviewContent({
                             fieldUsage = {},
                             mode = 'hover',
                             showHeader = true,
+                            showAnnotations = true,
                             onModeChange,
                             onEdit,
                             onOpenPage,
@@ -34,6 +36,7 @@ function PreviewContent({
                             onFieldView,
                             busy = false
                         }: PaperPreviewProps) {
+    const [initialFieldUsage] = useState(() => fieldUsage);
     const [expanded, setExpanded] = useState<Set<MetadataField>>(() => new Set());
     const [error, setError] = useState<string | null>(null);
     const [pending, setPending] = useState(false);
@@ -46,7 +49,7 @@ function PreviewContent({
         };
     }, []);
     const fields = useMemo(() => [...paperMetadataFields].sort((left, right) =>
-        (fieldUsage[right.field] ?? 0) - (fieldUsage[left.field] ?? 0)), [fieldUsage]);
+        (initialFieldUsage[right.field] ?? 0) - (initialFieldUsage[left.field] ?? 0)), [initialFieldUsage]);
     const estimatedMinutes = useMemo(() => {
         const characters = paper.pages.reduce((count, page) => count + page.text.replace(/\s/g, '').length, 0);
         return characters ? Math.max(1, Math.ceil(characters / 600)) : null;
@@ -81,8 +84,11 @@ function PreviewContent({
         }
     };
 
+    const Container = showHeader ? 'aside' : 'div';
+    const hasDistinctFileName = Boolean(paper.metadata.title) && paper.metadata.title !== paper.fileName;
+
     return (
-        <aside className="paper-preview" aria-label="文献预览">
+        <Container className="paper-preview" aria-label="文献预览">
             {showHeader ? <header className="paper-preview-header">
                 <span><FileText size={16} aria-hidden="true"/>文献信息</span>
                 <div>
@@ -99,7 +105,7 @@ function PreviewContent({
             </header> : null}
             <div className="paper-preview-body">
                 <h2>{paper.metadata.title || paper.fileName}</h2>
-                <p className="paper-preview-file" title={paper.fileName}>{paper.fileName}</p>
+                {hasDistinctFileName ? <p className="paper-preview-file" title={paper.fileName}>{paper.fileName}</p> : null}
                 <div className="paper-preview-actions">
                     {onEdit ? <button type="button" disabled={pending || busy} onClick={onEdit}><Edit3 size={14}/>编辑信息
                     </button> : null}
@@ -130,41 +136,46 @@ function PreviewContent({
                 </dl>
                 <p className="paper-preview-hint">预计时长按文本长度粗略估算；实际阅读时间会随阅读自动累计。</p>
                 <div className="paper-preview-fields" aria-label="论文信息项">
-                    {fields.map(({field, label}) => {
+                    {fields.map(({field, label, multiline}) => {
                         const value = paper.metadata[field];
                         const text = Array.isArray(value) ? value.join('、') : value;
+                        const collapsible = Boolean(text) && (Boolean(multiline) || text.length > 72);
                         return <button type="button"
-                                       className={`paper-preview-field${expanded.has(field) ? ' expanded' : ''}`}
-                                       aria-expanded={expanded.has(field)} key={field}
+                                       className={`paper-preview-field${expanded.has(field) ? ' expanded' : ''}${!text ? ' is-empty' : ''}`}
+                                       aria-expanded={collapsible ? expanded.has(field) : undefined} key={field}
                                        onClick={() => toggleField(field)}>
-                            <span className="paper-preview-field-label">{label}<ChevronDown size={13}
-                                                                                            aria-hidden="true"/></span>
+                            <span className="paper-preview-field-label">
+                                {label}
+                                {collapsible ? <ChevronDown size={13} aria-hidden="true"/> : null}
+                            </span>
                             <span className="paper-preview-field-value">{text || '未填写'}</span>
                         </button>;
                     })}
                 </div>
-                <section className="paper-preview-annotations" aria-label="个人批注记录">
-                    <h3>个人批注 <span>{paper.annotations.length}</span></h3>
-                    {paper.annotations.length ? paper.annotations.map((annotation, index) => (
-                        <button key={annotation.id ?? index} type="button" disabled={!onOpenPage || pending || busy}
-                                aria-label={`打开批注 第 ${annotation.page} 页 ${annotation.text || annotation.quote || '批注'}`}
-                                onClick={() => void perform(() => onOpenPage?.(annotation.page))}>
-                            <small>第 {annotation.page} 页
-                                · {annotation.type === 'note' ? '笔记' : annotation.type === 'highlight' ? '高亮' : '下划线'}</small>
-                            {annotation.quote ? <blockquote>{annotation.quote}</blockquote> : null}
-                            <span>{annotation.text || (annotation.quote ? '' : '未添加文字')}</span>
-                        </button>
-                    )) : <p>暂无批注，可在阅读器中记录想法。</p>}
-                </section>
-                {paper.bookmarks.length ? <section className="paper-preview-annotations" aria-label="文献书签">
-                    <h3>书签 <span>{paper.bookmarks.length}</span></h3>
-                    {paper.bookmarks.map((bookmark, index) => <button key={bookmark.id ?? index} type="button"
-                                                                      disabled={!onOpenPage || pending || busy}
-                                                                      onClick={() => void perform(() => onOpenPage?.(bookmark.page))}>
-                        <small>第 {bookmark.page} 页</small><span>{bookmark.title}</span></button>)}
-                </section> : null}
+                {showAnnotations ? <>
+                    <section className="paper-preview-annotations" aria-label="个人批注记录">
+                        <h3>个人批注 <span>{paper.annotations.length}</span></h3>
+                        {paper.annotations.length ? paper.annotations.map((annotation, index) => (
+                            <button key={annotation.id ?? index} type="button" disabled={!onOpenPage || pending || busy}
+                                    aria-label={`打开批注 第 ${annotation.page} 页 ${annotation.text || annotation.quote || '批注'}`}
+                                    onClick={() => void perform(() => onOpenPage?.(annotation.page))}>
+                                <small>第 {annotation.page} 页
+                                    · {annotation.type === 'note' ? '笔记' : annotation.type === 'highlight' ? '高亮' : '下划线'}</small>
+                                {annotation.quote ? <blockquote>{annotation.quote}</blockquote> : null}
+                                <span>{annotation.text || (annotation.quote ? '' : '未添加文字')}</span>
+                            </button>
+                        )) : <p>暂无批注，可在阅读器中记录想法。</p>}
+                    </section>
+                    {paper.bookmarks.length ? <section className="paper-preview-annotations" aria-label="文献书签">
+                        <h3>书签 <span>{paper.bookmarks.length}</span></h3>
+                        {paper.bookmarks.map((bookmark, index) => <button key={bookmark.id ?? index} type="button"
+                                                                          disabled={!onOpenPage || pending || busy}
+                                                                          onClick={() => void perform(() => onOpenPage?.(bookmark.page))}>
+                            <small>第 {bookmark.page} 页</small><span>{bookmark.title}</span></button>)}
+                    </section> : null}
+                </> : null}
             </div>
-        </aside>
+        </Container>
     );
 }
 

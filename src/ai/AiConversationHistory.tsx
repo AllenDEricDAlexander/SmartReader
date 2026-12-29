@@ -366,8 +366,6 @@ export function AiConversationHistory({ai, disabled, open, onClose, panelId}: {
     }
 
     return <aside id={panelId} className="ai-history-panel" data-open={open} aria-label="历史会话" ref={historyPanel}>
-        <button className="ai-history-close" type="button" aria-label="关闭历史会话" ref={closeButton}
-                onClick={onClose}><X size={16} aria-hidden="true"/></button>
         <div className="ai-history-heading">
       <span className="ai-history-title"><History size={17}/><h2>历史会话</h2>
         <small>{pinnedCount}/{MAX_PINNED_AI_CONVERSATIONS}</small>
@@ -376,6 +374,8 @@ export function AiConversationHistory({ai, disabled, open, onClose, panelId}: {
                     onClick={() => createConversation(groupFilter ?? null)}>
                 <MessageSquarePlus size={15}/>新建对话
             </button>
+            <button className="ai-history-close" type="button" aria-label="关闭历史会话" ref={closeButton}
+                    onClick={onClose}><X size={16} aria-hidden="true"/></button>
         </div>
         <label className="ai-history-search"><Search size={15} aria-hidden="true"/>
             <input type="search" aria-label="搜索历史会话" placeholder="搜索标题或聊天内容" value={query}
@@ -384,7 +384,6 @@ export function AiConversationHistory({ai, disabled, open, onClose, panelId}: {
             {query ? <button type="button" aria-label="清空会话搜索" onClick={() => setQuery('')}><X size={14}/>
             </button> : null}
         </label>
-        {pinnedCount > 1 ? <p className="ai-history-tip">拖动置顶手柄排序，也可用 ↑ / ↓ 调整。</p> : null}
         {pinLimitReached ? <p className="ai-muted" role="status">置顶已达上限，请先取消其他会话的置顶。</p> : null}
         {query.trim() && !currentSearch ? <p className="ai-muted" role="status">正在搜索会话…</p> : null}
         {query.trim() && currentSearch && !currentSearch.error ? <p className="ai-muted" role="status">

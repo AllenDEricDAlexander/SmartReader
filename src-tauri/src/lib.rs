@@ -82,6 +82,8 @@ pub fn run() {
             window_appearance::show_main_window,
             db::save_document,
             db::get_document,
+            db::load_pdf_outline_override,
+            db::save_pdf_outline_override,
             db::list_recent_documents,
             db::remove_recent_document,
             db::clear_recent_documents,

@@ -1,5 +1,6 @@
 import {FileText, Search, X} from 'lucide-react';
 import {type KeyboardEvent, useEffect, useMemo, useRef} from 'react';
+import {createPortal} from 'react-dom';
 import type {
     PersistedAnnotationRecord,
     PersistedBookmarkRecord,
@@ -98,11 +99,38 @@ export function GlobalSearchPanel({
     }, [open]);
 
     const handleDialogKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             event.stopPropagation();
             onClose();
             return;
+        }
+
+        if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.nativeEvent.isComposing) {
+            const resultButtons = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>('.global-search-result:not(:disabled)'),
+            );
+            if (resultButtons.length > 0) {
+                const active = document.activeElement;
+                if (active === inputRef.current && event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    resultButtons[0]?.focus();
+                    return;
+                }
+                const resultIndex = resultButtons.indexOf(active as HTMLButtonElement);
+                if (resultIndex >= 0) {
+                    event.preventDefault();
+                    if (event.key === 'ArrowUp' && resultIndex === 0) {
+                        inputRef.current?.focus();
+                    } else {
+                        const next = event.key === 'ArrowDown'
+                            ? (resultIndex + 1) % resultButtons.length
+                            : resultIndex - 1;
+                        resultButtons[next]?.focus();
+                    }
+                    return;
+                }
+            }
         }
 
         if (event.key !== 'Tab') {
@@ -129,7 +157,7 @@ export function GlobalSearchPanel({
         return null;
     }
 
-    return (
+    return createPortal(
         <div className="global-search-overlay" role="presentation" onMouseDown={onClose}>
             <section
                 aria-label="全局搜索"
@@ -140,10 +168,7 @@ export function GlobalSearchPanel({
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 <header className="global-search-header">
-                    <div>
-                        <p>全局搜索</p>
-                        <h2>全局搜索</h2>
-                    </div>
+                    <h2>全局搜索</h2>
                     <button type="button" aria-label="关闭全局搜索" onClick={onClose}>
                         <X size={18}/>
                     </button>
@@ -201,7 +226,8 @@ export function GlobalSearchPanel({
                     )}
                 </div>
             </section>
-        </div>
+        </div>,
+        document.body,
     );
 }
 
