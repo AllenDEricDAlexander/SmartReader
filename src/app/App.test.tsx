@@ -12,7 +12,10 @@ import type {
 } from '../persistence/persistenceApi';
 import type {ReaderPreferences} from '../preferences/preferencesModels';
 import {defaultReaderPreferences} from '../preferences/preferencesStore';
+import * as nativeFileDrop from '../platform/nativeFileDrop';
+import * as tauriRuntime from '../platform/tauriRuntime';
 import {renderApp} from '../test/renderApp';
+import {desktopUpdateApi} from '../updates/updateApi';
 import type {PdfRenderer} from '../viewer/PdfViewerBridge';
 import {App} from './App';
 
@@ -3335,6 +3338,33 @@ describe('App', () => {
         expect(screen.getByRole('combobox', {name: '切换主题'})).toBeEnabled();
         expect(screen.getByRole('combobox', {name: '切换主题'})).toHaveValue('eye-care');
     });
+
+    it.each(['legacy', 'disabled', 'failed'] as const)(
+        'waits for the saved startup update policy (%s) without blocking the desktop window', async scenario => {
+            vi.spyOn(tauriRuntime, 'isTauriRuntimeAvailable').mockReturnValue(true);
+            vi.spyOn(nativeFileDrop, 'listenForNativeFileDrop').mockResolvedValue(null);
+            const pending = createDeferred<ReaderPreferences | null>();
+            const check = vi.spyOn(desktopUpdateApi, 'check').mockReturnValue(new Promise(() => {}));
+            vi.spyOn(desktopUpdateApi, 'discard').mockResolvedValue();
+            const showWindow = vi.fn().mockResolvedValue(undefined);
+            const view = renderApp(
+                <App bridge={{openNativePdf: vi.fn(), readDesktopPdf: vi.fn(), showWindow}}
+                     persistence={{...createEmptyPersistence(), loadPreferences: () => pending.promise}}
+                     viewerRenderer={testViewerRenderer}/>
+            );
+            await act(async () => {});
+            expect(check).not.toHaveBeenCalled();
+            await act(async () => {
+                if (scenario === 'failed') pending.reject(new Error('unavailable'));
+                else pending.resolve(scenario === 'legacy' ? null : {...defaultReaderPreferences, checkUpdatesOnStartup: false});
+            });
+            await waitFor(() => expect(showWindow).toHaveBeenCalledOnce());
+            expect(check).toHaveBeenCalledTimes(scenario === 'legacy' ? 1 : 0);
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(screen.getByRole('button', {name: '检查更新'})).toBeEnabled();
+            view.unmount();
+        },
+    );
 
     it('waits for saved preferences before enabling the toolbar switcher', async () => {
         const pendingLoad = createDeferred<ReaderPreferences | null>();

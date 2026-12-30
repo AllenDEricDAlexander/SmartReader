@@ -1,7 +1,8 @@
-import {CheckCircle2, ExternalLink, LoaderCircle} from 'lucide-react';
-import {createContext, type ReactNode, useContext, useLayoutEffect, useRef, useState} from 'react';
+import {CheckCircle2, CircleArrowUp, ExternalLink, LoaderCircle, X} from 'lucide-react';
+import {createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {HomeActionNotice} from '../home/HomeActionNotice';
 import {isTauriRuntimeAvailable} from '../platform/tauriRuntime';
+import {useStableCallback} from '../reader/hooks/useStableCallback';
 import {desktopUpdateApi, type UpdateApi, UpdateError, type UpdateInfo, type UpdateProgress} from './updateApi';
 import './updates.css';
 
@@ -26,6 +27,8 @@ export function useUpdateCheck() {
 type UpdateProviderProps = {
     children: ReactNode;
     prepareToInstall(): Promise<void>;
+    /** Undefined until the saved preferences have been read. */
+    checkOnStartup?: boolean;
     api?: UpdateApi;
 };
 
@@ -84,13 +87,50 @@ function DownloadProgress({progress}: {progress: UpdateProgress}) {
     );
 }
 
-export function UpdateProvider({children, prepareToInstall, api}: UpdateProviderProps) {
+function StartupUpdateNotice({version, onOpen, onDismiss}: {
+    version: string;
+    onOpen(): void;
+    onDismiss(): void;
+}) {
+    const previousFocus = useRef<HTMLElement | null>(null);
+    const finish = (action: () => void) => {
+        // The notice disappears on either action. Give the details dialog a
+        // persistent element to restore when the reader closes it.
+        if (previousFocus.current?.isConnected) previousFocus.current.focus({preventScroll: true});
+        action();
+    };
+    return (
+        <div className="update-startup-notice"
+             onFocusCapture={event => {
+                 const from = event.relatedTarget;
+                 if (from instanceof HTMLElement && !event.currentTarget.contains(from)) previousFocus.current = from;
+             }}
+             onKeyDown={event => {
+                 if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                 event.stopPropagation();
+                 event.preventDefault();
+                 finish(onDismiss);
+             }}>
+            <CircleArrowUp size={19} aria-hidden="true"/>
+            <span role="status">发现新版本 <strong>{version}</strong></span>
+            <button type="button" className="update-view" aria-haspopup="dialog" onClick={() => finish(onOpen)}>
+                查看更新
+            </button>
+            <button type="button" className="update-dismiss" aria-label="关闭更新提示" onClick={() => finish(onDismiss)}>
+                <X size={16} aria-hidden="true"/>
+            </button>
+        </div>
+    );
+}
+
+export function UpdateProvider({children, prepareToInstall, checkOnStartup, api}: UpdateProviderProps) {
     const updateApi = api ?? (isTauriRuntimeAvailable() ? desktopUpdateApi : null);
     const [state, setState] = useState<UpdateState>({stage: 'idle'});
     const stateRef = useRef(state);
     const operationRef = useRef(0);
     const downloadRef = useRef<Promise<void> | null>(null);
     const usedApiRef = useRef(false);
+    const startupHandled = useRef(false);
 
     const [visible, setVisible] = useState(false);
     const visibleRef = useRef(false);
@@ -141,10 +181,9 @@ export function UpdateProvider({children, prepareToInstall, api}: UpdateProvider
         return () => workspace?.removeAttribute('inert');
     }, [visible]);
 
-    if (!updateApi) return <UpdateContext.Provider value={null}>{children}</UpdateContext.Provider>;
-
-    const check = async (discardFirst = false) => {
-        if (!['idle', 'check-error', 'available', 'ready'].includes(stateRef.current.stage)) return;
+    const check = useStableCallback(async (discardFirst = false) => {
+        if (!updateApi || !['idle', 'check-error', 'available', 'ready'].includes(stateRef.current.stage)) return;
+        startupHandled.current = true;
         const operation = ++operationRef.current;
         usedApiRef.current = true;
         setReleaseError(null);
@@ -154,20 +193,47 @@ export function UpdateProvider({children, prepareToInstall, api}: UpdateProvider
             if (operation !== operationRef.current) return;
             const info = await updateApi.check();
             if (operation !== operationRef.current) return;
-            transition(info ? {stage: 'available', info} : {stage: 'latest'});
+            // A manual check can join a pending startup request. Only the manual
+            // dialog needs to report an error or an up-to-date installation.
+            transition(info ? {stage: 'available', info} : {stage: visibleRef.current ? 'latest' : 'idle'});
         } catch (error) {
-            if (operation === operationRef.current) {
-                transition({stage: 'check-error', message: updateMessage(error, '检查更新失败，请重试。')});
-            }
+            if (operation !== operationRef.current) return;
+            transition(visibleRef.current
+                ? {stage: 'check-error', message: updateMessage(error, '检查更新失败，请重试。')}
+                : {stage: 'idle'});
         }
-    };
+    });
+
+    useEffect(() => {
+        if (!updateApi || checkOnStartup === undefined) return;
+        if (!checkOnStartup) {
+            // Enabling the preference later takes effect on the next launch.
+            startupHandled.current = true;
+            const stage = stateRef.current.stage;
+            if (!visibleRef.current && (stage === 'checking' || stage === 'available')) {
+                operationRef.current++;
+                transition({stage: 'idle'});
+                void updateApi.discard().catch(() => undefined);
+            }
+            return;
+        }
+        if (startupHandled.current) return;
+        let cancelled = false;
+        // StrictMode can retire the first mount before the first IPC call.
+        queueMicrotask(() => {
+            if (!cancelled && !startupHandled.current) void check();
+        });
+        return () => { cancelled = true; };
+    }, [check, checkOnStartup, updateApi]);
+
+    if (!updateApi) return <UpdateContext.Provider value={null}>{children}</UpdateContext.Provider>;
 
     const open = () => {
         if (visibleRef.current) return;
         visibleRef.current = true;
         setReleaseError(null);
         setVisible(true);
-        if (stateRef.current.stage !== 'ready') void check();
+        if (stateRef.current.stage === 'idle') void check();
     };
 
     const close = () => {
@@ -371,6 +437,9 @@ export function UpdateProvider({children, prepareToInstall, api}: UpdateProvider
     return (
         <UpdateContext.Provider value={{open, ready: state.stage === 'ready'}}>
             <div className="update-workspace" ref={workspaceRef}>{children}</div>
+            {!visible && state.stage === 'available' && checkOnStartup ? (
+                <StartupUpdateNotice version={state.info.version} onOpen={open} onDismiss={close}/>
+            ) : null}
             {visible && state.stage !== 'idle' ? (
                 <HomeActionNotice title={title} message={message} className="update-dialog"
                     backdropClassName="update-dialog-backdrop" busy={busy} initialFocus="close"

@@ -46,6 +46,146 @@ function renderUpdater(api = mockApi(), prepareToInstall = vi.fn().mockResolvedV
     return {...view, api, prepareToInstall, home, about};
 }
 
+describe('startup update check', () => {
+    function startup(api: UpdateApi, enabled?: boolean) {
+        return (
+            <StrictMode>
+                <UpdateProvider api={api} checkOnStartup={enabled} prepareToInstall={vi.fn()}>
+                    <input aria-label="标题"/>
+                    <CheckUpdatesButton/>
+                </UpdateProvider>
+            </StrictMode>
+        );
+    }
+
+    it('checks once without taking focus and reuses the offer for the details dialog', async () => {
+        const api = mockApi();
+        const pending = deferred<UpdateInfo | null>();
+        api.check.mockReturnValueOnce(pending.promise);
+        const view = render(startup(api, true));
+        const input = screen.getByRole('textbox');
+        input.focus();
+        await waitFor(() => expect(api.check).toHaveBeenCalledTimes(1));
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        await act(async () => pending.resolve(release));
+        view.rerender(startup(api, true));
+        expect(screen.getByRole('status')).toHaveTextContent('发现新版本 0.3.1');
+        expect(input).toHaveFocus();
+        expect(input.closest('.update-workspace')).not.toHaveAttribute('inert');
+        expect(api.discard).not.toHaveBeenCalled();
+        const details = screen.getByRole('button', {name: '查看更新'});
+        details.focus();
+        fireEvent.click(details);
+        expect(screen.getByRole('dialog', {name: '发现新版本'})).toBeInTheDocument();
+        expect(api.check).toHaveBeenCalledTimes(1);
+        expect(api.download).not.toHaveBeenCalled();
+        expect(api.install).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', {name: '稍后更新'}));
+        expect(input).toHaveFocus();
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    });
+
+    it('waits for preferences, respects a saved opt-out, and defers enabling until the next launch', async () => {
+        const api = mockApi();
+        const view = render(startup(api));
+        await act(async () => {});
+        view.rerender(startup(api, false));
+        view.rerender(startup(api, true));
+        await act(async () => {});
+        expect(api.check).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', {name: '检查更新'}));
+        expect(await screen.findByRole('dialog', {name: '发现新版本'})).toBeInTheDocument();
+        expect(api.check).toHaveBeenCalledOnce();
+        view.unmount();
+        render(startup(api, true));
+        expect(await screen.findByRole('button', {name: '查看更新'})).toBeInTheDocument();
+        expect(api.check).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['latest', 'offline'] as const)('keeps %s silent and permits a fresh manual check', async result => {
+        const api = mockApi();
+        if (result === 'latest') api.check.mockResolvedValueOnce(null);
+        else api.check.mockRejectedValueOnce(new UpdateError('网络不可用'));
+        render(startup(api, true));
+        await act(async () => {});
+        expect(api.check).toHaveBeenCalledOnce();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: '检查更新'}));
+        expect(await screen.findByRole('dialog', {name: '发现新版本'})).toBeInTheDocument();
+        expect(api.check).toHaveBeenCalledTimes(2);
+    });
+
+    it('joins a pending startup request and reports its result to a manual caller', async () => {
+        const api = mockApi();
+        const pending = deferred<UpdateInfo | null>();
+        api.check.mockReturnValueOnce(pending.promise);
+        render(startup(api, true));
+        await waitFor(() => expect(api.check).toHaveBeenCalledOnce());
+        fireEvent.click(screen.getByRole('button', {name: '检查更新'}));
+        expect(screen.getByRole('dialog', {name: '检查更新'})).toBeInTheDocument();
+        await act(async () => pending.resolve(null));
+        expect(screen.getByRole('dialog', {name: 'SmartReader 已是最新版本'})).toBeInTheDocument();
+        expect(api.check).toHaveBeenCalledOnce();
+    });
+
+    it('does not schedule a second check after a manual check wins the startup race', async () => {
+        const api = mockApi();
+        const view = render(startup(api));
+        fireEvent.click(screen.getByRole('button', {name: '检查更新'}));
+        fireEvent.click(await screen.findByRole('button', {name: '稍后更新'}));
+        view.rerender(startup(api, true));
+        await act(async () => {});
+        expect(api.check).toHaveBeenCalledOnce();
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    });
+
+    it('discards late automatic results on opt-out without disturbing a subsequent manual request', async () => {
+        const api = mockApi();
+        const pending = deferred<UpdateInfo | null>();
+        api.check.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(null);
+        const view = render(startup(api, true));
+        await waitFor(() => expect(api.check).toHaveBeenCalledOnce());
+        view.rerender(startup(api, false));
+        expect(api.discard).toHaveBeenCalledOnce();
+        fireEvent.click(screen.getByRole('button', {name: '检查更新'}));
+        await screen.findByRole('dialog', {name: 'SmartReader 已是最新版本'});
+        await act(async () => pending.resolve(release));
+        expect(screen.getByRole('dialog', {name: 'SmartReader 已是最新版本'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: '查看更新'})).not.toBeInTheDocument();
+        expect(api.check).toHaveBeenCalledTimes(2);
+    });
+
+    it('allows dismissal, honors IME composition, and never downloads on its own', async () => {
+        const api = mockApi();
+        const view = render(startup(api, true));
+        const dismiss = await screen.findByRole('button', {name: '关闭更新提示'});
+        dismiss.focus();
+        fireEvent.keyDown(dismiss, {key: 'Escape', isComposing: true});
+        expect(dismiss).toBeInTheDocument();
+        fireEvent.keyDown(dismiss, {key: 'Escape'});
+        view.rerender(startup(api, true));
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        expect(api.download).not.toHaveBeenCalled();
+        expect(api.check).toHaveBeenCalledOnce();
+    });
+
+    it('does not discard a package saved for later when startup checks are switched off', async () => {
+        const api = mockApi();
+        const view = render(startup(api, true));
+        await screen.findByRole('button', {name: '查看更新'});
+        fireEvent.click(screen.getByRole('button', {name: '检查更新'}));
+        fireEvent.click(screen.getByRole('button', {name: '下载更新'}));
+        fireEvent.click(await screen.findByRole('button', {name: '稍后安装'}));
+        view.rerender(startup(api, false));
+        expect(screen.getByRole('button', {name: '更新已下载'})).toBeInTheDocument();
+        expect(api.discard).not.toHaveBeenCalled();
+        expect(api.check).toHaveBeenCalledOnce();
+    });
+});
+
 describe('UpdateProvider', () => {
     it('uses one manually triggered check for both entries and restores focus when closed', async () => {
         const pending = deferred<UpdateInfo | null>();

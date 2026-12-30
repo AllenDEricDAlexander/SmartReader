@@ -1480,7 +1480,10 @@ export function ReaderApp({
         </main>
     );
     return (
-        <UpdateProvider prepareToInstall={prepareToInstall}>
+        <UpdateProvider prepareToInstall={prepareToInstall}
+                        checkOnStartup={preferencesLoaded
+                            ? preferencesLoadSucceeded && readerPreferences.checkUpdatesOnStartup
+                            : undefined}>
             <UpdateReadinessContext.Provider value={updateBlockers}>
                 {workbench}
             </UpdateReadinessContext.Provider>
