@@ -7,6 +7,13 @@ use std::time::Duration;
 use tauri::State;
 use time::OffsetDateTime;
 
+mod annotation_reads;
+mod document_reads;
+mod read_models;
+#[cfg(test)]
+mod read_tests;
+mod tag_reads;
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: "001_init",
@@ -660,19 +667,7 @@ async fn decode_document(
 ) -> Result<PersistedDocument, DbError> {
     let document_key: String = row.named("document_key")?;
     let tag_ids = list_document_tag_ids_tx(connection, &document_key).await?;
-    Ok(PersistedDocument {
-        document_key,
-        path: row.named("path")?,
-        display_name: row.named("display_name")?,
-        file_size: row.named("file_size")?,
-        modified_at: row.named("modified_at")?,
-        page_count: row.named("page_count")?,
-        last_page: row.named("last_page")?,
-        progress: row.named("progress")?,
-        missing: row.named::<i64>("missing")? == 1,
-        last_opened_at: row.named("last_opened_at")?,
-        tag_ids,
-    })
+    read_models::document(row, tag_ids)
 }
 
 #[tauri::command]
@@ -974,21 +969,7 @@ pub async fn upsert_document(
 }
 
 pub async fn list_documents(connection: &dyn Executor) -> Result<Vec<PersistedDocument>, DbError> {
-    let rows = sql::rows(
-        connection,
-        &format!(
-            "SELECT {DOCUMENT_COLUMNS} FROM documents
-         WHERE recent_hidden_at IS NULL ORDER BY documents.last_opened_at DESC"
-        ),
-        vec![],
-    )
-        .await?;
-
-    let mut documents = Vec::with_capacity(rows.len());
-    for row in rows {
-        documents.push(decode_document(connection, &row).await?);
-    }
-    Ok(documents)
+    document_reads::recent(connection).await
 }
 
 pub async fn remove_recent_document_tx(
@@ -1037,37 +1018,7 @@ pub async fn set_document_favorite_tx(
 pub async fn list_favorite_documents_tx(
     connection: &dyn Executor,
 ) -> Result<Vec<FavoriteDocument>, DbError> {
-    let rows = sql::rows(
-        connection,
-        r#"
-        SELECT CAST(document_key AS BLOB) AS document_key,
-               CAST(display_name AS BLOB) AS display_name,
-               CAST(path AS BLOB) AS path, last_page, progress, page_count, missing,
-               CAST(last_opened_at AS BLOB) AS last_opened_at
-        FROM documents
-        WHERE favorite = 1
-        ORDER BY documents.last_opened_at DESC
-        "#,
-        vec![],
-    )
-        .await?;
-    let mut favorites = Vec::with_capacity(rows.len());
-    for row in rows {
-        let document_key: String = row.named("document_key")?;
-        let tag_ids = list_document_tag_ids_tx(connection, &document_key).await?;
-        favorites.push(FavoriteDocument {
-            document_key,
-            display_name: row.named("display_name")?,
-            path: row.named("path")?,
-            last_page: row.named("last_page")?,
-            progress: row.named("progress")?,
-            page_count: row.named("page_count")?,
-            missing: row.named::<i64>("missing")? == 1,
-            last_opened_at: row.named("last_opened_at")?,
-            tag_ids,
-        });
-    }
-    Ok(favorites)
+    document_reads::favorites(connection).await
 }
 
 pub async fn save_reader_session_tx(
@@ -1555,90 +1506,13 @@ pub async fn list_annotations_for_document(
     connection: &dyn Executor,
     document_key: &str,
 ) -> Result<Vec<PersistedAnnotation>, DbError> {
-    let rows = sql::rows(
-        connection,
-        r#"
-        SELECT id, CAST(document_key AS BLOB) AS document_key, page,
-               CAST(type AS BLOB) AS type, CAST(color AS BLOB) AS color,
-               CAST(text AS BLOB) AS text, CAST(quote AS BLOB) AS quote,
-               CAST(areas_json AS BLOB) AS areas_json, CAST(created_at AS BLOB) AS created_at,
-               CAST(updated_at AS BLOB) AS updated_at
-        FROM annotations
-        WHERE annotations.document_key = ?1
-        ORDER BY page ASC, annotations.created_at ASC
-        "#,
-        sql_params![document_key],
-    )
-        .await?;
-    let mut annotations = Vec::with_capacity(rows.len());
-    for row in rows {
-        annotations.push(decode_annotation(connection, &row, 7).await?);
-    }
-    Ok(annotations)
-}
-
-async fn decode_annotation(
-    connection: &dyn Executor,
-    row: &sql::Row,
-    json_column: usize,
-) -> Result<PersistedAnnotation, DbError> {
-    let id = row.named("id")?;
-    Ok(PersistedAnnotation {
-        id: Some(id),
-        document_key: row.named("document_key")?,
-        page: row.named("page")?,
-        r#type: row.named("type")?,
-        color: row.named("color")?,
-        text: row.named("text")?,
-        quote: row.named("quote")?,
-        areas: decode_json_text(&row.named::<String>("areas_json")?, json_column)?,
-        tag_ids: Some(list_annotation_tag_ids_tx(connection, id).await?),
-        created_at: row.named("created_at")?,
-        updated_at: row.named("updated_at")?,
-    })
+    annotation_reads::for_document(connection, document_key).await
 }
 
 pub async fn list_all_annotation_records_tx(
     connection: &dyn Executor,
 ) -> Result<Vec<PersistedAnnotationRecord>, DbError> {
-    let rows = sql::rows(
-        connection,
-        r#"
-        SELECT a.id, CAST(a.document_key AS BLOB) AS document_key,
-               CAST(d.display_name AS BLOB) AS display_name, CAST(d.path AS BLOB) AS path,
-               COALESCE(d.missing, 1) AS missing, a.page, CAST(a.type AS BLOB) AS type,
-               CAST(a.color AS BLOB) AS color, CAST(a.text AS BLOB) AS text,
-               CAST(a.quote AS BLOB) AS quote, CAST(a.areas_json AS BLOB) AS areas_json,
-               CAST(a.created_at AS BLOB) AS created_at, CAST(a.updated_at AS BLOB) AS updated_at
-        FROM annotations a
-        LEFT JOIN documents d ON d.document_key = a.document_key
-        ORDER BY COALESCE(d.display_name, a.document_key) COLLATE NOCASE ASC,
-                 a.page ASC, a.created_at ASC
-        "#,
-        vec![],
-    )
-        .await?;
-    let mut annotations = Vec::with_capacity(rows.len());
-    for row in rows {
-        let annotation = decode_annotation(connection, &row, 10).await?;
-        annotations.push(PersistedAnnotationRecord {
-            id: annotation.id,
-            document_key: annotation.document_key,
-            document_display_name: row.named("display_name")?,
-            document_path: row.named("path")?,
-            document_missing: row.named::<i64>("missing")? == 1,
-            page: annotation.page,
-            r#type: annotation.r#type,
-            color: annotation.color,
-            text: annotation.text,
-            quote: annotation.quote,
-            areas: annotation.areas,
-            tag_ids: annotation.tag_ids,
-            created_at: annotation.created_at,
-            updated_at: annotation.updated_at,
-        });
-    }
-    Ok(annotations)
+    annotation_reads::all(connection).await
 }
 
 async fn list_annotation_tag_ids_tx(
