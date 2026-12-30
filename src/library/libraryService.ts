@@ -63,7 +63,7 @@ export type LibraryView = {
     unlockedVaultIds: string[];
 };
 
-const MAX_PDF_BYTES = 128 * 1024 * 1024;
+export const MAX_PDF_BYTES = 128 * 1024 * 1024;
 const defaultExtractor: PdfExtractor = async (bytes, options) =>
     (await import('./pdfExtraction')).extractPdf(bytes, options);
 
@@ -467,13 +467,18 @@ export class LibraryService {
     }
 
     async lockVault(vaultId: string): Promise<void> {
-        const ids = this.snapshot.papers.filter((record) => record.kind === 'encrypted' && record.vaultId === vaultId)
-            .map((record) => record.id);
-        const operation = this.changeAccess(() => this.exclusive(async () => {
+        return this.revokeVaultAccess(vaultId, ids => this.exclusive(async () => {
             this.keys.delete(vaultId);
             for (const id of ids) this.decrypted.delete(id);
-            this.publish();
-        }), ids, true);
+        }));
+    }
+
+    // Locking and removing encryption both end the current private session.
+    // Revoke it before waiting for outstanding reads or storage transactions.
+    private async revokeVaultAccess(vaultId: string, change: (ids: string[]) => Promise<void>): Promise<void> {
+        const ids = this.snapshot.papers.filter((record) => record.kind === 'encrypted' && record.vaultId === vaultId)
+            .map((record) => record.id);
+        const operation = this.changeAccess(() => change(ids), ids, true);
         this.pendingLockVaults.set(vaultId, (this.pendingLockVaults.get(vaultId) ?? 0) + 1);
         for (const id of ids) this.pendingLockIds.set(id, (this.pendingLockIds.get(id) ?? 0) + 1);
         try {
@@ -492,13 +497,15 @@ export class LibraryService {
     }
 
     async decryptFolder(vaultId: string): Promise<void> {
-        return this.changeAccess(async () => {
+        if (!this.keys.has(vaultId) || this.isVaultLocking(vaultId)) throw new Error('请先解锁文件夹。');
+        return this.revokeVaultAccess(vaultId, async () => {
             await this.mutate(async (tx) => {
                 const key = this.keys.get(vaultId);
                 if (!key) throw new Error('请先解锁文件夹。');
                 for (const record of [...tx.snapshot.papers]) {
                     if (record.kind !== 'encrypted' || record.vaultId !== vaultId) continue;
-                    const paper = this.requirePaper(record.id, tx);
+                    const paper = {...this.requirePaper(record.id, tx)};
+                    recoverInterruptedWork(paper);
                     const bytes = await this.storage.readFile(record.id);
                     tx.blobs.push({id: record.id, bytes: await decryptFile(key, bytes, `pdf:${record.id}`)});
                     tx.snapshot.papers[tx.snapshot.papers.findIndex((item) => item.id === record.id)] = {
@@ -511,7 +518,6 @@ export class LibraryService {
                 tx.snapshot.vaults = tx.snapshot.vaults.filter((vault) => vault.id !== vaultId);
             });
             this.keys.delete(vaultId);
-            this.publish();
         });
     }
 

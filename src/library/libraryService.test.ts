@@ -333,6 +333,36 @@ describe('desktop library workflows', () => {
         await expect(library.importPdf(pdf(), 'renamed.pdf')).resolves.toMatchObject({id: paper.id});
     });
 
+    it('ends the private session before decryption, including on commit failure, without losing the library copy', async () => {
+        const backend = memoryStorage();
+        const library = new LibraryService(backend.storage, async () => extracted());
+        const paper = await library.importPdf(pdf(), 'paper.pdf');
+        const folder = await library.createFolder('测试');
+        await library.categorize([paper.id], [folder.id], 'move');
+        const vault = await library.encryptFolder(folder.id, 'test passphrase');
+        const prior = library.captureAccess();
+        const notify = vi.fn();
+        library.onLocked(notify);
+        const encrypted = backend.files.get(paper.id)?.slice();
+        const read = expect(library.readPdf(paper.id)).rejects.toThrow(/访问状态/);
+        vi.mocked(backend.storage.commit).mockRejectedValueOnce(new Error('LIBRARY_CONFLICT'));
+        const attempt = library.decryptFolder(vault.id);
+        expect(notify).toHaveBeenCalledWith([paper.id]);
+        expect(library.getPaper(paper.id)).toBeUndefined();
+        expect(library.search('attention')).toEqual([]);
+        await expect(attempt).rejects.toThrow('LIBRARY_CONFLICT');
+        await read;
+        expect(library.canAccess(paper.id, prior)).toBe(false);
+        expect(library.getView().unlockedVaultIds).toContain(vault.id);
+        expect(backend.files.get(paper.id)).toEqual(encrypted);
+        const retryAccess = library.captureAccess();
+        await library.decryptFolder(vault.id);
+        expect(library.canAccess(paper.id, retryAccess)).toBe(false);
+        expect(library.canAccess(paper.id, library.captureAccess())).toBe(true);
+        expect(Array.from(await library.readPdf(paper.id))).toEqual(Array.from(pdf()));
+        expect(notify).toHaveBeenCalledTimes(2);
+    });
+
     it('cancels indexing when locked and recovers a retryable state without publishing its late result', async () => {
         const backend = memoryStorage();
         const extract = vi.fn(async () => extracted());
