@@ -3,6 +3,7 @@ mod ai_http;
 mod ai_usage;
 mod app_lifecycle;
 mod db;
+mod desktop_links;
 mod file_commands;
 mod knowledge_hypergraph;
 mod knowledge_vectors;
@@ -11,6 +12,7 @@ mod manuscript_files;
 mod notes_export;
 mod sql;
 mod storage_location;
+mod updates;
 mod window_appearance;
 
 use tauri::{Emitter, Manager};
@@ -58,11 +60,15 @@ pub fn run() {
             app.manage(ai_http::AiHttpState::new());
             Ok(())
         })
+        .manage(updates::Updates::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if app_lifecycle::request_shutdown(window.app_handle(), "close") {
+                if updates::installing(window.app_handle())
+                    || app_lifecycle::request_shutdown(window.app_handle(), "close")
+                {
                     api.prevent_close();
                 }
             }
@@ -78,6 +84,12 @@ pub fn run() {
             account::account_logout,
             app_lifecycle::enable_shutdown_handler,
             app_lifecycle::complete_shutdown,
+            updates::check_app_update,
+            updates::download_app_update,
+            updates::cancel_app_update,
+            updates::discard_app_update,
+            updates::install_app_update,
+            updates::open_app_releases,
             window_appearance::set_window_background_color,
             window_appearance::show_main_window,
             db::save_document,
@@ -162,8 +174,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building SmartReader")
         .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if app_lifecycle::request_shutdown(app, "exit") {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code != Some(tauri::RESTART_EXIT_CODE)
+                    && (updates::installing(app) || app_lifecycle::request_shutdown(app, "exit"))
+                {
                     api.prevent_exit();
                 }
             }

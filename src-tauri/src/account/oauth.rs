@@ -2,7 +2,7 @@ use super::{Result, CLIENT_ID, ROOT};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::Url;
 use sha2::{Digest, Sha256};
-use std::{path::Path, process::Command, time::Duration};
+use std::{path::Path, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -50,26 +50,6 @@ fn authorize_url(redirect: &str, state: &str, verifier: &str, device: &str) -> U
         ("locale", "zh-CN"),
     ]);
     url
-}
-
-fn open_browser(url: Url) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    let mut command = Command::new("/usr/bin/open");
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = Command::new("rundll32.exe");
-        command.arg("url.dll,FileProtocolHandler");
-        command
-    };
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let mut command = Command::new("xdg-open");
-    command
-        .arg(url.as_str())
-        .output()
-        .ok()
-        .filter(|r| r.status.success())
-        .map(|_| ())
-        .ok_or("无法打开系统浏览器，请检查默认浏览器设置。")
 }
 
 fn parse_callback(line: &str, expected: &str) -> Option<Result<String>> {
@@ -136,7 +116,7 @@ pub(super) async fn authorize(dir: &Path) -> Result<serde_json::Value> {
     let verifier = random_string()?;
     let state = random_string()?;
     let url = authorize_url(&redirect, &state, &verifier, &device_id(dir)?);
-    tokio::task::spawn_blocking(move || open_browser(url))
+    tokio::task::spawn_blocking(move || crate::desktop_links::open_browser(url.as_str()))
         .await
         .map_err(|_| CALLBACK_ERROR)??;
     let code = timeout(Duration::from_secs(300), async {

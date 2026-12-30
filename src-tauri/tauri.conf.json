@@ -26,6 +26,14 @@
       "csp": null
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRCQzZDMTYyNjEyQ0VGOUQKUldTZDd5eGhZc0hHUzBHQnRlaVQyL2s4SXY4bjZBT0FzaStBY0FDTHhxOG5pM2pQNHg2c2lXRlAK",
+      "endpoints": ["https://github.com/AllenDEricDAlexander/SmartReader/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
