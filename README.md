@@ -380,7 +380,7 @@ bunx tauri build --target universal-apple-darwin --bundles dmg
 
 ### In-app updates
 
-SmartReader 0.3.2 checks the latest stable [GitHub Release](https://github.com/AllenDEricDAlexander/SmartReader/releases/latest) once on startup by default. When a newer version is available, a notice appears in the lower-right corner without moving focus. Choose **View update** to review the release notes and package size, or dismiss the notice for this session. Downloads and installation require your confirmation. If the app is up to date, offline or unable to load preferences, startup continues quietly.
+Since version 0.3.2, SmartReader checks the latest stable [GitHub Release](https://github.com/AllenDEricDAlexander/SmartReader/releases/latest) once on startup by default. When a newer version is available, a notice appears in the lower-right corner without moving focus. Choose **View update** to review the release notes and package size, or dismiss the notice for this session. Downloads and installation require your confirmation. If the app is up to date, offline or unable to load preferences, startup continues quietly.
 
 To disable future startup checks, turn off **Check for updates on startup** under **Settings → Version information → Software updates** and save. Manual checks are always available from the Home status bar or the same settings page. Use a manual check to upgrade from 0.3.1. Public versions through 0.3.0 require one manual installation. On macOS, choose the DMG for your processor and move SmartReader to Applications before launching it.
 
