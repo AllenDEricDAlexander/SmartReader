@@ -1,5 +1,5 @@
 import {ChevronDown, ChevronRight, ChevronsDown, ChevronsUp, FileText, ListTree, PencilLine, Plus, Search, X} from 'lucide-react';
-import {type KeyboardEvent, useEffect, useMemo, useRef, useState} from 'react';
+import {type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {ViewerOutlineItem} from '../viewer/viewerTypes';
 import {ReaderDrawer} from './ReaderDrawer';
 import type {ReaderOutline} from './hooks/useReaderOutline';
@@ -79,7 +79,9 @@ export function PdfOutlineDrawer({
         setQuery('');
         composing.current = false;
     }, [items, documentTitle]);
-    useEffect(() => {
+    // Reset before the new tree is interactive so the first click on a
+    // same-page chapter cannot be overwritten by a delayed load effect.
+    useLayoutEffect(() => {
         setPicked(savedPath.at(-1));
         const initial = new Set(items?.filter(item => item.children.length > 0).map(item => item.id));
         for (const ancestor of savedPath.slice(0, -1)) initial.add(ancestor.id);
