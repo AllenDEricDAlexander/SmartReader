@@ -1,6 +1,7 @@
 import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {StrictMode} from 'react';
 import {describe, expect, it, vi} from 'vitest';
+import {LibraryDialog} from '../library/LibraryDialog';
 import {CheckUpdatesButton} from '../settings/CheckUpdatesButton';
 import {type UpdateApi, UpdateError, type UpdateInfo, type UpdateProgress} from './updateApi';
 import {UpdateProvider} from './UpdateProvider';
@@ -145,17 +146,35 @@ describe('startup update check', () => {
     it('discards late automatic results on opt-out without disturbing a subsequent manual request', async () => {
         const api = mockApi();
         const pending = deferred<UpdateInfo | null>();
+        const discarded = deferred<void>();
+        api.discard.mockReturnValueOnce(discarded.promise);
         api.check.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(null);
         const view = render(startup(api, true));
         await waitFor(() => expect(api.check).toHaveBeenCalledOnce());
         view.rerender(startup(api, false));
         expect(api.discard).toHaveBeenCalledOnce();
         fireEvent.click(screen.getByRole('button', {name: '检查更新'}));
+        expect(api.check).toHaveBeenCalledTimes(1);
+        await act(async () => discarded.resolve());
         await screen.findByRole('dialog', {name: 'SmartReader 已是最新版本'});
         await act(async () => pending.resolve(release));
         expect(screen.getByRole('dialog', {name: 'SmartReader 已是最新版本'})).toBeInTheDocument();
         expect(screen.queryByRole('button', {name: '查看更新'})).not.toBeInTheDocument();
         expect(api.check).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not allow the startup notice to bypass a busy library dialog', async () => {
+        const api = mockApi();
+        const dialog = render(<LibraryDialog title="确认迁移本地数据" busy onClose={vi.fn()}>正在迁移</LibraryDialog>);
+        render(startup(api, true));
+        const view = await screen.findByRole('button', {name: '查看更新'});
+        fireEvent.click(view);
+        expect(screen.queryByRole('dialog', {name: '发现新版本'})).not.toBeInTheDocument();
+        expect(screen.getByRole('dialog', {name: '确认迁移本地数据'})).toHaveAttribute('aria-busy', 'true');
+        dialog.unmount();
+        fireEvent.click(view);
+        expect(screen.getByRole('dialog', {name: '发现新版本'})).toBeInTheDocument();
+        expect(api.check).toHaveBeenCalledOnce();
     });
 
     it('allows dismissal, honors IME composition, and never downloads on its own', async () => {

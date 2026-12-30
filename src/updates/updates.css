@@ -4,7 +4,7 @@
 
 .update-startup-notice {
     position: fixed;
-    z-index: 900;
+    z-index: 100;
     right: 18px;
     bottom: 48px;
     display: flex;
@@ -18,6 +18,10 @@
     box-shadow: var(--sr-shadow-md);
     color: var(--sr-text);
     font-size: 13px;
+}
+
+body:has(:is(dialog[open], [aria-modal="true"]):not([hidden], [hidden] *)) .update-startup-notice {
+    display: none;
 }
 
 .update-startup-notice > svg {

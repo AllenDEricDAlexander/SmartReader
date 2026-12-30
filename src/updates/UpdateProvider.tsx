@@ -129,6 +129,7 @@ export function UpdateProvider({children, prepareToInstall, checkOnStartup, api}
     const stateRef = useRef(state);
     const operationRef = useRef(0);
     const downloadRef = useRef<Promise<void> | null>(null);
+    const pendingDiscard = useRef<Promise<void> | null>(null);
     const usedApiRef = useRef(false);
     const startupHandled = useRef(false);
 
@@ -189,7 +190,10 @@ export function UpdateProvider({children, prepareToInstall, checkOnStartup, api}
         setReleaseError(null);
         transition({stage: 'checking'});
         try {
-            if (discardFirst) await updateApi.discard();
+            // Tauri IPC calls can arrive out of order. A late opt-out discard
+            // must not cancel the user's next manual check.
+            if (pendingDiscard.current) await pendingDiscard.current;
+            else if (discardFirst) await updateApi.discard();
             if (operation !== operationRef.current) return;
             const info = await updateApi.check();
             if (operation !== operationRef.current) return;
@@ -213,7 +217,11 @@ export function UpdateProvider({children, prepareToInstall, checkOnStartup, api}
             if (!visibleRef.current && (stage === 'checking' || stage === 'available')) {
                 operationRef.current++;
                 transition({stage: 'idle'});
-                void updateApi.discard().catch(() => undefined);
+                usedApiRef.current = false;
+                const discard = updateApi.discard();
+                pendingDiscard.current = discard;
+                const clear = () => { pendingDiscard.current = null; };
+                void discard.then(clear, clear);
             }
             return;
         }
@@ -230,6 +238,9 @@ export function UpdateProvider({children, prepareToInstall, checkOnStartup, api}
 
     const open = () => {
         if (visibleRef.current) return;
+        // A startup offer must not provide a way around an existing modal's
+        // busy guard (for example, while moving the library to a new disk).
+        if (document.querySelector(':is(dialog[open], [aria-modal="true"]):not([hidden], [hidden] *)')) return;
         visibleRef.current = true;
         setReleaseError(null);
         setVisible(true);
