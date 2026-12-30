@@ -1,3 +1,5 @@
+import type {Paper} from '../library/libraryModels';
+import {fileMetadataMatch} from './fileMetadata';
 import type {FavoriteDocument} from '../favorites/favoriteModels';
 import type {Tag} from '../tags/tagModels';
 
@@ -58,6 +60,7 @@ export function getFavoriteDirectoryLabel(document: FavoriteDocument): string {
 export function filterFavoriteDocuments(
     documents: FavoriteDocument[],
     filters: FavoriteDocumentFilters,
+    papersByKey?: ReadonlyMap<string, Paper>,
 ): FavoriteDocument[] {
     const normalizedQuery = filters.query.trim().toLowerCase();
 
@@ -67,7 +70,8 @@ export function filterFavoriteDocuments(
             normalizedQuery.length === 0 ||
             document.displayName.toLowerCase().includes(normalizedQuery) ||
             (document.path ?? '').toLowerCase().includes(normalizedQuery) ||
-            directory.toLowerCase().includes(normalizedQuery);
+            directory.toLowerCase().includes(normalizedQuery) ||
+            fileMetadataMatch(papersByKey?.get(document.documentKey), normalizedQuery);
 
         if (!matchesQuery) {
             return false;

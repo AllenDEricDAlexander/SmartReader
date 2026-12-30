@@ -1,10 +1,13 @@
-import {FileText, Grid2X2, List, Search, Star, Tags,} from 'lucide-react';
+import {FileText, Search, Star, Tags} from 'lucide-react';
 import {type ChangeEvent, type CSSProperties, useEffect, useMemo, useState,} from 'react';
 import type {PersistedDocument} from '../persistence/persistenceApi';
 import {BookList} from '../components/book-list/BookList';
 import {BookListMenu} from '../components/book-list/BookListMenu';
 import {type BookSourceFilter, documentBookItem, matchesBookSource} from '../components/book-list/bookListAdapters';
 import {useBookListPagination} from '../components/book-list/useBookListPagination';
+import {HomeViewSwitcher} from './HomeViewSwitcher';
+import {fileMetadataMatch} from './fileMetadata';
+import type {HomeRecentViewMode} from '../preferences/preferencesModels';
 import type {Paper} from '../library/libraryModels';
 import type {Tag} from '../tags/tagModels';
 import {HomeActionNotice} from './HomeActionNotice';
@@ -21,7 +24,6 @@ import {
     sortRecentDocuments,
 } from './recentWorkspaceUtils';
 
-type ViewMode = 'list' | 'cards';
 type ConfirmDialog = 'clear' | 'batchRemove';
 
 type HomeRecentFilesWorkspaceProps = {
@@ -83,7 +85,7 @@ export function HomeRecentFilesWorkspace({
     const [tagFilter, setTagFilter] = useState<RecentTagFilter>('all');
     const [favoriteFilter, setFavoriteFilter] = useState<RecentFavoriteFilter>('all');
     const [sourceFilter, setSourceFilter] = useState<BookSourceFilter>('all');
-    const [viewMode, setViewMode] = useState<ViewMode>('list');
+    const [viewMode, setViewMode] = useState<HomeRecentViewMode>('list');
     const [selectedDocumentKeys, setSelectedDocumentKeys] = useState<Set<string>>(() => new Set());
     const [batchTagId, setBatchTagId] = useState('');
     const [confirmDialog, setConfirmDialog] = useState<ConfirmDialog | null>(null);
@@ -101,10 +103,11 @@ export function HomeRecentFilesWorkspace({
                         favoriteFilter,
                     },
                     favoriteDocumentKeys,
+                    papersByKey,
                 ).filter((document) => matchesBookSource(document, sourceFilter)),
                 sortMode,
             ),
-        [documents, favoriteDocumentKeys, favoriteFilter, progressFilter, query, sortMode, sourceFilter, tagFilter],
+        [documents, favoriteDocumentKeys, favoriteFilter, papersByKey, progressFilter, query, sortMode, sourceFilter, tagFilter],
     );
     const selectedDocuments = useMemo(
         () => documents.filter((document) => selectedDocumentKeys.has(document.documentKey)),
@@ -293,6 +296,11 @@ export function HomeRecentFilesWorkspace({
         );
     };
 
+    const matchDetail = (document: PersistedDocument) => {
+        const field = fileMetadataMatch(papersByKey?.get(document.documentKey), query);
+        return field && field !== document.displayName ? <small title={field}>{field}</small> : null;
+    };
+
     const renderActions = (document: PersistedDocument) => {
         const favorite = favoriteDocumentKeys.has(document.documentKey);
         return <div className="recent-workspace-actions">
@@ -320,6 +328,7 @@ export function HomeRecentFilesWorkspace({
                 <strong data-testid="recent-workspace-document-name" title={document.displayName}>
                     {document.displayName}
                 </strong>
+                {matchDetail(document)}
                 <span
                     title={document.path ?? (document.documentKey.startsWith('paper:') ? '本地文献库' : '本地浏览器文件')}>{getDirectoryPath(document.path, document.documentKey)}</span>
             </div>
@@ -370,6 +379,7 @@ export function HomeRecentFilesWorkspace({
                           })
                       }}
                       onOpen={(item) => void onReopenDocument(item.source)}
+                      renderNameDetails={(item) => matchDetail(item.source)}
                       renderTags={(item) => renderTags(item.source, true)}
                       renderActions={(item) => renderActions(item.source)}
                       pagination={page.pagination}/>
@@ -417,11 +427,19 @@ export function HomeRecentFilesWorkspace({
             <div className="section-heading horizontal recent-workspace-heading">
                 <div>
                     <h2 id="recent-workspace-title">最近文件</h2>
-                    <span>查看、筛选并继续阅读最近打开过的本地 PDF。</span>
+                    <span className="recent-workspace-count" role="status">
+                        共 {documents.length} 个最近文件，当前显示 {visibleDocuments.length} 个
+                    </span>
                 </div>
-                <span className="recent-workspace-count">
-          共 {documents.length} 个最近文件，当前显示 {visibleDocuments.length} 个
-        </span>
+                {documents.length > 0 && <div className="file-workspace-controls">
+                    <HomeViewSwitcher label="最近文件显示方式" value={viewMode} onChange={setViewMode}/>
+                    <button type="button" className="text-link-button" disabled={!filtering} onClick={clearFilters}>
+                        清除筛选
+                    </button>
+                    <button type="button" className="text-link-button danger" onClick={() => setConfirmDialog('clear')}>
+                        清空历史记录
+                    </button>
+                </div>}
             </div>
 
             {documents.length > 0 ? (
@@ -435,7 +453,7 @@ export function HomeRecentFilesWorkspace({
                                     type="search"
                                     value={query}
                                     aria-label="搜索最近文件"
-                                    placeholder="搜索文件名或路径..."
+                                    placeholder="文件名、路径、标题、作者或 DOI"
                                     onChange={handleQueryChange}
                                 />
                             </label>
@@ -503,37 +521,6 @@ export function HomeRecentFilesWorkspace({
                                     <option value="notFavorite">未收藏</option>
                                 </select>
                             </label>
-                            <div className="recent-workspace-view-toggle" aria-label="显示方式">
-                                <button
-                                    type="button"
-                                    className="icon-text-button"
-                                    aria-pressed={viewMode === 'list'}
-                                    onClick={() => setViewMode('list')}
-                                >
-                                    <List size={16}/>
-                                    列表视图
-                                </button>
-                                <button
-                                    type="button"
-                                    className="icon-text-button"
-                                    aria-pressed={viewMode === 'cards'}
-                                    onClick={() => setViewMode('cards')}
-                                >
-                                    <Grid2X2 size={16}/>
-                                    卡片视图
-                                </button>
-                            </div>
-                            <button type="button" className="text-link-button" disabled={!filtering}
-                                    onClick={clearFilters}>
-                                清除筛选
-                            </button>
-                            <button
-                                type="button"
-                                className="text-link-button danger"
-                                onClick={() => setConfirmDialog('clear')}
-                            >
-                                清空历史记录
-                            </button>
                         </div>
 
                         {selectedDocuments.length > 0 ? (

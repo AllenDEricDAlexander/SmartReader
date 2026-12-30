@@ -1,19 +1,11 @@
-import {FileText, Pin, Star} from 'lucide-react';
-import {Fragment, type ReactNode, useId} from 'react';
+import {ChevronsLeft, ChevronsRight, Columns3, FileText, Pin, Star} from 'lucide-react';
+import {Fragment, type ReactNode, useId, useLayoutEffect, useRef} from 'react';
 import {formatDateTime, formatProgressPercent} from '../../home/homeDisplayUtils';
+import {BookListMenu} from './BookListMenu';
+import {type BookListColumn, bookListColumnLabels as columnLabels, optionalBookListColumns, useBookListColumns} from './bookListColumns';
 import './bookList.css';
 
-export type BookListColumn =
-    'selection'
-    | 'name'
-    | 'authors'
-    | 'journal'
-    | 'path'
-    | 'opened'
-    | 'progress'
-    | 'page'
-    | 'tags'
-    | 'actions';
+export type {BookListColumn} from './bookListColumns';
 
 export type BookListItem<T> = {
     key: string;
@@ -76,11 +68,6 @@ type BookListProps<T> = {
     nameTestId?: string;
 };
 
-const columnLabels: Record<BookListColumn, string> = {
-    selection: '选择', name: '文件名', authors: '作者', journal: '来源期刊／会议', path: '本地路径',
-    opened: '最近打开', progress: '阅读进度', page: '上次页码', tags: '标签', actions: '操作',
-};
-
 export function BookList<T>({
                                 items,
                                 columns,
@@ -104,16 +91,41 @@ export function BookList<T>({
                                 nameTestId,
                             }: BookListProps<T>) {
     const instanceId = useId();
+    const tableWrap = useRef<HTMLDivElement>(null);
+    const currentPage = pagination?.page;
+    const currentPageSize = pagination?.pageSize;
+    const previousPagination = useRef({page: currentPage, pageSize: currentPageSize});
+    useLayoutEffect(() => {
+        const previous = previousPagination.current;
+        previousPagination.current = {page: currentPage, pageSize: currentPageSize};
+        if (currentPage === undefined || previous.page === undefined ||
+            (previous.page === currentPage && previous.pageSize === currentPageSize)) return;
+        if (tableWrap.current) tableWrap.current.scrollTop = 0;
+    }, [currentPage, currentPageSize]);
+    const manageColumns = Boolean(pagination) && !compact;
+    const {hiddenColumns, toggleColumn, resetColumns} = useBookListColumns(manageColumns);
+    const visibleColumns = columns.filter((column) => !hiddenColumns.includes(column));
+    const columnMenu = manageColumns ? <BookListMenu name={label} triggerLabel="设置显示列" menuLabel="显示列"
+        icon={<Columns3 size={16}/>} actions={[
+            ...optionalBookListColumns.filter((column) => columns.includes(column)).map((column) => ({
+                label: columnLabels[column], ariaLabel: columnLabels[column], checked: !hiddenColumns.includes(column),
+                keepOpen: true, onSelect: () => toggleColumn(column),
+            })),
+            {label: '还原默认列', onSelect: resetColumns},
+        ]}/> : null;
     const selectable = items.filter((item) => !selection?.isDisabled?.(item));
     const selectedOnPage = selectable.filter((item) => selection?.selectedKeys.has(item.key)).length;
     const allSelected = selectable.length > 0 && selectedOnPage === selectable.length;
 
     return (
         <div className={`book-list${compact ? ' book-list--compact' : ''}`}>
-            <div className="book-list-table-wrap">
+            {columnMenu && (!showHeader || !columns.includes('actions')) ?
+                <div className="book-list-columns-toolbar"><span>显示列</span>{columnMenu}</div> : null}
+            <div className="book-list-table-wrap" ref={tableWrap}>
                 <table className="book-list-table" aria-label={label}>
                     {showHeader ? <thead>
-                    <tr>{columns.map((column) => <th key={column} className={`book-list-cell--${column}`} scope="col">
+                    <tr>{visibleColumns.map((column) => <th key={column} className={`book-list-cell--${column}`} scope="col"
+                        aria-label={column === 'actions' ? columnLabels[column] : undefined}>
                         {column === 'selection' && selection?.onSelectPage ? <input type="checkbox"
                                                                                     aria-label={selection.selectPageLabel ?? '选择当前页全部文件'}
                                                                                     disabled={!selectable.length}
@@ -121,7 +133,8 @@ export function BookList<T>({
                                                                                     ref={(element) => {
                                                                                         if (element) element.indeterminate = selectedOnPage > 0 && !allSelected;
                                                                                     }}
-                                                                                    onChange={(event) => selection.onSelectPage?.(event.target.checked)}/> : column === 'selection' ? null : columnLabels[column]}
+                                                                                    onChange={(event) => selection.onSelectPage?.(event.target.checked)}/> : column === 'selection' ? null : column === 'actions' && columnMenu ?
+                            <div className="book-list-columns-heading"><span>{columnLabels[column]}</span>{columnMenu}</div> : columnLabels[column]}
                     </th>)}</tr>
                     </thead> : null}
                     <tbody>{items.map((item, index) => {
@@ -140,7 +153,7 @@ export function BookList<T>({
                                     if (event.target instanceof Element && event.target.closest('button, input, select, a, label')) return;
                                     onOpen(item);
                                 }}>
-                                {columns.map((column) => <td key={column} className={`book-list-cell--${column}`}
+                                {visibleColumns.map((column) => <td key={column} className={`book-list-cell--${column}`}
                                                              data-label={columnLabels[column]}>
                                     {column === 'selection' && selection ?
                                         <input type="checkbox" id={selection.nameSelects ? checkboxId : undefined}
@@ -168,10 +181,10 @@ export function BookList<T>({
                                         {item.favorite ? <Star className="book-list-star" size={14} fill="currentColor"
                                                                aria-label="已收藏"/> : null}
                                     </div> : null}
-                                    {column === 'authors' ? <span
+                                    {column === 'authors' ? <span className="book-list-text"
                                         title={item.authors?.join('、')}>{item.authors?.join('、') || '—'}</span> : null}
                                     {column === 'journal' ?
-                                        <span title={item.journal || undefined}>{item.journal || '—'}</span> : null}
+                                        <span className="book-list-text" title={item.journal || undefined}>{item.journal || '—'}</span> : null}
                                     {column === 'path' ? <span className="book-list-path"
                                                                title={item.path ?? item.pathLabel}>{item.pathLabel || item.path || '—'}</span> : null}
                                     {column === 'opened' ?
@@ -198,7 +211,7 @@ export function BookList<T>({
                             </tr>
                             {details ? <tr className="book-list-details" onMouseEnter={() => onRowMouseEnter?.(item)}
                                            onFocus={() => onRowFocus?.(item)}>
-                                <td colSpan={columns.length}>{details}</td>
+                                <td colSpan={visibleColumns.length}>{details}</td>
                             </tr> : null}
                         </Fragment>;
                     })}</tbody>
@@ -216,6 +229,8 @@ function BookListPager({page, pageSize, total, onPageChange, onPageSizeChange}: 
     return <div className="book-list-pager" aria-label="列表分页">
         <span>共 {total} 条记录</span>
         <div className="book-list-page-buttons">
+            {pageCount > 1 ? <button type="button" aria-label="第一页" title="第一页" disabled={page <= 1}
+                                    onClick={() => onPageChange(1)}><ChevronsLeft size={16}/></button> : null}
             <button type="button" aria-label="上一页" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>‹
             </button>
             {pages.map((number) => <button key={number} type="button" aria-label={`第 ${number} 页`}
@@ -224,6 +239,8 @@ function BookListPager({page, pageSize, total, onPageChange, onPageSizeChange}: 
             <button type="button" aria-label="下一页" disabled={page >= pageCount}
                     onClick={() => onPageChange(page + 1)}>›
             </button>
+            {pageCount > 1 ? <button type="button" aria-label="最后一页" title="最后一页" disabled={page >= pageCount}
+                                    onClick={() => onPageChange(pageCount)}><ChevronsRight size={16}/></button> : null}
         </div>
         <label><span className="book-list-sr-only">每页条数</span><select aria-label="每页条数" value={pageSize}
                                                                           onChange={(event) => onPageSizeChange(Number(event.target.value))}>

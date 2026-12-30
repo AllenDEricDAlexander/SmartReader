@@ -14,7 +14,7 @@
 
 .book-list-table {
     width: 100%;
-    min-width: 900px;
+    min-width: 0;
     border-collapse: collapse;
     text-align: left;
     font-size: 12.5px;
@@ -45,6 +45,68 @@
 .book-list-table .book-list-cell--selection {
     width: 38px;
     text-align: center;
+}
+
+.book-list:not(.book-list--compact) .book-list-cell--name {
+    min-width: 140px;
+    max-width: 340px;
+}
+
+.book-list:not(.book-list--compact) .book-list-cell--actions {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+    width: 1%;
+    background: var(--sr-surface);
+    box-shadow: -1px 0 0 var(--sr-border);
+    white-space: nowrap;
+}
+
+.book-list:not(.book-list--compact) th.book-list-cell--actions {
+    z-index: 2;
+    background: var(--sr-surface-muted);
+}
+
+.book-list:not(.book-list--compact) tbody tr:hover .book-list-cell--actions,
+.book-list:not(.book-list--compact) tr.previewed .book-list-cell--actions {
+    background: var(--sr-hover-bg);
+}
+
+.book-list-columns-heading,
+.book-list-columns-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.book-list-columns-toolbar {
+    justify-content: flex-end;
+    padding-bottom: 8px;
+    color: var(--sr-text-muted);
+    font-size: 12px;
+}
+
+.book-list-columns-heading .icon-button {
+    min-width: 28px;
+    min-height: 28px;
+}
+
+.book-list:not(.book-list--compact) .book-list-name-content > strong,
+.book-list:not(.book-list--compact) .book-list-open strong {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+}
+
+.book-list:not(.book-list--compact) .book-list-name-content > small,
+.book-list-text {
+    display: block;
+    max-width: 200px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 .book-list-table input[type="checkbox"] {
@@ -116,7 +178,9 @@
 .book-list-path {
     display: block;
     max-width: 190px;
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     color: var(--sr-text-muted);
     font-size: 11px;
 }
@@ -207,6 +271,8 @@
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     gap: 12px;
     padding: 16px 0 0;
     color: var(--sr-text-muted);
@@ -217,7 +283,11 @@
 .book-list-page-buttons {
     display: flex;
     align-items: center;
-    gap: 10px;
+    flex-wrap: wrap;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    gap: 6px;
 }
 
 .book-list-page-buttons button {

@@ -1,10 +1,13 @@
-import {FileText, Grid2X2, List, Search, Star, Tags} from 'lucide-react';
+import {FileText, Search, Star, Tags} from 'lucide-react';
 import {type ChangeEvent, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {FavoriteDocument} from '../favorites/favoriteModels';
 import {BookList} from '../components/book-list/BookList';
 import {BookListMenu} from '../components/book-list/BookListMenu';
 import {type BookSourceFilter, documentBookItem, matchesBookSource} from '../components/book-list/bookListAdapters';
 import {useBookListPagination} from '../components/book-list/useBookListPagination';
+import {HomeViewSwitcher} from './HomeViewSwitcher';
+import {fileMetadataMatch} from './fileMetadata';
+import type {HomeRecentViewMode} from '../preferences/preferencesModels';
 import type {Paper} from '../library/libraryModels';
 import type {Tag} from '../tags/tagModels';
 import {
@@ -23,7 +26,6 @@ import {
 } from './favoriteWorkspaceUtils';
 import {formatDateTime, formatProgressPercent} from './homeDisplayUtils';
 
-type ViewMode = 'cards' | 'list';
 
 type HomeFavoriteFilesWorkspaceProps = {
     documents: FavoriteDocument[];
@@ -54,7 +56,7 @@ export function HomeFavoriteFilesWorkspace({
     const [tagFilter, setTagFilter] = useState<FavoriteTagFilter>('all');
     const [directoryFilter, setDirectoryFilter] = useState<FavoriteDirectoryFilter>('all');
     const [sourceFilter, setSourceFilter] = useState<BookSourceFilter>('all');
-    const [viewMode, setViewMode] = useState<ViewMode>('list');
+    const [viewMode, setViewMode] = useState<HomeRecentViewMode>('list');
     const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
     const [batchBusy, setBatchBusy] = useState(false);
     const [batchError, setBatchError] = useState<string | null>(null);
@@ -77,10 +79,10 @@ export function HomeFavoriteFilesWorkspace({
             progressFilter,
             tagFilter,
             directoryFilter,
-        });
+        }, papersByKey);
 
         return sortFavoriteDocuments(filteredDocuments.filter((document) => matchesBookSource(document, sourceFilter)), sortMode);
-    }, [directoryFilter, documents, progressFilter, query, sortMode, sourceFilter, tagFilter]);
+    }, [directoryFilter, documents, papersByKey, progressFilter, query, sortMode, sourceFilter, tagFilter]);
     const page = useBookListPagination(visibleDocuments, JSON.stringify([query, sortMode, progressFilter, tagFilter, directoryFilter, sourceFilter]));
     const shownKeys = new Set((viewMode === 'list' ? page.items : visibleDocuments).map((document) => document.documentKey));
     const selectedOutsidePage = [...selectedKeys].filter((key) => !shownKeys.has(key)).length;
@@ -168,6 +170,11 @@ export function HomeFavoriteFilesWorkspace({
         </div>
     );
 
+    const matchDetail = (document: FavoriteDocument) => {
+        const field = fileMetadataMatch(papersByKey?.get(document.documentKey), query);
+        return field && field !== document.displayName ? <small title={field}>{field}</small> : null;
+    };
+
     const renderActions = (document: FavoriteDocument) => (
         <div className="favorite-workspace-actions">
             <button type="button" className="secondary-button" aria-label={`继续阅读 ${document.displayName}`}
@@ -207,6 +214,7 @@ export function HomeFavoriteFilesWorkspace({
                         <strong data-testid="favorite-workspace-document-name" title={document.displayName}>
                             {document.displayName}
                         </strong>
+                        {matchDetail(document)}
                         <span title={document.path ?? directory}>{directory}</span>
                     </div>
                 </div>
@@ -239,11 +247,16 @@ export function HomeFavoriteFilesWorkspace({
                 <div className="section-heading horizontal recent-workspace-heading">
                     <div>
                         <h2 id="favorite-workspace-title">收藏文件</h2>
-                        <span>集中管理已收藏的本地 PDF。</span>
+                        <span className="recent-workspace-count" role="status">
+                            共 {documents.length} 个收藏，当前显示 {visibleDocuments.length} 个
+                        </span>
                     </div>
-                    <span className="recent-workspace-count">
-            共 {documents.length} 个收藏，当前显示 {visibleDocuments.length} 个
-          </span>
+                    {documents.length > 0 && <div className="file-workspace-controls">
+                        <HomeViewSwitcher label="收藏文件显示方式" value={viewMode} onChange={setViewMode}/>
+                        <button type="button" className="text-link-button" disabled={!filtering} onClick={clearFilters}>
+                            清除筛选
+                        </button>
+                    </div>}
                 </div>
 
                 {documents.length > 0 ? (
@@ -256,7 +269,7 @@ export function HomeFavoriteFilesWorkspace({
                                     type="search"
                                     value={query}
                                     aria-label="搜索收藏文件"
-                                    placeholder="搜索文件名、路径或目录..."
+                                    placeholder="文件名、路径、标题、作者或 DOI"
                                     onChange={handleQueryChange}
                                 />
                             </label>
@@ -330,29 +343,6 @@ export function HomeFavoriteFilesWorkspace({
                                     ))}
                                 </select>
                             </label>
-                            <div className="recent-workspace-view-toggle" aria-label="显示方式">
-                                <button
-                                    type="button"
-                                    className="icon-text-button"
-                                    aria-pressed={viewMode === 'cards'}
-                                    onClick={() => setViewMode('cards')}
-                                >
-                                    <Grid2X2 size={16}/>
-                                    卡片视图
-                                </button>
-                                <button
-                                    type="button"
-                                    className="icon-text-button"
-                                    aria-pressed={viewMode === 'list'}
-                                    onClick={() => setViewMode('list')}
-                                >
-                                    <List size={16}/>
-                                    列表视图
-                                </button>
-                            </div>
-                            <button type="button" className="text-link-button" disabled={!filtering} onClick={clearFilters}>
-                                清除筛选
-                            </button>
                         </div>
 
                         {selectedKeys.size ? <div className="recent-batch-bar" aria-label="批量收藏操作">
@@ -386,6 +376,7 @@ export function HomeFavoriteFilesWorkspace({
                                                   onSelectPage: (checked) => selectKeys(page.items.map((document) => document.documentKey), checked)
                                               } : undefined}
                                               onOpen={(item) => void onOpenDocument(item.source)}
+                                              renderNameDetails={(item) => matchDetail(item.source)}
                                               renderTags={(item) => renderTags(item.source, true)}
                                               renderActions={(item) => renderActions(item.source)}
                                               pagination={page.pagination}/>

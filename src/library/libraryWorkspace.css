@@ -1,16 +1,16 @@
 .library-workspace {
-    container-type: inline-size;
+    container: library-space / inline-size;
     display: flex;
     flex-direction: column;
     width: 100%;
     height: 100%;
     min-width: 0;
     min-height: 0;
-    padding: 18px 20px;
-    gap: 12px;
+    padding: 14px 16px;
+    gap: 10px;
     background: var(--sr-bg);
     color: var(--sr-text);
-    overflow: hidden;
+    overflow: auto;
 }
 
 .library-workspace-header, .library-header-actions, .library-toolbar, .library-location-bar, .library-location-bar > div, .library-batch-toolbar {
@@ -252,11 +252,17 @@
     color: var(--sr-danger-text, #b91c1c);
 }
 
+/* When zoom, selections or notices consume the viewport, scroll the workspace
+   rather than compressing the list to a few pixels below the controls. */
+.library-workspace > :not(.library-layout) {
+    flex-shrink: 0;
+}
+
 .library-layout {
     display: grid;
     grid-template-columns: 184px minmax(250px, 1fr) minmax(272px, 316px);
     gap: 12px;
-    flex: 1;
+    flex: 1 0 260px;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
@@ -449,15 +455,69 @@
     text-align: right;
 }
 
+.library-list-panel .book-list {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1 0 210px;
+    container: library-table / inline-size;
+}
+
 .library-list-panel .book-list-table-wrap {
+    min-height: 0;
+    flex: 1;
     border: 0;
     border-radius: 0;
     box-shadow: none;
 }
 
 .library-list-panel .book-list-pager {
-    padding: 12px 14px;
+    padding: 8px 10px;
+    gap: 6px;
     border-top: 1px solid var(--sr-border);
+}
+
+.library-list-panel .book-list-table :is(th, td) {
+    padding: 7px 9px;
+}
+
+.library-list-panel .book-list-table .book-list-cell--name {
+    min-width: 216px;
+}
+
+.library-list-panel .book-list-table .book-list-cell--actions {
+    box-shadow: -1px 0 var(--sr-border-strong), -6px 0 8px var(--sr-border);
+}
+
+@container library-table (max-width: 32em) {
+    .library-list-panel .book-list-page-buttons {
+        gap: 2px;
+    }
+
+    .library-list-panel .book-list-page-buttons button {
+        min-width: 26px;
+        padding: 0 4px;
+    }
+
+    .library-list-panel .book-list-actions {
+        gap: 2px;
+    }
+}
+
+@container library-table (max-width: 24.5em) {
+    .library-list-panel .book-list-table .book-list-cell--name {
+        min-width: 156px;
+    }
+
+    .library-list-panel .book-list-pager {
+        justify-content: space-between;
+    }
+
+    .library-list-panel .book-list-page-buttons {
+        flex-basis: 100%;
+        justify-content: center;
+        order: 1;
+    }
 }
 
 .library-list-panel .book-list-table th {
@@ -474,6 +534,8 @@
 }
 
 .library-list-scroll {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
     overflow: auto;
@@ -670,7 +732,7 @@
     color: var(--sr-text-muted);
 }
 
-@container (max-width: 850px) {
+@container library-space (max-width: 53em) {
     .library-layout, .library-layout.folders-hidden {
         grid-template-columns: minmax(0, 1fr) 270px;
     }
@@ -692,22 +754,39 @@
     }
 }
 
-@container (max-width: 690px) {
+@container library-space (max-width: 43em) {
     .library-layout, .library-layout.folders-hidden {
         display: flex;
         flex-direction: column;
-        overflow: auto;
+        flex: 1 0 auto;
+        overflow: visible;
     }
 
     .library-list-panel {
-        flex: 0 0 auto;
-        min-height: 240px;
-        max-height: 420px;
+        flex: 1 0 clamp(280px, 48dvh, 420px);
     }
 
-    .library-layout.preview-hidden .library-list-panel {
-        flex: 1;
-        max-height: none;
+    .library-toolbar .library-search {
+        flex: 1 1 145px;
+        min-width: min(145px, 100%);
+        padding: 0 8px;
+    }
+
+    .library-toolbar .library-compact-folder {
+        max-width: min(100%, 150px);
+    }
+
+    .library-toolbar select {
+        max-width: min(120px, 100%);
+        padding-inline: 6px;
+    }
+
+    .library-toolbar .library-compact-folder select {
+        min-width: 0;
+    }
+
+    .library-workspace-header p {
+        display: none;
     }
 
     .library-layout > .paper-preview, .library-preview-empty {

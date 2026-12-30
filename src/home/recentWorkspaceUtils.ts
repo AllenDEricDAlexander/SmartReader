@@ -1,3 +1,5 @@
+import type {Paper} from '../library/libraryModels';
+import {fileMetadataMatch} from './fileMetadata';
 import type {PersistedDocument} from '../persistence/persistenceApi';
 import type {Tag} from '../tags/tagModels';
 
@@ -37,6 +39,7 @@ export function filterRecentDocuments(
     documents: PersistedDocument[],
     filters: RecentDocumentFilters,
     favoriteKeys: Set<string>,
+    papersByKey?: ReadonlyMap<string, Paper>,
 ): PersistedDocument[] {
     const normalizedQuery = filters.query.trim().toLowerCase();
 
@@ -45,7 +48,8 @@ export function filterRecentDocuments(
             normalizedQuery.length === 0 ||
             document.displayName.toLowerCase().includes(normalizedQuery) ||
             (document.path ?? '').toLowerCase().includes(normalizedQuery) ||
-            document.documentKey.toLowerCase().includes(normalizedQuery);
+            document.documentKey.toLowerCase().includes(normalizedQuery) ||
+            fileMetadataMatch(papersByKey?.get(document.documentKey), normalizedQuery);
 
         if (!matchesQuery) {
             return false;

@@ -57,6 +57,11 @@ export function BookListMenu({name, actions, disabled = false, triggerLabel, men
     }, [disabled]);
 
     const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === 'Tab') {
+            setOpen(false);
+            trigger.current?.focus();
+            return;
+        }
         if (event.key === 'Escape') {
             event.preventDefault();
             setOpen(false);
@@ -76,6 +81,7 @@ export function BookListMenu({name, actions, disabled = false, triggerLabel, men
 
     return <>
         <button type="button" ref={trigger} className="icon-button" aria-label={triggerLabel ?? `更多操作 ${name}`}
+                title={triggerLabel ?? `更多操作 ${name}`}
                 aria-haspopup="menu" aria-expanded={open} disabled={disabled}
                 onClick={() => setOpen((current) => !current)}>
             {icon ?? <MoreVertical size={16}/>}
@@ -87,8 +93,13 @@ export function BookListMenu({name, actions, disabled = false, triggerLabel, men
                                                     role={action.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
                                                     aria-label={action.ariaLabel} aria-checked={action.checked}
                                                     disabled={action.disabled}
-                                                    onClick={() => {
-                                                        if (!action.keepOpen) setOpen(false);
+                                                    onClick={(event) => {
+                                                        if (action.keepOpen) {
+                                                            event.currentTarget.focus();
+                                                        } else {
+                                                            setOpen(false);
+                                                            trigger.current?.focus();
+                                                        }
                                                         void action.onSelect();
                                                     }}>{action.checked ? '✓ ' : ''}{action.label}</button>)}
         </div>, document.body) : null}
