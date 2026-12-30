@@ -9,7 +9,7 @@ import {EventBus, PDFFindController, PDFLinkService, PDFViewer,} from 'pdfjs-dis
 import 'pdfjs-dist/web/pdf_viewer.css';
 import {type CSSProperties, memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,} from 'react';
 import {PdfHighlights} from './PdfHighlights';
-import {annotationKey, type AnnotationKey, type AnnotationTarget, type ReaderAnnotation} from '../annotations/annotationModels';
+import {annotationKey, type AnnotationKey, type AnnotationTarget} from '../annotations/annotationModels';
 import {annotationAtPoint, selectionAnnotation} from '../annotations/annotationAnchors';
 import {SelectionMarkupMenu} from './SelectionMarkupMenu';
 import {pdfDocumentAssets} from '../platform/pdfAssets';
@@ -19,18 +19,11 @@ import {readPdfPageText} from './pdfPageText';
 import {attachPagePreview, PdfPagePreviewCache, previewCacheKey, removePagePreview,} from './pdfPreviewCache';
 import {PdfSearchAdapter} from './pdfSearchAdapter';
 import {type PageSelectionSnapshot, readViewerSelection} from './pdfSelection';
-import type {ViewerController} from './viewerController';
-import {
-    defaultSearchOptions,
-    type ViewerDocumentInfo,
-    type ViewerHighlightSelection,
-    type ViewerLoadError,
-    type ViewerProgress,
-    type ViewerRestoreState,
-    type ViewerSearchState,
-    type ViewerSource,
-} from './viewerTypes';
+import {type PdfEngineProps, type PdfViewerBridgeProps, PdfViewerSession} from './PdfViewerSession';
+import {defaultSearchOptions} from './viewerTypes';
 import {maxZoom, minZoom} from './zoomLevels';
+
+export type {PdfRenderer, PdfRendererProps, PdfViewerBridgeProps} from './PdfViewerSession';
 
 type PdfDocumentMetadataInfo = {
     PDFFormatVersion?: string;
@@ -44,268 +37,8 @@ type PdfDocumentMetadataInfo = {
 
 type PdfBridgeDocument = PDFDocumentProxy & PdfOutlineDocument;
 
-export type PdfRendererProps = {
-    fileUrl: string;
-    annotations: ReaderAnnotation[];
-    annotationTarget?: AnnotationTarget | null;
-    onOpenAnnotation?(id: AnnotationKey): void;
-    onHighlightSelection?(selection: ViewerHighlightSelection): void;
-    onPageChange(page: number, totalPages: number | null): void;
-    onZoomChange(zoom: number): void;
-    onLoadError?(error: ViewerLoadError): void;
-    onSearchStateChange?(state: ViewerSearchState): void;
-};
-
-export type PdfRenderer = (props: PdfRendererProps) => JSX.Element;
-
-export type PdfViewerBridgeProps = {
-    source: ViewerSource | null;
-    annotations?: ReaderAnnotation[];
-    annotationTarget?: AnnotationTarget | null;
-    onOpenAnnotation?(id: AnnotationKey): void;
-    onHighlightSelection?(selection: ViewerHighlightSelection): void;
-    onProgressChange(progress: ViewerProgress): void;
-    loadingTimeoutMs?: number;
-    onLoadError?(error: ViewerLoadError): void;
-    onSearchStateChange?(state: ViewerSearchState): void;
-    onDocumentInfo?(info: ViewerDocumentInfo): void;
-    controller?: ViewerController;
-    renderer?: PdfRenderer;
-};
-
-export function PdfViewerBridge({
-                                    source,
-                                    annotations = [],
-                                    annotationTarget,
-                                    onOpenAnnotation,
-                                    onHighlightSelection,
-                                    onProgressChange,
-                                    loadingTimeoutMs = 15000,
-                                    onLoadError,
-                                    onSearchStateChange,
-                                    onDocumentInfo,
-                                    controller,
-                                    renderer,
-                                }: PdfViewerBridgeProps) {
-    if (!source) {
-        return <div className="viewer-empty">No PDF selected</div>;
-    }
-
-    return (
-        <ActivePdfViewerBridge
-            key={`${source.sessionId}:${source.url}`}
-            source={source}
-            annotations={annotations}
-            annotationTarget={annotationTarget}
-            onOpenAnnotation={onOpenAnnotation}
-            controller={controller}
-            renderer={renderer}
-            onHighlightSelection={onHighlightSelection}
-            onProgressChange={onProgressChange}
-            loadingTimeoutMs={loadingTimeoutMs}
-            onLoadError={onLoadError}
-            onSearchStateChange={onSearchStateChange}
-            onDocumentInfo={onDocumentInfo}
-        />
-    );
-}
-
-function ActivePdfViewerBridge({
-                                   source,
-                                   annotations,
-                                   annotationTarget,
-                                   onOpenAnnotation,
-                                   onHighlightSelection,
-                                   onProgressChange,
-                                   loadingTimeoutMs,
-                                   onLoadError,
-                                   onSearchStateChange,
-                                   onDocumentInfo,
-                                   controller,
-                                   renderer,
-                               }: {
-    source: ViewerSource;
-    annotations: ReaderAnnotation[];
-    annotationTarget?: AnnotationTarget | null;
-    onOpenAnnotation?(id: AnnotationKey): void;
-    onHighlightSelection?(selection: ViewerHighlightSelection): void;
-    onProgressChange(progress: ViewerProgress): void;
-    loadingTimeoutMs: number;
-    onLoadError?(error: ViewerLoadError): void;
-    onSearchStateChange?(state: ViewerSearchState): void;
-    onDocumentInfo?(info: ViewerDocumentInfo): void;
-    controller?: ViewerController;
-    renderer?: PdfRenderer;
-}) {
-    const alive = useRef(true);
-    const callbacks = useRef({onHighlightSelection, onSearchStateChange, onDocumentInfo});
-    useLayoutEffect(() => {
-        alive.current = true;
-        return () => {
-            alive.current = false;
-        };
-    }, []);
-    useLayoutEffect(() => {
-        callbacks.current = {onHighlightSelection, onSearchStateChange, onDocumentInfo};
-    }, [onHighlightSelection, onSearchStateChange, onDocumentInfo]);
-
-    const reportSelection = useCallback((selection: ViewerHighlightSelection) => {
-        if (alive.current) callbacks.current.onHighlightSelection?.(selection);
-    }, []);
-    const reportSearch = useCallback((state: ViewerSearchState) => {
-        if (alive.current) callbacks.current.onSearchStateChange?.(state);
-    }, []);
-    const reportInfo = useCallback((info: ViewerDocumentInfo) => {
-        if (alive.current) callbacks.current.onDocumentInfo?.(info);
-    }, []);
-
-    const currentPageRef = useRef(1);
-    const totalPageCountRef = useRef<number | null>(null);
-    const currentZoomRef = useRef(source.restore?.zoom ?? 1);
-    const hasReportedLoadRef = useRef(false);
-    const onLoadErrorRef = useRef(onLoadError);
-    const onProgressChangeRef = useRef(onProgressChange);
-    const [loadError, setLoadError] = useState<ViewerLoadError | null>(null);
-
-    useEffect(() => {
-        onLoadErrorRef.current = onLoadError;
-        onProgressChangeRef.current = onProgressChange;
-    }, [onLoadError, onProgressChange]);
-
-    useLayoutEffect(() => {
-        currentPageRef.current = 1;
-        totalPageCountRef.current = null;
-        currentZoomRef.current = source.restore?.zoom ?? 1;
-        hasReportedLoadRef.current = false;
-        setLoadError(null);
-    }, [source.sessionId, source.url]);
-
-    const handleLoadError = useCallback((error: ViewerLoadError) => {
-        if (!alive.current) return;
-        hasReportedLoadRef.current = true;
-        setLoadError(error);
-        onLoadErrorRef.current?.(error);
-    }, []);
-
-    // A document asking for a password has responded — it is waiting on the user,
-    // not hung. Without this the watchdog fires while the password is being typed.
-    const handlePasswordRequired = useCallback(() => {
-        hasReportedLoadRef.current = true;
-    }, []);
-
-    useEffect(() => {
-        const timeoutId = window.setTimeout(() => {
-            if (hasReportedLoadRef.current) {
-                return;
-            }
-
-            handleLoadError({
-                status: 'timeout',
-                message: 'PDF loading timed out',
-            });
-        }, loadingTimeoutMs);
-
-        return () => window.clearTimeout(timeoutId);
-    }, [source.sessionId, source.url, loadingTimeoutMs, handleLoadError]);
-
-    const reportProgress = useCallback(() => {
-        if (!alive.current) return;
-        onProgressChangeRef.current({
-            sessionId: source.sessionId,
-            page: currentPageRef.current,
-            totalPages: totalPageCountRef.current,
-            zoom: currentZoomRef.current,
-        });
-    }, [source.sessionId]);
-
-    const reportPage = useCallback(
-        (page: number, totalPages: number | null) => {
-            hasReportedLoadRef.current = true;
-            currentPageRef.current = page;
-            totalPageCountRef.current = totalPages;
-            reportProgress();
-        },
-        [reportProgress],
-    );
-
-    const reportZoom = useCallback(
-        (zoom: number) => {
-            hasReportedLoadRef.current = true;
-            currentZoomRef.current = zoom;
-            reportProgress();
-        },
-        [reportProgress],
-    );
-
-    useEffect(() => {
-        if (!renderer || !controller) {
-            return undefined;
-        }
-
-        controller.bind({
-            jumpToPage: () => undefined,
-            openSearch: () => undefined,
-            search: () => undefined,
-            searchNext: () => undefined,
-            searchPrevious: () => undefined,
-            jumpToMatch: () => undefined,
-            zoomIn: () => undefined,
-            zoomOut: () => undefined,
-            zoomTo: reportZoom,
-            fitWidth: () => undefined,
-            fitPage: () => undefined,
-        });
-
-        return () => controller.clear();
-    }, [controller, renderer, reportZoom]);
-
-    if (loadError) {
-        const isTimeout = loadError.status === 'timeout';
-
-        return (
-            <section className="viewer-load-error" role="alert">
-                <h2>{isTimeout ? 'PDF loading timed out' : 'PDF failed to load'}</h2>
-                <p>
-                    {isTimeout
-                        ? 'The PDF viewer did not finish loading this document.'
-                        : loadError.message}
-                </p>
-            </section>
-        );
-    }
-
-    if (renderer) {
-        return renderer({
-            fileUrl: source.url,
-            annotations,
-            annotationTarget,
-            onOpenAnnotation,
-            onHighlightSelection: onHighlightSelection ? reportSelection : undefined,
-            onPageChange: reportPage,
-            onZoomChange: reportZoom,
-            onLoadError: handleLoadError,
-            onSearchStateChange: reportSearch,
-        });
-    }
-
-    return (
-        <PdfJsViewer
-            fileUrl={source.url}
-            restore={source.restore}
-            annotations={annotations}
-            annotationTarget={annotationTarget}
-            onOpenAnnotation={onOpenAnnotation}
-            controller={controller}
-            onHighlightSelection={onHighlightSelection ? reportSelection : undefined}
-            onPageChange={reportPage}
-            onZoomChange={reportZoom}
-            onLoadError={handleLoadError}
-            onPasswordRequired={handlePasswordRequired}
-            onDocumentInfo={reportInfo}
-            sessionId={source.sessionId}
-            onSearchStateChange={reportSearch}
-        />
-    );
+export function PdfViewerBridge({renderer, ...props}: PdfViewerBridgeProps) {
+    return <PdfViewerSession {...props} engine={renderer ? {render: renderer} : {Viewer: PdfJsViewer}}/>;
 }
 
 const PREVIEW_WINDOW_BEHIND = 2;
@@ -326,18 +59,11 @@ const PdfJsViewer = memo(function PdfJsViewer({
                                                   onDocumentInfo,
                                                   sessionId,
                                                   onSearchStateChange,
-                                              }: PdfRendererProps & {
-    restore?: ViewerRestoreState;
-    controller?: ViewerController;
-    onLoadError?(error: ViewerLoadError): void;
-    onPasswordRequired?(): void;
-    onDocumentInfo?(info: ViewerDocumentInfo): void;
-    sessionId: string;
-}) {
+                                              }: PdfEngineProps) {
     const eyeCareFilterId = `pdf-eye-care-${useId().replace(/:/g, '')}`;
     const containerRef = useRef<HTMLDivElement | null>(null);
     const viewerRef = useRef<HTMLDivElement | null>(null);
-    const previewCacheRef = useRef(new PdfPagePreviewCache());
+    const [previewCache] = useState(() => new PdfPagePreviewCache());
     const scaleRef = useRef(restore?.zoom ?? 1);
 
     const [loadPercentage, setLoadPercentage] = useState(0);
@@ -432,7 +158,6 @@ const PdfJsViewer = memo(function PdfJsViewer({
 
         let disposed = false;
         const docKey = `${sessionId}:${fileUrl}`;
-        const previewCache = previewCacheRef.current;
         let pdfDocument: PdfBridgeDocument | null = null;
         let loadingTask: PDFDocumentLoadingTask | null = null;
         const pageTexts = new Map<number, Promise<string>>();
@@ -691,7 +416,7 @@ const PdfJsViewer = memo(function PdfJsViewer({
             viewer.replaceChildren();
             void loadingTask?.destroy().catch(() => undefined);
         };
-    }, [fileUrl, sessionId, controller, reportDocumentInfo]);
+    }, [fileUrl, sessionId, controller, previewCache, reportDocumentInfo]);
 
     const revealed = useRef<AnnotationTarget | null>(null);
     useLayoutEffect(() => {

@@ -2,7 +2,7 @@ import type {AnnotationKey, AnnotationTarget, ReaderAnnotation} from '../annotat
 import type {DocumentSession} from '../documents/documentModels';
 import {ReaderEmptyState} from '../reader/ReaderEmptyState';
 import {ReaderErrorState} from '../reader/ReaderErrorState';
-import {type PdfRenderer, PdfViewerBridge} from '../viewer/PdfViewerBridge';
+import {DeferredPdfViewer, type PdfRenderer} from '../viewer/DeferredPdfViewer';
 import {ViewerController} from '../viewer/viewerController';
 import type {ViewerSource} from '../viewer/viewerTypes';
 
@@ -14,13 +14,13 @@ type ReaderViewerContentProps = {
     controller: ViewerController;
     renderer?: PdfRenderer;
     viewerSource: ViewerSource | null;
-    onHighlightSelection: Parameters<typeof PdfViewerBridge>[0]['onHighlightSelection'];
-    onLoadError: Parameters<typeof PdfViewerBridge>[0]['onLoadError'];
+    onHighlightSelection: Parameters<typeof DeferredPdfViewer>[0]['onHighlightSelection'];
+    onLoadError: Parameters<typeof DeferredPdfViewer>[0]['onLoadError'];
     onOpenPdf(): void;
-    onProgressChange: Parameters<typeof PdfViewerBridge>[0]['onProgressChange'];
+    onProgressChange: Parameters<typeof DeferredPdfViewer>[0]['onProgressChange'];
     onRetry(sessionId: string): void;
-    onSearchStateChange: Parameters<typeof PdfViewerBridge>[0]['onSearchStateChange'];
-    onDocumentInfo: Parameters<typeof PdfViewerBridge>[0]['onDocumentInfo'];
+    onSearchStateChange: Parameters<typeof DeferredPdfViewer>[0]['onSearchStateChange'];
+    onDocumentInfo: Parameters<typeof DeferredPdfViewer>[0]['onDocumentInfo'];
 };
 
 export function ReaderViewerContent({
@@ -59,7 +59,7 @@ export function ReaderViewerContent({
     }
 
     return (
-        <PdfViewerBridge
+        <DeferredPdfViewer
             source={viewerSource}
             annotations={annotations}
             annotationTarget={annotationTarget}

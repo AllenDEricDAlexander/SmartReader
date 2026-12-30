@@ -1,5 +1,5 @@
 import {FileText, ShieldCheck, Sparkles, X} from 'lucide-react';
-import appLogoUrl from '../../favicon.png';
+import {AppLogo} from '../components/AppLogo';
 
 type HomeWelcomeBannerProps = {
     disabled?: boolean;
@@ -21,7 +21,7 @@ export function HomeWelcomeBanner({disabled, compact, onClose}: HomeWelcomeBanne
                 <X size={16}/>
             </button>
             {!compact && <div className="welcome-brand-icon" aria-hidden="true">
-                <img className="app-logo" src={appLogoUrl} width={78} height={78} alt=""/>
+                <AppLogo size={78}/>
             </div>}
             <div className="welcome-copy">
                 <h1>欢迎使用 SmartReader</h1>

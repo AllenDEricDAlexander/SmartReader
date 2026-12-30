@@ -1,6 +1,6 @@
 import {Bookmark, FileInput, FolderOpen, GitCompare, Highlighter, Search, Settings,} from 'lucide-react';
 import {type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, useRef} from 'react';
-import appLogoUrl from '../../favicon.png';
+import {AppLogo} from '../components/AppLogo';
 
 type HomeTopBarProps = {
     themeSwitcher?: ReactNode;
@@ -78,7 +78,7 @@ export function HomeTopBar({
     return (
         <header className="home-top-bar" aria-label="SmartReader 顶部栏">
             <div className="home-top-brand">
-                <img className="app-logo" src={appLogoUrl} width={36} height={36} alt=""/>
+                <AppLogo size={36}/>
                 <div className="home-top-title">
                     <strong>SmartReader</strong>
                     <span>本地优先的 PDF 阅读器</span>

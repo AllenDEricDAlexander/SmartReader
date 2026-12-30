@@ -1,5 +1,5 @@
 import {useId} from 'react';
-import appLogoUrl from '../../favicon.png';
+import {AppLogo} from '../components/AppLogo';
 import type {HomeAppVersion} from '../home/homeTypes';
 import {CheckUpdatesButton} from './CheckUpdatesButton';
 import {SettingsBadge, SettingsGroup, SettingsRow} from './SettingsPrimitives';
@@ -14,7 +14,7 @@ export function AboutSettings({appVersion}: AboutSettingsProps) {
     return (
         <>
             <section className="settings-about-brand" aria-labelledby={brandTitleId}>
-                <img className="app-logo" src={appLogoUrl} width={68} height={68} alt=""/>
+                <AppLogo size={68}/>
                 <div className="settings-about-copy">
                     <div className="settings-about-identity">
                         <h2 id={brandTitleId}>SmartReader</h2>

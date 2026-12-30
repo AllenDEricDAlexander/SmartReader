@@ -1,8 +1,9 @@
 import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {Columns2, FileText, Minus, Plus, X} from 'lucide-react';
+import {pdfBlob} from '../cache/pdfResources';
 import type {Paper} from '../library/libraryModels';
 import {errorMessage, type LibraryService} from '../library/libraryService';
-import {type PdfRenderer, PdfViewerBridge} from '../viewer/PdfViewerBridge';
+import {DeferredPdfViewer, type PdfRenderer} from '../viewer/DeferredPdfViewer';
 import {ViewerController} from '../viewer/viewerController';
 import type {ViewerSource} from '../viewer/viewerTypes';
 import './compareWorkspace.css';
@@ -114,7 +115,7 @@ function ComparePane({side, defaultIndex, library, papers, renderer}: {
         void library.readPdf(accessibleId).then((bytes) => {
             if (!active || generation.current !== currentGeneration) return;
             if (!library.canAccess(accessibleId, access)) throw new Error('文献访问状态已变化，请重新选择或重试。');
-            url = URL.createObjectURL(new Blob([new Uint8Array(bytes).buffer], {type: 'application/pdf'}));
+            url = URL.createObjectURL(pdfBlob(bytes));
             const source: ViewerSource = {
                 sessionId: `compare:${side}:${accessibleId}:${currentGeneration}`, url,
                 restore: {page: current.lastPage, zoom: current.zoom},
@@ -186,7 +187,7 @@ function ComparePane({side, defaultIndex, library, papers, renderer}: {
                 {paper && state.error ? <div className="library-compare-error" role="alert">
                     <p>{state.error}</p>
                     <button type="button" onClick={() => setRetry((value) => value + 1)}>重新加载</button>
-                </div> : source && paper ? <PdfViewerBridge
+                </div> : source && paper ? <DeferredPdfViewer
                     key={source.sessionId}
                     source={source}
                     annotations={paper.annotations}
