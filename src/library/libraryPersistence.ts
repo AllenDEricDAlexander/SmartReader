@@ -3,28 +3,14 @@ import type {
     PersistedAnnotation,
     PersistedBookmark,
     PersistedDocument,
-    PersistedReaderSession,
     PersistenceApi,
 } from '../persistence/persistenceApi';
-import type {Tag, TagDashboard, TagDashboardTagRow} from '../tags/tagModels';
-import {type Paper, paperDocumentKey, paperIdFromDocumentKey} from './libraryModels';
+import {type Paper, paperIdFromDocumentKey} from './libraryModels';
 import type {LibraryService} from './libraryService';
+import {boundedPage, loadReaderSession, paperToPersistedDocument, saveReaderSession} from './readerSessionPersistence';
+import {mergeTagDashboard, mergeTagUsage} from './libraryTagReadModel';
 
-export function paperToPersistedDocument(paper: Paper): PersistedDocument {
-    return {
-        documentKey: paperDocumentKey(paper.id),
-        path: null,
-        displayName: paper.fileName || paper.metadata.title,
-        fileSize: paper.fileSize,
-        modifiedAt: paper.updatedAt,
-        pageCount: paper.pageCount || null,
-        lastPage: paper.lastPage,
-        progress: paper.lastReadAt && paper.pageCount ? Math.min(1, paper.lastPage / paper.pageCount) : 0,
-        missing: false,
-        lastOpenedAt: paper.lastReadAt,
-        tagIds: [...paper.tagIds],
-    };
-}
+export {paperToPersistedDocument} from './readerSessionPersistence';
 
 /** Keeps library reader data inside its encrypted storage boundary. */
 export function createLibraryPersistence(base: PersistenceApi, library: LibraryService): PersistenceApi {
@@ -173,10 +159,10 @@ export function createLibraryPersistence(base: PersistenceApi, library: LibraryS
             if (!managed(record.documentKey)) return base.saveDocument(record);
             return write(async () => {
                 const paper = requirePaper(record.documentKey);
-                await library.updatePaper(paper.id, {
-                    lastPage: boundedPage(record.lastPage, paper.pageCount),
-                    lastReadAt: record.lastOpenedAt ?? paper.lastReadAt, recentHidden: false,
-                });
+                const lastPage = boundedPage(record.lastPage, paper.pageCount);
+                const lastReadAt = record.lastOpenedAt ?? paper.lastReadAt;
+                if (!paper.recentHidden && paper.lastPage === lastPage && paper.lastReadAt === lastReadAt) return;
+                await library.updatePaper(paper.id, {lastPage, lastReadAt, recentHidden: false});
             });
         },
         async listRecentDocuments() {
@@ -194,65 +180,17 @@ export function createLibraryPersistence(base: PersistenceApi, library: LibraryS
         },
         clearRecentDocuments() {
             return write(async () => {
-                for (const id of library.getView().papers.filter((paper) => !paper.recentHidden).map((paper) => paper.id)) {
-                    await library.updatePaper(id, {recentHidden: true});
-                }
+                const visible = library.getView().papers.filter(paper => !paper.recentHidden).map(paper => paper.id);
+                if (visible.length) await library.batchUpdate(visible, {recentHidden: true});
                 await base.clearRecentDocuments();
             });
         },
         saveReaderSession(session) {
             const access = library.captureAccess();
-            return write(async () => {
-                const savedIds = new Set<string>();
-                for (const tab of session.tabs) {
-                    const id = paperIdFromDocumentKey(tab.documentKey);
-                    if (id === null || !library.canAccess(id, access)) continue;
-                    const paper = requirePaper(tab.documentKey);
-                    await library.updatePaper(paper.id, {
-                        lastPage: boundedPage(tab.page, paper.pageCount),
-                        zoom: Number.isFinite(tab.zoom) && tab.zoom > 0 ? tab.zoom : paper.zoom,
-                    });
-                    savedIds.add(id);
-                }
-                // A vault can lock while a background tab's progress is being
-                // persisted. Never reopen a tab invalidated during that await.
-                const openPaperIds = [...savedIds].filter(id => library.canAccess(id, access));
-                const activeId = session.activeDocumentKey ? paperIdFromDocumentKey(session.activeDocumentKey) : null;
-                await library.saveReaderSession({
-                    activePaperId: activeId && openPaperIds.includes(activeId) ? activeId : null,
-                    openPaperIds
-                });
-                const tabs = session.tabs.filter((tab) => !managed(tab.documentKey)).map((tab, tabOrder) => ({
-                    ...tab,
-                    tabOrder
-                }));
-                await base.saveReaderSession({
-                    ...session, tabs,
-                    activeDocumentKey: session.activeDocumentKey && !managed(session.activeDocumentKey) ? session.activeDocumentKey : null,
-                });
-            });
+            return write(() => saveReaderSession(base, library, session, access));
         },
-        async loadReaderSession() {
-            const access = library.captureAccess();
-            const [legacy] = await Promise.all([base.loadReaderSession(), library.initialize()]);
-            const session = library.getView().snapshot.readerSession;
-            const tabs = (legacy?.tabs ?? []).filter((tab) => !managed(tab.documentKey));
-            for (const id of new Set(session?.openPaperIds ?? [])) {
-                const paper = library.getPaper(id);
-                if (!paper || !library.canAccess(id, access)) continue;
-                tabs.push({
-                    documentKey: paperDocumentKey(id), tabOrder: tabs.length, page: paper.lastPage, zoom: paper.zoom,
-                    history: {currentPage: paper.lastPage, backStack: [], forwardStack: []},
-                });
-            }
-            if (!legacy && !tabs.length) return null;
-            const managedActive = session?.activePaperId ? paperDocumentKey(session.activePaperId) : null;
-            const activeDocumentKey = tabs.some((tab) => tab.documentKey === managedActive) ? managedActive
-                : tabs.some((tab) => tab.documentKey === legacy?.activeDocumentKey) ? legacy!.activeDocumentKey : tabs[0]?.documentKey ?? null;
-            return {
-                activeDocumentKey, sidebarOpen: legacy?.sidebarOpen ?? true,
-                tabs: tabs.map((tab, tabOrder) => ({...tab, tabOrder})),
-            } satisfies PersistedReaderSession;
+        loadReaderSession() {
+            return loadReaderSession(base, library);
         },
         async loadPdfOutlineOverride(key) {
             if (!managed(key)) return base.loadPdfOutlineOverride(key);
@@ -388,7 +326,7 @@ export function createLibraryPersistence(base: PersistenceApi, library: LibraryS
         async listTags() {
             const access = library.captureAccess();
             const [tags] = await Promise.all([base.listTags(), library.initialize()]);
-            return tags.map((tag) => ({...tag, ...countTagUsage(tag, visiblePapers(access))}));
+            return mergeTagUsage(tags, visiblePapers(access));
         },
         createTag(input) {
             return track(base.createTag(input));
@@ -407,7 +345,7 @@ export function createLibraryPersistence(base: PersistenceApi, library: LibraryS
                 await requireTag(input.targetTagId);
                 return rewriteTags(input.sourceTagId, input.targetTagId, () => base.mergeTags(input));
             });
-            return {...tag, ...countTagUsage(tag, visiblePapers(access))};
+            return mergeTagUsage([tag], visiblePapers(access))[0];
         },
         async loadTagDashboard() {
             const access = library.captureAccess();
@@ -429,10 +367,6 @@ function filterTags(ids: number[], valid: Set<number>): number[] {
     return [...new Set(ids.filter((id) => valid.has(id)))];
 }
 
-function boundedPage(page: number, count: number): number {
-    return Number.isFinite(page) ? Math.max(1, Math.min(Math.floor(page), count || page)) : 1;
-}
-
 function recordDocument(paper: Paper) {
     return {documentDisplayName: paper.fileName || paper.metadata.title, documentPath: null, documentMissing: false};
 }
@@ -441,68 +375,4 @@ function verifyDecorationId(id: number | null, records: Array<PersistedAnnotatio
     if (id !== null && (id >= 0 || !records.some((item) => item.id === id))) {
         throw new Error('库内批注或书签编号无效，请重新打开文献后重试。');
     }
-}
-
-function countTagUsage(tag: Tag, papers: Paper[]) {
-    return {
-        documentCount: tag.documentCount + papers.filter((paper) => paper.tagIds.includes(tag.id)).length,
-        annotationCount: tag.annotationCount + papers.reduce((count, paper) =>
-            count + paper.annotations.filter((item) => item.tagIds?.includes(tag.id)).length, 0),
-    };
-}
-
-function mergeTagDashboard(base: TagDashboard, nativeTags: Tag[], papers: Paper[]): TagDashboard {
-    const tags: TagDashboardTagRow[] = nativeTags.map((native) => {
-        const row = base.tags.find((tag) => tag.id === native.id);
-        const counts = countTagUsage(native, papers);
-        const recent = papers.filter((paper) => paper.tagIds.includes(native.id)
-            || paper.annotations.some((item) => item.tagIds?.includes(native.id))).map((paper) => paper.updatedAt);
-        return {
-            ...native, ...row, ...counts, usageCount: counts.documentCount + counts.annotationCount,
-            recentUsedAt: [row?.recentUsedAt ?? '', ...recent].sort().at(-1) || null,
-            description: row?.description ?? `${native.name} 相关文献与批注`,
-        };
-    });
-    const details = tags.map((tag) => {
-        const existing = base.details.find((detail) => detail.tag.id === tag.id);
-        const managedDocuments = papers.flatMap((paper) => {
-            const relationCount = Number(paper.tagIds.includes(tag.id))
-                + paper.annotations.filter((item) => item.tagIds?.includes(tag.id)).length;
-            return relationCount ? [{...paperToPersistedDocument(paper), relationCount}] : [];
-        });
-        const documents = [...(existing?.documents ?? []).filter((item) => !managed(item.documentKey)), ...managedDocuments];
-        const folders = [...(existing?.folderDistribution ?? []), ...(managedDocuments.length
-            ? [{folder: '本地文献库', count: managedDocuments.length, percent: 0, color: tag.color}] : [])];
-        const total = folders.reduce((count, folder) => count + folder.count, 0);
-        return {
-            tag, documents, activities: existing?.activities ?? [],
-            folderDistribution: folders.map((folder) => ({
-                ...folder,
-                percent: total ? Math.round(folder.count * 100 / total) : 0
-            })),
-        };
-    });
-    const orphans = tags.filter((tag) => tag.usageCount === 0).map((tag) => tag.id);
-    const lowUsage = tags.filter((tag) => tag.usageCount > 0 && tag.usageCount <= 2).map((tag) => tag.id);
-    return {
-        tags, details,
-        overview: {
-            totalTags: tags.length, activeTags: tags.length - orphans.length, orphanTags: orphans.length,
-            totalUsage: tags.reduce((count, tag) => count + tag.usageCount, 0),
-        },
-        recommendations: [
-            ...base.recommendations.filter((item) => !['orphan-tags', 'low-usage-tags'].includes(item.id)),
-            ...(orphans.length ? [{
-                id: 'orphan-tags',
-                title: `发现 ${orphans.length} 个孤立标签`,
-                description: '这些标签尚未关联文档或批注，可考虑删除或合并。',
-                tagIds: orphans,
-                severity: 'warning' as const
-            }] : []),
-            ...(lowUsage.length ? [{
-                id: 'low-usage-tags', title: `发现 ${lowUsage.length} 个低频标签`,
-                description: '低频标签可能适合与相近主题合并。', tagIds: lowUsage, severity: 'info' as const
-            }] : []),
-        ],
-    };
 }

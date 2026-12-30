@@ -57,26 +57,26 @@ export function updateSessionProgress(
     sessionId: string,
     update: ProgressUpdate,
 ): DocumentState {
-    return {
-        ...state,
-        sessions: state.sessions.map((session) => {
-            if (session.id !== sessionId) {
-                return session;
-            }
+    const index = state.sessions.findIndex(session => session.id === sessionId);
+    if (index === -1) return state;
+    const session = state.sessions[index];
+    const progress = calculateProgress(update.page, update.totalPages);
+    if (session.status === 'ready' && session.errorMessage === null
+        && session.page === update.page && session.history.currentPage === update.page
+        && session.zoom === update.zoom && session.totalPages === update.totalPages
+        && session.progress === progress) return state;
 
-            return {
-                ...session,
-                page: update.page,
-                totalPages: update.totalPages,
-                zoom: update.zoom,
-                history: recordProgressOnly(session.history, update.page),
-                progress: calculateProgress(update.page, update.totalPages),
-                status: 'ready',
-                errorMessage: null,
-                updatedAt: new Date().toISOString(),
-            };
-        }),
+    const sessions = state.sessions.slice();
+    sessions[index] = {
+        ...session,
+        ...update,
+        history: recordProgressOnly(session.history, update.page),
+        progress,
+        status: 'ready',
+        errorMessage: null,
+        updatedAt: new Date().toISOString(),
     };
+    return {...state, sessions};
 }
 
 export function closeDocumentSession(state: DocumentState, sessionId: string): DocumentState {
@@ -233,7 +233,7 @@ function updateSessionHistory(
     };
 }
 
-function calculateProgress(page: number, totalPages: number | null): number {
+export function calculateProgress(page: number, totalPages: number | null): number {
     if (!totalPages || totalPages <= 0) {
         return 0;
     }
@@ -241,7 +241,7 @@ function calculateProgress(page: number, totalPages: number | null): number {
     return Math.min(1, Math.max(0, page / totalPages));
 }
 
-function createSessionId(documentKey: string): string {
+export function createSessionId(documentKey: string): string {
     const encodedKey = btoa(unescape(encodeURIComponent(documentKey)))
         .replaceAll('+', '-')
         .replaceAll('/', '_')

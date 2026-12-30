@@ -1,10 +1,11 @@
+import {pdfBlob} from './pdfResources';
+
 export class BlobUrlCache {
     private readonly urlsBySession = new Map<string, string>();
 
     createForSession(sessionId: string, bytes: Uint8Array): string {
+        const url = URL.createObjectURL(pdfBlob(bytes));
         this.revokeForSession(sessionId);
-        const blob = new Blob([copyToArrayBuffer(bytes)], {type: 'application/pdf'});
-        const url = URL.createObjectURL(blob);
         this.urlsBySession.set(sessionId, url);
         return url;
     }
@@ -31,10 +32,4 @@ export class BlobUrlCache {
 
         this.urlsBySession.clear();
     }
-}
-
-function copyToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-    const buffer = new ArrayBuffer(bytes.byteLength);
-    new Uint8Array(buffer).set(bytes);
-    return buffer;
 }

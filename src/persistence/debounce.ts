@@ -11,7 +11,7 @@ export function createDebouncedFlush<T>(
     let timer: ReturnType<typeof setTimeout> | null = null;
     let pending: T | null = null;
 
-    const cancel = () => {
+    const clearTimer = () => {
         if (timer) {
             clearTimeout(timer);
             timer = null;
@@ -21,13 +21,13 @@ export function createDebouncedFlush<T>(
     return {
         schedule(value) {
             pending = value;
-            cancel();
+            clearTimer();
             timer = setTimeout(() => {
                 void this.flushNow();
             }, delayMs);
         },
         async flushNow() {
-            cancel();
+            clearTimer();
 
             if (pending === null) {
                 return;
@@ -37,6 +37,9 @@ export function createDebouncedFlush<T>(
             pending = null;
             await write(value);
         },
-        cancel,
+        cancel() {
+            clearTimer();
+            pending = null;
+        },
     };
 }

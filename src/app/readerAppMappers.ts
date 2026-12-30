@@ -49,10 +49,21 @@ export function mergeRecentDocuments(
     current: PersistedDocument[],
     restored: PersistedDocument[],
 ): PersistedDocument[] {
-    return restored.reduce(
-        (documents, document) => upsertRecentDocument(documents, document),
-        current,
-    );
+    if (restored.length === 0) return current;
+    // A sequence of front insertions puts the last occurrence first. Build
+    // that ordering once, then append the untouched part of the current list.
+    const replaced = new Set<string>();
+    const merged: PersistedDocument[] = [];
+    for (let index = restored.length - 1; index >= 0; --index) {
+        const document = restored[index];
+        if (replaced.has(document.documentKey)) continue;
+        replaced.add(document.documentKey);
+        merged.push(document);
+    }
+    for (const document of current) {
+        if (!replaced.delete(document.documentKey)) merged.push(document);
+    }
+    return merged;
 }
 
 export function mapSessionsToPersistedTabs(sessions: DocumentSession[]): PersistedSessionTab[] {

@@ -1,8 +1,9 @@
-import {type Dispatch, type SetStateAction, useCallback, useEffect, useRef} from 'react';
+import {type Dispatch, type SetStateAction, useCallback, useEffect, useLayoutEffect, useRef} from 'react';
 import {BlobUrlCache} from '../../cache/blobUrlCache';
+import {publishSessionPdf} from '../../cache/pdfResources';
 import {PdfByteCache} from '../../cache/pdfByteCache';
 import type {DocumentState} from '../../documents/documentModels';
-import {addDocumentSession, markSessionError, updateSessionProgress,} from '../../documents/documentSessionStore';
+import {addDocumentSession, createSessionId, markSessionError, updateSessionProgress,} from '../../documents/documentSessionStore';
 import {fileToBrowserSource} from '../../platform/browserFilePicker';
 import {getPdfFilesFromDrop} from '../../platform/dropZone';
 import {type FileSource, getDocumentKey, getFileSourceName} from '../../platform/fileSource';
@@ -56,16 +57,28 @@ export function useDocumentOpening({
                                        setRecentDocuments,
                                        setViewerSource,
                                    }: UseDocumentOpeningInput) {
-    const sessionsRef = useRef(documents.sessions);
-    sessionsRef.current = documents.sessions;
+    const documentsRef = useRef(documents);
+    const mounted = useRef(false);
+    useLayoutEffect(() => {
+        mounted.current = true;
+        documentsRef.current = documents;
+        return () => { mounted.current = false; };
+    }, [documents]);
     const activateBytes = useCallback(
         (source: FileSource, bytes: Uint8Array, metadata: OpenMetadata = {}) => {
-            if (source.kind === 'library' && !library?.canAccess(source.paperId, metadata.accessToken ?? -1)) return;
+            const accessible = () => source.kind !== 'library' || library?.canAccess(source.paperId, metadata.accessToken ?? -1);
+            if (!mounted.current || !accessible()) return;
+            const documentKey = getDocumentKey(source);
+            const existing = documentsRef.current.sessions.find(session => session.documentKey === documentKey);
+            const sessionId = existing?.id ?? createSessionId(documentKey);
+            // React may replay state updaters. Own the Blob, byte snapshot and
+            // decorations once per successful open, outside the state transition.
+            const url = publishSessionPdf({id: sessionId, documentKey}, bytes, blobUrlCache, pdfByteCache);
             const progress = metadata.page && metadata.pageCount
                 ? Math.min(1, Math.max(0, metadata.page / metadata.pageCount)) : 0;
             if (source.kind === 'desktop-path' || source.kind === 'library') {
                 onDocumentOpened({
-                    documentKey: getDocumentKey(source),
+                    documentKey,
                     path: source.kind === 'desktop-path' ? source.path : null,
                     displayName: getFileSourceName(source),
                     fileSize: metadata.fileSize ?? null,
@@ -79,44 +92,26 @@ export function useDocumentOpening({
                 });
             }
 
-            setDocuments((current) => {
-                if (source.kind === 'library' && !library?.canAccess(source.paperId, metadata.accessToken ?? -1)) return current;
-                const wasOpen = current.sessions.some((session) => session.documentKey === getDocumentKey(source));
-                let next = addDocumentSession(current, source);
-                const documentKey = getDocumentKey(source);
-                let session = next.sessions.find((candidate) => candidate.documentKey === documentKey);
-
-                if (session && metadata.page !== undefined) {
-                    session = {
-                        ...session, page: metadata.page, progress, zoom: metadata.zoom ?? session.zoom,
+            setDocuments(current => {
+                if (!accessible() || blobUrlCache.getForSession(sessionId) !== url) return current;
+                const next = addDocumentSession(current, source);
+                const page = metadata.page;
+                if (page === undefined) return next;
+                return {
+                    ...next,
+                    sessions: next.sessions.map(session => session.id !== sessionId ? session : {
+                        ...session, page, progress, zoom: metadata.zoom ?? session.zoom,
                         totalPages: metadata.pageCount ?? session.totalPages,
-                        history: metadata.navigate && wasOpen ? pushHardNavigation(session.history, metadata.page)
-                            : {...session.history, currentPage: metadata.page}
-                    };
-                    next = {
-                        ...next,
-                        sessions: next.sessions.map((item) => item.documentKey === documentKey ? session! : item)
-                    };
-                }
-
-                if (session) {
-                    pdfByteCache.set(documentKey, bytes);
-                    const url = blobUrlCache.createForSession(session.id, bytes);
-                    // Re-opening a document that is already in a tab keeps its position;
-                    // a genuinely new session simply carries page 1.
-                    const viewer = {
-                        sessionId: session.id,
-                        url,
-                        restore: {page: session.page, zoom: session.zoom},
-                    };
-                    setViewerSource((previous) => source.kind !== 'library' || library?.canAccess(source.paperId, metadata.accessToken ?? -1) ? viewer : previous);
-
-                    void loadDocumentDecorations(documentKey).catch((error) => onError?.(errorMessage(error)));
-                    onDocumentSessionActivated(documentKey);
-                }
-
-                return next;
+                        history: metadata.navigate && existing ? pushHardNavigation(session.history, page)
+                            : {...session.history, currentPage: page},
+                    }),
+                };
             });
+            const restore = {page: metadata.page ?? existing?.page ?? 1, zoom: metadata.zoom ?? existing?.zoom ?? 1};
+            setViewerSource(previous => accessible() && blobUrlCache.getForSession(sessionId) === url
+                ? {sessionId, url, restore} : previous);
+            void loadDocumentDecorations(documentKey).catch(error => onError?.(errorMessage(error)));
+            onDocumentSessionActivated(documentKey);
         },
         [
             blobUrlCache,
@@ -139,7 +134,7 @@ export function useDocumentOpening({
         const token = library.captureAccess();
         const bytes = await library.readPdf(id);
         if (!library.canAccess(id, token)) throw new Error('文献已锁定，请重新打开。');
-        const existing = sessionsRef.current.find((session) => session.documentKey === `paper:${id}`);
+        const existing = documentsRef.current.sessions.find((session) => session.documentKey === `paper:${id}`);
         const targetPage = Math.max(1, Math.min(page ?? existing?.page ?? paper.lastPage, paper.pageCount || Infinity));
         await library.recordReading(id, 0, targetPage, existing?.zoom ?? paper.zoom);
         if (!library.canAccess(id, token)) throw new Error('文献已锁定，请重新打开。');
@@ -208,49 +203,42 @@ export function useDocumentOpening({
         }
     }, [bridge, openBytes, onError, library]);
 
+    // Retrying is a refresh of an existing tab. Never create a tab, select
+    // another tab, or overwrite a newer open after the read has started.
     const reopenDesktopSession = useCallback(
         async (sessionId: string) => {
-            const session = documents.sessions.find((candidate) => candidate.id === sessionId);
-
-            if (session?.source.kind === 'library') {
-                try {
-                    await openLibraryPaper(session.source.paperId);
-                } catch (error) {
-                    onError?.(errorMessage(error));
-                }
-                return;
-            }
-            if (!session || session.source.kind !== 'desktop-path') {
-                return;
-            }
-
+            const session = documentsRef.current.sessions.find(candidate => candidate.id === sessionId);
+            if (!session || session.source.kind === 'browser-file') return;
+            const {source} = session;
+            const access = library?.captureAccess();
+            const stillAccessible = () => mounted.current && (source.kind !== 'library'
+                || (access !== undefined && library?.canAccess(source.paperId, access)));
+            if (!stillAccessible()) return;
             try {
-                const opened = await bridge.readDesktopPdf(session.source.path);
-                pdfByteCache.set(session.documentKey, opened.bytes);
-                const url = blobUrlCache.createForSession(session.id, opened.bytes);
-                setViewerSource({
-                    sessionId: session.id,
-                    url,
-                    restore: {page: session.page, zoom: session.zoom},
+                const bytes = source.kind === 'library'
+                    ? await library!.readPdf(source.paperId)
+                    : (await bridge.readDesktopPdf(source.path)).bytes;
+                const latest = documentsRef.current;
+                const live = latest.sessions.find(item => item.source === source);
+                if (!stillAccessible() || !live) return;
+                const url = publishSessionPdf(live, bytes, blobUrlCache, pdfByteCache);
+                if (latest.activeSessionId === live.id) {
+                    setViewerSource({sessionId: live.id, url, restore: {page: live.page, zoom: live.zoom}});
+                }
+                setDocuments(current => {
+                    const target = current.sessions.find(item => item.source === source);
+                    return stillAccessible() && target && blobUrlCache.getForSession(target.id) === url
+                        ? updateSessionProgress(current, target.id, {
+                            page: target.page, totalPages: target.totalPages, zoom: target.zoom,
+                        }) : current;
                 });
-                setDocuments((current) =>
-                    updateSessionProgress(current, session.id, {
-                        page: session.page,
-                        totalPages: session.totalPages,
-                        zoom: session.zoom,
-                    }),
-                );
             } catch (error) {
-                setDocuments((current) =>
-                    markSessionError(
-                        current,
-                        session.id,
-                        error instanceof Error ? error.message : String(error),
-                    ),
-                );
+                if (!stillAccessible()) return;
+                setDocuments(current => stillAccessible() && current.sessions.some(item => item.source === source)
+                    ? markSessionError(current, session.id, errorMessage(error)) : current);
             }
         },
-        [blobUrlCache, bridge, documents.sessions, openLibraryPaper, onError, pdfByteCache, setDocuments, setViewerSource],
+        [blobUrlCache, bridge, library, pdfByteCache, setDocuments, setViewerSource],
     );
 
     const reopenRecentDocument = useCallback(

@@ -19,6 +19,7 @@ export class PdfByteCache {
 
     set(documentKey: string, bytes: Uint8Array): void {
         this.delete(documentKey);
+        if (bytes.byteLength > this.maxBytes) return;
         const copied = copyBytes(bytes);
         this.entries.set(documentKey, copied);
         this.totalBytes += copied.byteLength;
@@ -45,7 +46,7 @@ export class PdfByteCache {
         while (this.totalBytes > this.maxBytes) {
             const firstKey = this.entries.keys().next().value as string | undefined;
 
-            if (!firstKey) {
+            if (firstKey === undefined) {
                 return;
             }
 

@@ -1,7 +1,7 @@
 import {useMemo} from 'react';
-import {createDebouncedFlush} from '../../persistence/debounce';
-import {createPersistenceApi, type PersistenceApi,} from '../../persistence/persistenceApi';
+import {createPersistenceApi, type PersistenceApi} from '../../persistence/persistenceApi';
 import {createTauriBridge, type TauriBridge} from '../../platform/tauriBridge';
+import {desktopRecords} from '../../app/readerCollections';
 import {useResearch} from '../../app/ResearchContext';
 import {createLibraryPersistence} from '../../library/libraryPersistence';
 
@@ -21,10 +21,11 @@ export function useReaderPersistence({
     const basePersistence = providedPersistence ?? defaultPersistence;
     const persistence = useMemo(() => research
         ? createLibraryPersistence(basePersistence, research.library) : basePersistence, [basePersistence, research]);
-    const sessionPersistence = useMemo(
-        () => createDebouncedFlush(persistence.saveReaderSession, 250),
-        [persistence],
-    );
-
-    return {bridge, persistence, sessionPersistence};
+    // Cross-document read models join the current library view themselves.
+    // They must not request a second, eagerly cloned copy of every managed record.
+    const sessionReads = useMemo(() => research ? {
+        listRecentDocuments: async () => desktopRecords(await basePersistence.listRecentDocuments()),
+        loadReaderSession: () => persistence.loadReaderSession(),
+    } : basePersistence, [research, persistence, basePersistence]);
+    return {bridge, persistence, sessionReads, desktopRecordsApi: basePersistence};
 }

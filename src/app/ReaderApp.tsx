@@ -13,10 +13,12 @@ import {
 import {version} from '../../package.json';
 import {BlobUrlCache} from '../cache/blobUrlCache';
 import {PdfByteCache} from '../cache/pdfByteCache';
-import {hasDroppedDirectory, readDroppedPdfs} from '../platform/dropZone';
+import {useReaderImport} from './useReaderImport';
 import {
+    calculateProgress,
     closeDocumentSession,
     createEmptyDocumentState,
+    createSessionId,
     markSessionError,
     recordHardNavigation,
     updateSessionProgress,
@@ -27,21 +29,16 @@ import {
     type BookmarkDeleteResult,
     type BookmarkManagementRecord,
     type BookmarkUpdateInput,
-    flattenBookmarkDashboard,
 } from '../home/bookmarkManagementUtils';
 import type {
-    BookmarkDashboard,
-    CacheStats,
-    PersistedAnnotationRecord,
     PersistedDocument,
 } from '../persistence/persistenceApi';
-import {createDebouncedFlush} from '../persistence/debounce';
-import {defaultReaderPreferences, mergeReaderPreferences} from '../preferences/preferencesStore';
+import {useReaderCheckpoints} from './useReaderCheckpoints';
 import type {ReaderTheme} from '../preferences/preferencesModels';
 import {ThemeSwitcher} from '../preferences/ThemeSwitcher';
 import type {SettingsSection} from '../settings/SettingsWorkspace';
 import type {Tag} from '../tags/tagModels';
-import {annotationKey, isNote, type MarkupChange, type AnnotationKey, type AnnotationTarget, type Bookmark, type ReaderAnnotation} from '../annotations/annotationModels';
+import {annotationKey, type MarkupChange, type AnnotationKey, type AnnotationTarget, type Bookmark, type ReaderAnnotation} from '../annotations/annotationModels';
 import {useDocumentOpening} from '../reader/hooks/useDocumentOpening';
 import {useReaderCommands} from '../reader/hooks/useReaderCommands';
 import {useStableCallback} from '../reader/hooks/useStableCallback';
@@ -54,8 +51,9 @@ import {ReaderTabs} from '../reader/ReaderTabs';
 import {useBookTabs} from '../manuscripts/useBookTabs';
 import {GlobalSearchPanel} from '../search/GlobalSearchPanel';
 import {LibraryWorkspace} from '../library/LibraryWorkspace';
-import {exportDocumentNotesPdf, type NotesExportSource} from '../library/exportPaperNotes';
-import {paperToPersistedDocument} from '../library/libraryPersistence';
+import {exportDocumentNotesPdf} from '../library/exportPaperNotes';
+import {useReaderCollections} from './useReaderCollections';
+import {useReaderStartup} from './useReaderStartup';
 import {paperIdFromDocumentKey} from '../library/libraryModels';
 import {errorMessage} from '../library/libraryService';
 import {AnnotationManagerWorkspace} from '../workspaces/AnnotationManagerWorkspace';
@@ -76,11 +74,8 @@ import {ReaderViewerContent} from './ReaderViewerContent';
 import {ReaderWorkspaceSwitch} from './ReaderWorkspaceSwitch';
 import {useLibraryView, useResearch} from './ResearchContext';
 import {
-    countRestorablePersistedTabs,
-    mapSessionsToPersistedTabs,
     mapSessionToPersistedDocument,
     mergeRecentDocuments,
-    upsertRecentDocument,
 } from './readerAppMappers';
 
 const BookShelf = lazy(() => import('../manuscripts/BookShelf'));
@@ -89,13 +84,6 @@ const AiAssistant = lazy(() => import('../ai/AiAssistant').then(({AiAssistant}) 
 
 const emptyBookmarks: Bookmark[] = [];
 const emptyAnnotations: ReaderAnnotation[] = [];
-const bookmarkProviderErrorMessage = '书签加载失败，请重试。';
-const annotationProviderErrorMessage = '批注加载失败，请重试。';
-const defaultCacheStats: CacheStats = {
-    usedBytes: 0,
-    totalBytes: 5 * 1024 ** 3,
-    fileCount: 0,
-};
 const appVersion = {
     version,
     build: null,
@@ -111,13 +99,8 @@ export function ReaderApp({
     const research = useResearch();
     const libraryView = useLibraryView(research?.library);
     const [appError, setAppError] = useState<string | null>(null);
-    const [themeError, setThemeError] = useState<string | null>(startupPreferences?.error ?? null);
     const windowShownRef = useRef(false);
-    const [importing, setImporting] = useState(false);
-    const [importProgress, setImportProgress] = useState('');
-    const importingRef = useRef(false);
-    const homeDropPendingRef = useRef(false);
-    const {bridge, persistence, sessionPersistence} = useReaderPersistence({
+    const {bridge, persistence, sessionReads, desktopRecordsApi} = useReaderPersistence({
         bridge: providedBridge,
         persistence: providedPersistence,
     });
@@ -146,95 +129,22 @@ export function ReaderApp({
         useState<SettingsSection>('shortcuts');
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [settingsNavigationRequest, setSettingsNavigationRequest] = useState(0);
-    const [readerPreferences, setReaderPreferences] = useState(startupPreferences?.preferences ?? defaultReaderPreferences);
-    const [preferencesLoaded, setPreferencesLoaded] = useState(Boolean(startupPreferences));
-    const [preferencesLoadSucceeded, setPreferencesLoadSucceeded] = useState(Boolean(startupPreferences && !startupPreferences.error));
+    const {
+        readerPreferences, setReaderPreferences, preferencesLoaded, preferencesLoadSucceeded, setPreferencesLoadSucceeded,
+        themeError, setThemeError, favoriteDocuments, setFavoriteDocuments, availableTags, setAvailableTags, cacheStats,
+    } = useReaderStartup(persistence, desktopRecordsApi, Boolean(research), startupPreferences);
     const [settingsSaving, setSettingsSaving] = useState(false);
     const [recentDocuments, setRecentDocuments] = useState<PersistedDocument[]>([]);
-    const [favoriteDocuments, setFavoriteDocuments] = useState<FavoriteDocument[]>([]);
-    const [sessionRestoreCount, setSessionRestoreCount] = useState(0);
-    const [cacheStats, setCacheStats] = useState(defaultCacheStats);
     const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
     const [globalSearchQuery, setGlobalSearchQuery] = useState('');
-    const [bookmarkDashboard, setBookmarkDashboard] = useState<BookmarkDashboard | null>(null);
-    const [bookmarkDashboardLoading, setBookmarkDashboardLoading] = useState(false);
-    const [bookmarkDashboardError, setBookmarkDashboardError] = useState<string | null>(null);
-    const [annotationsLoading, setAnnotationsLoading] = useState(false);
-    const [globalSearchAnnotations, setGlobalSearchAnnotations] = useState<
-        PersistedAnnotationRecord[]
-    >([]);
-    const [globalSearchAnnotationError, setGlobalSearchAnnotationError] = useState<string | null>(
-        null,
-    );
-    const displayRecentDocuments = useMemo(() => research ? [
-            ...libraryView.papers.filter((paper) => !paper.recentHidden).map(paperToPersistedDocument),
-            ...recentDocuments.filter((document) => !document.documentKey.startsWith('paper:')),
-        ].sort((a, b) => (b.lastOpenedAt ?? '').localeCompare(a.lastOpenedAt ?? '')) : recentDocuments,
-        [libraryView.papers, recentDocuments, research]);
-    const displayFavoriteDocuments = useMemo(() => research ? [
-        ...libraryView.papers.filter((paper) => paper.favorite).map(paperToPersistedDocument),
-        ...favoriteDocuments.filter((document) => !document.documentKey.startsWith('paper:')),
-    ] : favoriteDocuments, [favoriteDocuments, libraryView.papers, research]);
-    const displayAnnotations = useMemo(() => research ? [
-        ...libraryView.papers.flatMap((paper) => paper.annotations.map((annotation) => ({
-            ...annotation,
-            documentDisplayName: paper.fileName, documentPath: null, documentMissing: false,
-        }))),
-        ...globalSearchAnnotations.filter((annotation) => !annotation.documentKey.startsWith('paper:')),
-    ] : globalSearchAnnotations, [globalSearchAnnotations, libraryView.papers, research]);
-    const displayBookmarkDashboard = useMemo(() => {
-        if (!research) return bookmarkDashboard;
-        const groups = [
-            ...(bookmarkDashboard?.groups ?? []).filter((group) => !group.document.documentKey.startsWith('paper:')),
-            ...libraryView.papers.filter((paper) => paper.bookmarks.length).map((paper) => ({
-                document: paperToPersistedDocument(paper),
-                bookmarkCount: paper.bookmarks.length,
-                bookmarks: paper.bookmarks,
-            })),
-        ];
-        return {groups, totalBookmarks: groups.reduce((total, group) => total + group.bookmarkCount, 0)};
-    }, [bookmarkDashboard, libraryView.papers, research]);
-    const noteExportSources = useMemo(() => {
-        const sources = new Map<string, NotesExportSource>();
-        for (const paper of libraryView.papers) {
-            const documentKey = `paper:${paper.id}`;
-            sources.set(documentKey, {
-                documentKey,
-                displayName: paper.metadata.title || paper.fileName,
-                detail: paper.metadata.title ? paper.fileName : null
-            });
-        }
-        for (const annotation of displayAnnotations) {
-            if (!sources.has(annotation.documentKey)) sources.set(annotation.documentKey, {
-                documentKey: annotation.documentKey,
-                displayName: annotation.documentDisplayName || annotation.documentPath || annotation.documentKey,
-                detail: annotation.documentPath,
-            });
-        }
-        for (const {document} of displayBookmarkDashboard?.groups ?? []) {
-            if (!sources.has(document.documentKey)) sources.set(document.documentKey, {
-                documentKey: document.documentKey,
-                displayName: document.displayName || document.path || document.documentKey,
-                detail: document.path,
-            });
-        }
-        return [...sources.values()];
-    }, [displayAnnotations, displayBookmarkDashboard, libraryView.papers]);
-    const globalSearchBookmarks = useMemo(() => flattenBookmarkDashboard(displayBookmarkDashboard), [displayBookmarkDashboard]);
     const [pendingGlobalSearchJump, setPendingGlobalSearchJump] = useState<{
         documentKey: string;
         page: number;
     } | null>(null);
-    const [availableTags, setAvailableTags] = useState<Tag[]>([]);
     const [annotationTarget, setAnnotationTarget] = useState<AnnotationTarget | null>(null);
     const annotationRequest = useRef(0);
-    const tagsMutatedRef = useRef(false);
-    const hadReaderSessionsRef = useRef(false);
-    const bookmarkDashboardRequestRef = useRef(0);
-    const annotationRefreshRequestRef = useRef(0);
     const blobUrlCache = useMemo(() => new BlobUrlCache(), []);
     const pdfByteCache = useMemo(() => new PdfByteCache(), []);
-    const documentPersistence = useMemo(() => new Map<string, ReturnType<typeof createDebouncedFlush<PersistedDocument>>>(), [persistence]);
     const defaultViewerController = useMemo(() => new ViewerController(), []);
     const activeViewerController = viewerController ?? defaultViewerController;
     const bridgeViewerController =
@@ -242,17 +152,17 @@ export function ReaderApp({
             ? activeViewerController
             : defaultViewerController;
 
-    const visibleLibraryIds = libraryView.papers.map((paper) => paper.id).join(',');
     const displayDocuments = useMemo(() => {
         if (!research) return documents;
-        const sessions = documents.sessions.filter((session) => session.source.kind !== 'library'
+        const sessions = documents.sessions.filter(session => session.source.kind !== 'library'
             || research.library.getPaper(session.source.paperId) !== undefined);
+        if (sessions.length === documents.sessions.length) return documents;
         return {
             ...documents,
             sessions,
-            activeSessionId: sessions.some((session) => session.id === documents.activeSessionId) ? documents.activeSessionId : null
+            activeSessionId: sessions.some(session => session.id === documents.activeSessionId) ? documents.activeSessionId : null,
         };
-    }, [documents, research, visibleLibraryIds]);
+    }, [documents, research, libraryView.papers]);
     const activeSession = displayDocuments.sessions.find((session) => session.id === displayDocuments.activeSessionId) ?? null;
     const activeDocumentKey = activeSession?.documentKey;
     const sidebarOpen = activeDocumentKey ? sidebarOpenByDocument[activeDocumentKey] ?? defaultSidebarOpen : defaultSidebarOpen;
@@ -269,6 +179,16 @@ export function ReaderApp({
     }, [activeDocumentKey, defaultSidebarOpen]);
     const activeWorkspace: AppWorkspace =
         workspaceOverride ?? (activeSession ? 'reader' : 'home');
+    const {
+        displayRecentDocuments, displayFavoriteDocuments, displayAnnotations, displayBookmarkDashboard,
+        globalSearchBookmarks, noteExportSources, notes, invalidateCollections, refreshGlobalSearchCollections,
+        refreshBookmarkDashboard, refreshGlobalSearchAnnotations, bookmarkDashboardLoading, bookmarkDashboardError,
+        annotationsLoading, globalSearchAnnotationError,
+    } = useReaderCollections({
+        desktop: desktopRecordsApi, papers: research ? libraryView.papers : undefined,
+        recent: recentDocuments, favorites: favoriteDocuments,
+        workspace: activeWorkspace, sidebar: homeSidebarPage, searchOpen: globalSearchOpen,
+    });
     const pageInput = pageDraft ?? String(activeSession?.page ?? '');
     useLayoutEffect(() => {
         setPageInput(null);
@@ -311,10 +231,14 @@ export function ReaderApp({
         const removed = [...openKeys.current].filter(key => !next.has(key));
         openKeys.current = next;
         if (removed.length) {
+            for (const key of removed) {
+                pdfByteCache.delete(key);
+                blobUrlCache.revokeForSession(createSessionId(key));
+            }
             forgetDocumentDecorations(removed);
             setAnnotationTarget(current => current && removed.includes(current.documentKey) ? null : current);
         }
-    }, [displayDocuments.sessions, forgetDocumentDecorations]);
+    }, [blobUrlCache, displayDocuments.sessions, forgetDocumentDecorations, pdfByteCache]);
 
     // Single release entrance for viewer-held resources. Closing a tab revokes
     // its own blob URL; this covers teardown paths that never go through a close,
@@ -334,17 +258,23 @@ export function ReaderApp({
                 return;
             }
 
-            setRecentDocuments((current) => mergeRecentDocuments(current, update));
+            setRecentDocuments(current => mergeRecentDocuments(current, update));
         },
         [],
     );
 
+    const {sessionRestoreCount, onStoredSession, discardLocked, handleDocumentOpened, scheduleProgress} =
+        useReaderCheckpoints({
+            persistence, documents: displayDocuments, activeDocumentKey, sidebarOpen,
+            managed: Boolean(research), setRecentDocuments, onError: setAppError,
+        });
     const {restoreSession} = useSessionRestore({
+        onStoredSession, openTabs: displayDocuments.sessions, onError: setAppError,
         bridge,
         blobUrlCache,
         loadDocumentDecorations,
         pdfByteCache,
-        persistence,
+        persistence: sessionReads,
         library: research?.library,
         preferences: readerPreferences,
         preferencesLoaded,
@@ -359,18 +289,16 @@ export function ReaderApp({
         void research.library.initialize().catch((error) => setAppError(errorMessage(error)));
         return research.library.onLocked((ids) => {
             const keys = new Set(ids.map((id) => `paper:${id}`));
-            sessionPersistence.cancel();
+            discardLocked(keys);
             for (const key of keys) {
-                documentPersistence.get(key)?.cancel();
-                documentPersistence.delete(key);
                 pdfByteCache.delete(key);
+                blobUrlCache.revokeForSession(createSessionId(key));
             }
             forgetDocumentDecorations([...keys]);
             setDocuments((current) => {
                 let next = current;
                 for (const session of current.sessions) {
                     if (keys.has(session.documentKey)) {
-                        blobUrlCache.revokeForSession(session.id);
                         next = closeDocumentSession(next, session.id);
                     }
                 }
@@ -385,15 +313,7 @@ export function ReaderApp({
             });
             setRecentDocuments((items) => items.filter((item) => !keys.has(item.documentKey)));
             setFavoriteDocuments((items) => items.filter((item) => !keys.has(item.documentKey)));
-            annotationRefreshRequestRef.current++;
-            bookmarkDashboardRequestRef.current++;
-            setAnnotationsLoading(false);
-            setBookmarkDashboardLoading(false);
-            setGlobalSearchAnnotations((items) => items.filter((item) => !keys.has(item.documentKey)));
-            setBookmarkDashboard((current) => current ? {
-                groups: current.groups.filter((group) => !keys.has(group.document.documentKey)),
-                totalBookmarks: current.groups.filter((group) => !keys.has(group.document.documentKey)).reduce((sum, group) => sum + group.bookmarkCount, 0),
-            } : null);
+            invalidateCollections();
             setSearchState(emptySearchState);
             setSearchText('');
             setSearchComposing(false);
@@ -402,7 +322,7 @@ export function ReaderApp({
             setAnnotationTarget(null);
             setDocumentInfo(null);
         });
-    }, [blobUrlCache, documentPersistence, forgetDocumentDecorations, pdfByteCache, research, sessionPersistence]);
+    }, [blobUrlCache, discardLocked, forgetDocumentDecorations, invalidateCollections, pdfByteCache, research, setFavoriteDocuments]);
 
 
     useLayoutEffect(() => {
@@ -432,78 +352,6 @@ export function ReaderApp({
         };
     }, [bridge, readerPreferences.theme, preferencesLoaded]);
 
-    useEffect(() => {
-        let cancelled = false;
-        if (!startupPreferences) {
-            setPreferencesLoadSucceeded(false);
-            persistence
-                .loadPreferences()
-                .then((preferences) => {
-                    if (!cancelled) {
-                        setReaderPreferences(mergeReaderPreferences(preferences));
-                        setPreferencesLoadSucceeded(true);
-                        setThemeError(null);
-                    }
-                })
-                .catch((error) => {
-                    if (!cancelled) setThemeError(`设置加载失败，暂时无法切换主题：${errorMessage(error)}`);
-                })
-                .finally(() => {
-                    if (!cancelled) {
-                        setPreferencesLoaded(true);
-                    }
-                });
-        }
-
-        persistence
-            .listFavoriteDocuments()
-            .then((favorites) => {
-                if (!cancelled) {
-                    setFavoriteDocuments(favorites);
-                }
-            })
-            .catch(() => undefined);
-
-        persistence
-            .listTags()
-            .then((tags) => {
-                if (!cancelled && !tagsMutatedRef.current) {
-                    setAvailableTags(tags);
-                }
-            })
-            .catch(() => undefined);
-
-        persistence
-            .loadCacheStats()
-            .then((stats) => {
-                if (!cancelled) {
-                    setCacheStats(stats);
-                }
-            })
-            .catch(() => {
-                if (!cancelled) {
-                    setCacheStats(defaultCacheStats);
-                }
-            });
-
-        persistence
-            .loadReaderSession()
-            .then((session) => {
-                if (!cancelled) {
-                    setSessionRestoreCount(session ? countRestorablePersistedTabs(session.tabs) : 0);
-                }
-            })
-            .catch(() => {
-                if (!cancelled) {
-                    setSessionRestoreCount(0);
-                }
-            });
-
-        return () => {
-            cancelled = true;
-        };
-    }, [persistence, startupPreferences]);
-
     useLayoutEffect(() => {
         annotationRequest.current++;
         // A previous location request must not override a later reading position
@@ -511,70 +359,6 @@ export function ReaderApp({
         if (activeWorkspace !== 'reader') setAnnotationTarget(null);
         else setAnnotationTarget(current => current?.documentKey === activeDocumentKey ? current : null);
     }, [activeSession?.id, activeDocumentKey, activeWorkspace]);
-
-    useEffect(() => {
-        const hasSessions = displayDocuments.sessions.length > 0;
-
-        if (!hasSessions && !hadReaderSessionsRef.current) {
-            return;
-        }
-
-        if (hasSessions) {
-            hadReaderSessionsRef.current = true;
-        }
-
-        const persistedTabs = mapSessionsToPersistedTabs(displayDocuments.sessions);
-        setSessionRestoreCount(persistedTabs.length);
-
-        sessionPersistence.schedule({
-            activeDocumentKey: activeSession?.documentKey ?? null,
-            sidebarOpen,
-            tabs: persistedTabs,
-        });
-    }, [displayDocuments, activeSession, sidebarOpen, sessionPersistence]);
-
-    useEffect(() => {
-        const flushBeforeUnload = () => {
-            void sessionPersistence.flushNow();
-            for (const writer of documentPersistence.values()) void writer.flushNow();
-        };
-
-        window.addEventListener('beforeunload', flushBeforeUnload);
-        return () => {
-            window.removeEventListener('beforeunload', flushBeforeUnload);
-            sessionPersistence.cancel();
-            for (const writer of documentPersistence.values()) writer.cancel();
-        };
-    }, [documentPersistence, sessionPersistence]);
-
-    const syncRecentDocumentImmediately = useCallback(
-        (document: PersistedDocument) => {
-            setRecentDocuments((current) => upsertRecentDocument(current, document));
-            void Promise.resolve(persistence.saveDocument(document)).catch((error) => setAppError(errorMessage(error)));
-        },
-        [persistence],
-    );
-
-    const syncRecentDocumentProgress = useCallback(
-        (document: PersistedDocument) => {
-            setRecentDocuments((current) => upsertRecentDocument(current, document));
-            let writer = documentPersistence.get(document.documentKey);
-            if (!writer) {
-                writer = createDebouncedFlush((record: PersistedDocument) => Promise.resolve(persistence.saveDocument(record))
-                    .catch((error) => setAppError(errorMessage(error))), 250);
-                documentPersistence.set(document.documentKey, writer);
-            }
-            writer.schedule(document);
-        },
-        [documentPersistence, persistence],
-    );
-
-    const handleDocumentOpened = useCallback(
-        (document: PersistedDocument) => {
-            syncRecentDocumentImmediately(document);
-        },
-        [syncRecentDocumentImmediately],
-    );
 
     const handleDocumentSessionActivated = useCallback((_documentKey: string) => {
         setWorkspaceOverride(null);
@@ -605,104 +389,9 @@ export function ReaderApp({
         setViewerSource,
     });
 
-    const importPdfs = useCallback(async (folderId?: string, chooseDirectory = false, droppedFiles?: Array<string | File>) => {
-        if (!research || importingRef.current) return [];
-        const importedIds: string[] = [];
-        importingRef.current = true;
-        setImporting(true);
-        setImportProgress(droppedFiles ? '正在准备导入 PDF…' : '请选择要导入的 PDF…');
-        try {
-            const paths = droppedFiles ?? (chooseDirectory ? await bridge.selectNativePdfFolder?.() : await bridge.selectNativePdfPaths?.());
-            let imported = 0;
-            const failures: string[] = [];
-            if (paths) {
-                for (let index = 0; index < paths.length; index += 1) {
-                    setImportProgress(`正在导入并建立索引 ${index + 1} / ${paths.length}`);
-                    try {
-                        const source = paths[index];
-                        const opened = typeof source === 'string' ? await bridge.readDesktopPdf(source)
-                            : {bytes: new Uint8Array(await source.arrayBuffer()), source: {name: source.name}};
-                        const paper = await research.library.importPdf(opened.bytes, opened.source.name, {
-                            folderId, ...('path' in opened.source ? {sourcePath: opened.source.path} : {}),
-                        });
-                        importedIds.push(paper.id);
-                        imported += 1;
-                    } catch (error) {
-                        failures.push(errorMessage(error));
-                    }
-                }
-            } else {
-                const opened = await bridge.openNativePdf();
-                if (opened) {
-                    const paper = await research.library.importPdf(opened.bytes, opened.source.name, {
-                        folderId,
-                        sourcePath: opened.source.path
-                    });
-                    importedIds.push(paper.id);
-                    imported = 1;
-                }
-            }
-            setImportProgress(imported ? `已导入 ${imported} 份 PDF，相同内容会自动合并。${failures.length ? ` ${failures.length} 份失败。` : ''}`
-                : droppedFiles?.length === 0 ? '拖入的文件夹中没有 PDF。'
-                    : chooseDirectory && paths?.length === 0 ? '所选文件夹没有 PDF，或已取消选择。' : '未导入文件。');
-            if (failures.length) setAppError(`部分文件导入失败：${[...new Set(failures)].join('；')}`);
-            if (imported && homeSidebarPage === 'home') setHomeSidebarPage('myDocuments');
-        } catch (error) {
-            setAppError(errorMessage(error));
-            setImportProgress('导入失败，可重新选择文件。');
-        } finally {
-            importingRef.current = false;
-            setImporting(false);
-        }
-        return [...new Set(importedIds)];
-    }, [bridge, homeSidebarPage, research]);
-
-    const handleHomeDrop = useCallback(async (event: React.DragEvent<HTMLElement>) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (importingRef.current || homeDropPendingRef.current) return;
-        homeDropPendingRef.current = true;
-        try {
-            if (!hasDroppedDirectory(event.dataTransfer)) {
-                await handleDrop(event);
-                return;
-            }
-            if (!research) throw new Error('文件夹批量导入仅在桌面客户端可用。');
-            const {files} = await readDroppedPdfs(event.dataTransfer);
-            if (!files.length) throw new Error('拖入的文件夹中没有 PDF。');
-            await importPdfs(undefined, false, files);
-        } catch (error) {
-            setAppError(errorMessage(error));
-        } finally {
-            homeDropPendingRef.current = false;
-        }
-    }, [handleDrop, importPdfs, research]);
-
-    const handleHomePathDrop = useCallback(async (paths: string[]) => {
-        if (importingRef.current || homeDropPendingRef.current) return;
-        homeDropPendingRef.current = true;
-        try {
-            if (!bridge.resolveDroppedPdfPaths) throw new Error('当前环境无法读取拖入的文件或文件夹。');
-            const resolved = await bridge.resolveDroppedPdfPaths(paths);
-            if (!resolved.pdfPaths.length) throw new Error(resolved.hasDirectories ? '拖入的文件夹中没有 PDF。' : '仅支持 PDF 文件或文件夹');
-            if (resolved.hasDirectories) {
-                if (!research) throw new Error('文件夹批量导入仅在桌面客户端可用。');
-                await importPdfs(undefined, false, resolved.pdfPaths);
-            } else {
-                for (const path of resolved.pdfPaths) {
-                    try {
-                        await openDesktopPath(path);
-                    } catch (error) {
-                        setAppError(errorMessage(error));
-                    }
-                }
-            }
-        } catch (error) {
-            setAppError(errorMessage(error));
-        } finally {
-            homeDropPendingRef.current = false;
-        }
-    }, [bridge, importPdfs, openDesktopPath, research]);
+    const {importing, importProgress, importPdfs, handleHomeDrop, handleHomePathDrop} = useReaderImport({
+        bridge, library: research?.library, openDesktopPath, handleDrop, setAppError, setHomeSidebarPage,
+    });
 
     const openResearchPaper = useCallback(async (id: string, page?: number) => {
         try {
@@ -755,59 +444,6 @@ export function ReaderApp({
         setDocuments,
         setViewerSource,
     });
-
-    const refreshBookmarkDashboard = useCallback(async () => {
-        bookmarkDashboardRequestRef.current += 1;
-        const requestId = bookmarkDashboardRequestRef.current;
-        setBookmarkDashboardLoading(true);
-        setBookmarkDashboardError(null);
-
-        try {
-            const dashboard = await persistence.loadBookmarkDashboard();
-            if (requestId === bookmarkDashboardRequestRef.current) {
-                setBookmarkDashboard(dashboard);
-                setBookmarkDashboardError(null);
-            }
-        } catch {
-            if (requestId === bookmarkDashboardRequestRef.current) {
-                setBookmarkDashboardError(bookmarkProviderErrorMessage);
-            }
-        } finally {
-            if (requestId === bookmarkDashboardRequestRef.current) {
-                setBookmarkDashboardLoading(false);
-            }
-        }
-    }, [persistence]);
-
-    const refreshGlobalSearchAnnotations = useCallback(() => {
-        annotationRefreshRequestRef.current += 1;
-        const requestId = annotationRefreshRequestRef.current;
-        setAnnotationsLoading(true);
-        setGlobalSearchAnnotationError(null);
-
-        void persistence
-            .listAllAnnotations()
-            .then((annotations) => {
-                if (requestId === annotationRefreshRequestRef.current) {
-                    setGlobalSearchAnnotations(annotations);
-                    setGlobalSearchAnnotationError(null);
-                }
-            })
-            .catch(() => {
-                if (requestId === annotationRefreshRequestRef.current) {
-                    setGlobalSearchAnnotations([]);
-                    setGlobalSearchAnnotationError(annotationProviderErrorMessage);
-                }
-            })
-            .finally(() => {
-                if (requestId === annotationRefreshRequestRef.current) setAnnotationsLoading(false);
-            });
-    }, [persistence]);
-
-    const refreshGlobalSearchCollections = useCallback(() => {
-        void refreshBookmarkDashboard();
-        refreshGlobalSearchAnnotations();
-    }, [refreshBookmarkDashboard, refreshGlobalSearchAnnotations]);
 
     const updateManagedBookmark = useCallback(
         async (bookmark: BookmarkManagementRecord, updates: BookmarkUpdateInput) => {
@@ -874,11 +510,9 @@ export function ReaderApp({
     );
 
     const refreshRecentDocuments = useCallback(() => {
-        void persistence
-            .listRecentDocuments()
-            .then(setRecentDocuments)
-            .catch(() => undefined);
-    }, [persistence]);
+        void sessionReads.listRecentDocuments().then(setRecentDocuments)
+            .catch(error => setAppError(errorMessage(error)));
+    }, [sessionReads]);
 
     const openGlobalSearch = useCallback(() => {
         setGlobalSearchOpen(true);
@@ -1062,7 +696,7 @@ export function ReaderApp({
     // Falling back to a fresh `[]` gave these a new identity on every render,
     // which defeated memoisation all the way down into the viewer.
     const managedActivePaper = activeSession?.source.kind === 'library'
-        ? libraryView.papers.find((paper) => `paper:${paper.id}` === activeSession.documentKey) : undefined;
+        ? research?.library.getPaper(activeSession.source.paperId) : undefined;
     const activeBookmarks = managedActivePaper?.bookmarks ?? (activeSession
         ? (bookmarksByDocument[activeSession.documentKey] ?? emptyBookmarks)
         : emptyBookmarks);
@@ -1074,13 +708,8 @@ export function ReaderApp({
         const drafts = localAnnotations.filter(item => item.id === null && !saved.some(note => note.createdAt === item.createdAt));
         return drafts.length ? [...saved, ...drafts] : saved;
     }, [localAnnotations, managedActivePaper?.annotations]);
-    const favoriteDocumentKeys = useMemo(
-        () => new Set(displayFavoriteDocuments.map((document) => document.documentKey)),
-        [displayFavoriteDocuments],
-    );
-    const activeSessionIsFavorite = activeSession
-        ? favoriteDocumentKeys.has(activeSession.documentKey)
-        : false;
+    const activeSessionIsFavorite = managedActivePaper?.favorite ??
+        (activeDocumentKey !== undefined && favoriteDocuments.some(item => item.documentKey === activeDocumentKey));
     const selectedAnnotation = annotationTarget?.documentKey === activeDocumentKey ? annotationTarget : null;
 
     const handleToggleFavorite = useCallback(
@@ -1096,6 +725,7 @@ export function ReaderApp({
                 }
 
                 await persistence.setDocumentFavorite(documentKey, favorite);
+                if (research && paperIdFromDocumentKey(documentKey)) return;
 
                 setFavoriteDocuments((current) => {
                     if (!favorite) {
@@ -1135,7 +765,7 @@ export function ReaderApp({
                 return;
             }
         },
-        [documents.sessions, persistence, recentDocuments],
+        [documents.sessions, persistence, recentDocuments, research, setFavoriteDocuments],
     );
 
     const handleBatchUnfavorite = useCallback(async (documentKeys: string[]) => {
@@ -1154,7 +784,7 @@ export function ReaderApp({
             }
         }
         return failed;
-    }, [persistence, research]);
+    }, [persistence, research, setFavoriteDocuments]);
 
     const handleToggleDocumentTag = useCallback(
         async (document: PersistedDocument, tag: Tag, selected: boolean) => {
@@ -1167,14 +797,13 @@ export function ReaderApp({
 
                 refreshRecentDocuments();
                 void persistence.listTags().then((tags) => {
-                    tagsMutatedRef.current = true;
                     setAvailableTags(tags);
                 });
             } catch {
                 return;
             }
         },
-        [persistence, refreshRecentDocuments],
+        [persistence, refreshRecentDocuments, setAvailableTags],
     );
 
     const handleRemoveRecentDocuments = useCallback(
@@ -1486,27 +1115,24 @@ export function ReaderApp({
             : saveAnnotationForActiveDocument({...anchor, type: selection.kind, text: null}));
     });
 
+    const lastPosition = useRef<ViewerProgress | null>(null);
     const handleViewerProgress = useStableCallback((progress: ViewerProgress) => {
-        if (progress.sessionId !== viewerSource?.sessionId) return;
+        if (progress.sessionId !== viewerSource?.sessionId || progress.sessionId !== activeSession?.id) return;
         if (progress.totalPages !== null) setViewerReadyIdentity(`${viewerSource.sessionId}:${viewerSource.url}`);
-        setDocuments((current) => {
-            const next = updateSessionProgress(current, progress.sessionId, {
-                page: progress.page,
-                totalPages: progress.totalPages,
-                zoom: progress.zoom,
-            });
-            const updatedSession = next.sessions.find((session) => session.id === progress.sessionId);
+        const {page, totalPages, zoom} = progress;
+        setDocuments(current => updateSessionProgress(current, progress.sessionId, {page, totalPages, zoom}));
 
-            if (updatedSession?.source.kind === 'desktop-path' || updatedSession?.source.kind === 'library') {
-                const existingRecentDocument = recentDocuments.find(
-                    (document) => document.documentKey === updatedSession.documentKey,
-                );
-                syncRecentDocumentProgress(
-                    mapSessionToPersistedDocument(updatedSession, existingRecentDocument),
-                );
-            }
-
-            return next;
+        // A toolbar jump may already have moved the session. Compare with the
+        // last viewer report, not the optimistic UI state, before persisting.
+        const prior = lastPosition.current;
+        lastPosition.current = progress;
+        if (prior?.sessionId === progress.sessionId && prior.page === page && prior.totalPages === totalPages) return;
+        if (activeSession.source.kind === 'browser-file') return;
+        const previous = activeSession.source.kind === 'desktop-path'
+            ? recentDocuments.find(document => document.documentKey === activeSession.documentKey) : undefined;
+        scheduleProgress({
+            ...mapSessionToPersistedDocument(activeSession, previous),
+            lastPage: page, pageCount: totalPages, progress: calculateProgress(page, totalPages),
         });
     });
 
@@ -1542,6 +1168,7 @@ export function ReaderApp({
     }, [bridge, research]);
 
     useLayoutEffect(() => {
+        lastPosition.current = null;
         setDocumentInfo(null);
         setSearchText('');
         setSearchState(emptySearchState);
@@ -1618,7 +1245,7 @@ export function ReaderApp({
                 </Suspense>
             )
             : research && homeSidebarPage === 'notes' ? <AnnotationManagerWorkspace title="笔记管理"
-                                                                                    annotations={displayAnnotations.filter(isNote)}
+                                                                                    annotations={notes}
                                                                                     exportSources={noteExportSources}
                                                                                     onExportNotes={(sources) => exportDocumentNotesPdf(research.library, persistence, sources).catch((failure: unknown) => {
                                                                                         reportExportError(failure);
@@ -1776,7 +1403,6 @@ export function ReaderApp({
                 jumpToActiveDocumentPage={jumpToActiveDocumentPage}
                 jumpToPage={jumpToPage}
                 onTagsChange={(update) => {
-                    tagsMutatedRef.current = true;
                     setAvailableTags(update);
                 }}
                 openCompareDocument={openCompareDocument}
