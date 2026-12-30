@@ -8,11 +8,17 @@
 }
 
 .home-action-notice.update-dialog {
+    display: flex;
+    flex-direction: column;
     width: min(500px, 100%);
     max-height: 92vh;
     overflow-y: auto;
     overflow-wrap: anywhere;
     gap: 14px;
+}
+
+.update-dialog > * {
+    flex: none;
 }
 
 .update-dialog .home-notice-actions {
@@ -54,7 +60,15 @@
 .update-release-notes {
     min-width: 0;
     display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
     gap: 8px;
+}
+
+/* Keep the installation controls in sight at the minimum window height.
+   Only the release notes should need scrolling. */
+.update-dialog > .update-release-notes {
+    flex-shrink: 1;
+    min-height: 92px;
 }
 
 .update-release-notes h3 {
@@ -146,12 +160,24 @@
     background: transparent;
 }
 
+@media (max-height: 660px) {
+    .home-action-notice.update-dialog {
+        padding-block: 14px;
+        gap: 10px;
+    }
+
+    .update-release-details {
+        padding: 10px;
+        row-gap: 8px;
+    }
+}
+
 .update-dialog button.update-releases-link {
     margin-right: auto;
 }
 
 .update-dialog button.update-recheck {
-    justify-self: start;
+    align-self: flex-start;
     padding-inline: 0;
 }
 
