@@ -3,6 +3,7 @@ import type {DocumentSession} from '../../documents/documentModels';
 import type {PdfOutlinePersistence, PersistedPdfOutlineItem} from '../../persistence/persistenceApi';
 import type {ViewerOutlineItem} from '../../viewer/viewerTypes';
 import {type OutlineDraft, outlineTree} from '../outlineEditing';
+import {useUpdateBlocker} from '../../updates/updateReadiness';
 
 type OutlineState = {
     custom?: ViewerOutlineItem[] | null;
@@ -23,6 +24,13 @@ export type ReaderOutline = OutlineState & {
 export function useReaderOutline(sessions: DocumentSession[], active: DocumentSession | null,
                                  persistence: PdfOutlinePersistence): ReaderOutline | undefined {
     const [states, setStates] = useState(new Map<string, OutlineState>());
+    useUpdateBlocker(() => {
+        for (const session of sessions) {
+            const state = states.get(session.documentKey);
+            if (state?.saving) return '有文献目录正在保存，请等待保存完成后更新。';
+            if (state?.draft) return '有文献目录正在编辑，请先保存或取消草稿后更新。';
+        }
+    });
     useEffect(() => {
         if (!states.size) return;
         const keys = new Set(sessions.map(session => session.documentKey));

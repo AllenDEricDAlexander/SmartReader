@@ -4,6 +4,7 @@ import type {AiService} from '../ai/aiService';
 import {isProviderReady} from '../ai/readerProviderSelection';
 import {type AiProviderProfile, MAX_AI_TOKEN_LIMIT, providerModels} from '../library/libraryModels';
 import {errorMessage, type LibraryService} from '../library/libraryService';
+import {useUpdateBlocker} from '../updates/updateReadiness';
 import {SettingsBadge, SettingsGroup, SettingsRow, SettingsSwitch} from './SettingsPrimitives';
 import './aiSettings.css';
 
@@ -100,9 +101,19 @@ export function AiSettings({library, ai}: AiSettingsProps) {
     const activeReady = Boolean(active && providerModels(active).includes(activity.conversationSelection?.model ?? active.model)
         && !activeLocked);
     const savedDraft = providerDraft(selected);
-    const dirty = !selected || Boolean(apiKey) || (Object.keys(savedDraft) as Array<keyof ProviderDraft>)
+    const editedProvider = Boolean(apiKey) || (Object.keys(savedDraft) as Array<keyof ProviderDraft>)
         .some((field) => draft[field] !== savedDraft[field]);
+    const dirty = !selected || editedProvider;
     const disabled = Boolean(busy) || !libraryView.loaded;
+    useUpdateBlocker(() => {
+        if (operationInFlight.current) return 'AI 设置正在处理，请等待操作完成后更新。';
+        const savedKnowledge = library.getView().snapshot.ai.knowledge;
+        if (editedProvider || savePassword || unlockPassword || milvusToken
+            || knowledgeDraft.backend !== (savedKnowledge?.backend ?? 'local')
+            || knowledgeDraft.milvusUrl !== (savedKnowledge?.milvusUrl ?? '')) {
+            return 'AI 设置有未保存的更改，请先处理当前表单后更新。';
+        }
+    });
 
     useEffect(() => {
         mounted.current = true;

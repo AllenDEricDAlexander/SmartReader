@@ -119,5 +119,7 @@ export function useReaderImport({bridge, library, openDesktopPath, handleDrop, s
         }
     }, [bridge, importPdfs, openDesktopPath, library, setAppError]);
 
-    return {importing, importProgress, importPdfs, handleHomeDrop, handleHomePathDrop};
+    const isImportInProgress = useCallback(() => importingRef.current || homeDropPendingRef.current, []);
+
+    return {importing, importProgress, importPdfs, handleHomeDrop, handleHomePathDrop, isImportInProgress};
 }

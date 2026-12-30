@@ -25,7 +25,7 @@ export function AboutSettings({appVersion}: AboutSettingsProps) {
                 </div>
             </section>
             <SettingsGroup title="软件更新">
-                <SettingsRow title="应用更新" description="查看当前版本的更新检查状态。">
+                <SettingsRow title="应用更新" description="检查最新发布版本，选择下载并安装更新。">
                     <CheckUpdatesButton/>
                 </SettingsRow>
             </SettingsGroup>

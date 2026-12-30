@@ -1,5 +1,6 @@
 import {RefreshCw} from 'lucide-react';
 import {useEffect, useRef, useState} from 'react';
+import {useUpdateCheck} from '../updates/UpdateProvider';
 
 type CheckUpdatesButtonProps = {
     onCheckUpdates?(): void | Promise<void>;
@@ -7,6 +8,8 @@ type CheckUpdatesButtonProps = {
 };
 
 export function CheckUpdatesButton({onCheckUpdates, placement}: CheckUpdatesButtonProps) {
+    const update = useUpdateCheck();
+    const sharedUpdate = onCheckUpdates ? null : update;
     const [checking, setChecking] = useState(false);
     const [message, setMessage] = useState<string | null>(null);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -38,6 +41,10 @@ export function CheckUpdatesButton({onCheckUpdates, placement}: CheckUpdatesButt
     }, [checking, inStatusBar, message]);
 
     const checkUpdates = async () => {
+        if (sharedUpdate) {
+            sharedUpdate.open();
+            return;
+        }
         if (checking) return;
         showResult.current = true;
         if (!onCheckUpdates) {
@@ -63,12 +70,13 @@ export function CheckUpdatesButton({onCheckUpdates, placement}: CheckUpdatesButt
              }}>
             <button type="button" disabled={checking && !inStatusBar}
                     aria-disabled={checking && inStatusBar ? true : undefined}
+                    aria-haspopup={sharedUpdate ? 'dialog' : undefined}
                     onClick={(event) => {
-                        if (inStatusBar) event.currentTarget.focus();
+                        if (inStatusBar || sharedUpdate) event.currentTarget.focus();
                         void checkUpdates();
                     }}>
                 <RefreshCw size={14} aria-hidden="true"/>
-                {checking ? '正在检查更新…' : '检查更新'}
+                {sharedUpdate?.ready ? '更新已下载' : checking ? '正在检查更新…' : '检查更新'}
             </button>
             {message ? <p role="status">{message}</p> : null}
         </div>

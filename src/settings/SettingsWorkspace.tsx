@@ -30,6 +30,7 @@ import {AboutSettings} from './AboutSettings';
 import type {HomeAppVersion} from '../home/homeTypes';
 import type {CacheStats} from '../persistence/persistenceApi';
 import {useResearch} from '../app/ResearchContext';
+import {useUpdateBlocker} from '../updates/updateReadiness';
 import './settingsWorkspace.css';
 
 export type SettingsSection =
@@ -208,6 +209,10 @@ export function SettingsWorkspace({
     const savingRef = useRef(false);
     const isPreferenceSection = preferenceSections.includes(activeSection);
     const isSaving = Boolean(saving || localSaving);
+    useUpdateBlocker(() => {
+        if (savingRef.current || saving) return '设置正在保存，请等待保存完成后更新。';
+        if (editVersions.current.size) return '设置有未保存的更改，请先保存或取消后更新。';
+    });
     const activeDefinition = navigationGroups
         .flatMap((group) => group.sections)
         .find((section) => section.id === activeSection)!;

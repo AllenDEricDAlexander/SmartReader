@@ -49,6 +49,9 @@ import {useReaderPersistence} from '../reader/hooks/useReaderPersistence';
 import {useSessionRestore} from '../reader/hooks/useSessionRestore';
 import {ReaderTabs} from '../reader/ReaderTabs';
 import {useBookTabs} from '../manuscripts/useBookTabs';
+import {flushBookWriters} from '../manuscripts/bookLifetime';
+import {UpdateProvider} from '../updates/UpdateProvider';
+import {prepareUpdateInstall, type UpdateBlocker, UpdateReadinessContext} from '../updates/updateReadiness';
 import {GlobalSearchPanel} from '../search/GlobalSearchPanel';
 import {LibraryWorkspace} from '../library/LibraryWorkspace';
 import {exportDocumentNotesPdf} from '../library/exportPaperNotes';
@@ -263,7 +266,7 @@ export function ReaderApp({
         [],
     );
 
-    const {sessionRestoreCount, onStoredSession, discardLocked, handleDocumentOpened, scheduleProgress} =
+    const {sessionRestoreCount, onStoredSession, discardProgress, discardLocked, handleDocumentOpened, scheduleProgress, flushCheckpoints} =
         useReaderCheckpoints({
             persistence, documents: displayDocuments, activeDocumentKey, sidebarOpen,
             managed: Boolean(research), setRecentDocuments, onError: setAppError,
@@ -389,9 +392,32 @@ export function ReaderApp({
         setViewerSource,
     });
 
-    const {importing, importProgress, importPdfs, handleHomeDrop, handleHomePathDrop} = useReaderImport({
+    const {importing, importProgress, importPdfs, handleHomeDrop, handleHomePathDrop, isImportInProgress} = useReaderImport({
         bridge, library: research?.library, openDesktopPath, handleDrop, setAppError, setHomeSidebarPage,
     });
+    const updateBlockers = useMemo(() => new Set<UpdateBlocker>(), []);
+    const readUpdateBlocker = useStableCallback(() => {
+        if (isImportInProgress()) return '文献正在导入或读取，请等待操作完成后更新。';
+        if (settingsSaving) return '设置正在保存，请等待保存完成后更新。';
+        const activity = research?.ai.getView();
+        if (activity?.asking) return 'AI 正在回答问题，请等待或结束当前问答后更新。';
+        if (activity?.indexingPaperIds?.length || activity?.enrichingPaperIds?.length
+            || activity?.hypergraphBuilding || activity?.hypergraphDeleting) {
+            return 'AI 正在处理文献，请等待处理完成后更新。';
+        }
+    });
+    useLayoutEffect(() => {
+        updateBlockers.add(readUpdateBlocker);
+        return () => { updateBlockers.delete(readUpdateBlocker); };
+    }, [readUpdateBlocker, updateBlockers]);
+    const prepareToInstall = useStableCallback(() => prepareUpdateInstall({
+        blockers: updateBlockers,
+        flushBooks: flushBookWriters,
+        flushAssistant: research ? () => research.ai.flushAssistantSession() : undefined,
+        flushCheckpoints,
+        flushPersistence: () => persistence.flushPendingWrites?.() ?? Promise.resolve(),
+        flushLibrary: research ? () => research.library.waitForPendingWrites() : undefined,
+    }));
 
     const openResearchPaper = useCallback(async (id: string, page?: number) => {
         try {
@@ -812,6 +838,7 @@ export function ReaderApp({
                 await Promise.all(
                     documentsToRemove.map(async (document) => {
                         await persistence.removeRecentDocument(document.documentKey);
+                        discardProgress(new Set([document.documentKey]));
                         setRecentDocuments((current) =>
                             current.filter((item) => item.documentKey !== document.documentKey),
                         );
@@ -821,17 +848,18 @@ export function ReaderApp({
                 setAppError(`移除记录失败：${errorMessage(error)}`);
             }
         },
-        [persistence],
+        [discardProgress, persistence],
     );
 
     const handleClearRecentDocuments = useCallback(async () => {
         try {
             await persistence.clearRecentDocuments();
+            discardProgress();
             setRecentDocuments([]);
         } catch (error) {
             setAppError(`清除记录失败：${errorMessage(error)}`);
         }
-    }, [persistence]);
+    }, [discardProgress, persistence]);
 
     const handleToggleActiveFavorite = useCallback(() => {
         if (!activeSession) {
@@ -1261,7 +1289,7 @@ export function ReaderApp({
                                              onOpenDocument={reopenRecentDocument}
                                              onRestore={() => restoreSession(undefined, true)}/> : null;
 
-    return (
+    const workbench = (
         <main
             className={`app-shell ${activeWorkspace}-mode`}
             aria-label="SmartReader workbench"
@@ -1450,5 +1478,12 @@ export function ReaderApp({
                 onClose={() => setGlobalSearchOpen(false)}
             />}
         </main>
+    );
+    return (
+        <UpdateProvider prepareToInstall={prepareToInstall}>
+            <UpdateReadinessContext.Provider value={updateBlockers}>
+                {workbench}
+            </UpdateReadinessContext.Provider>
+        </UpdateProvider>
     );
 }

@@ -1,6 +1,7 @@
 import {createContext, type ReactNode, useContext, useEffect, useRef, useState} from 'react';
 import {annotationKey, type AnnotationKey, type AnnotationTarget, type MarkupChange, type ReaderAnnotation} from '../../annotations/annotationModels';
 import type {DocumentSession} from '../../documents/documentModels';
+import {useUpdateBlocker} from '../../updates/updateReadiness';
 
 type Draft = {documentKey: string; text?: string; busy?: boolean; error?: string};
 export type ChangeMarkup = (annotation: ReaderAnnotation, change: MarkupChange) => Promise<void>;
@@ -29,6 +30,13 @@ type NoteDraftsProps = {
 export function NoteDrafts({sessions, children, target, onDeleteAnnotation, onChangeMarkup}: NoteDraftsProps) {
     const [drafts, setDrafts] = useState(new Map<string, Draft>());
     const running = useRef(new Set<string>());
+    useUpdateBlocker(() => {
+        if (running.current.size) return '有文献笔记或批注正在保存，请等待操作完成后更新。';
+        const open = new Set(sessions.map(session => session.documentKey));
+        if ([...drafts.values()].some(draft => open.has(draft.documentKey) && draft.text !== undefined)) {
+            return '有未保存的文献笔记或备注，请先保存或取消更改后更新。';
+        }
+    });
     const previous = useRef(target);
     useEffect(() => {
         const last = previous.current;

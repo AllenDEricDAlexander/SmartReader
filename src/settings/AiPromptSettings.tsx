@@ -5,6 +5,7 @@ import type {AiService} from '../ai/aiService';
 import {useLibraryView} from '../app/ResearchContext';
 import type {AiPromptKind, AiPromptOverrides} from '../library/libraryModels';
 import {errorMessage, type LibraryService} from '../library/libraryService';
+import {useUpdateBlocker} from '../updates/updateReadiness';
 import {SettingsBadge, SettingsGroup} from './SettingsPrimitives';
 
 const promptLabels: Record<AiPromptKind, string> = {
@@ -30,6 +31,10 @@ export function AiPromptSettings({library, ai}: { library: LibraryService; ai: A
     const trimmedValue = value.trim();
     const customized = Boolean(trimmedValue && trimmedValue !== defaultAiPrompts[kind]);
     const dirty = aiPromptKinds.some((item) => drafts[item] !== undefined && drafts[item] !== resolveAiPrompt(item, overrides));
+    useUpdateBlocker(() => {
+        if (savingRef.current) return 'AI 提示词正在保存，请等待保存完成后更新。';
+        if (dirty) return 'AI 提示词有未保存的更改，请先保存或恢复原值后更新。';
+    });
 
     function updateDraft(text: string) {
         setDrafts((current) => ({...current, [kind]: text}));
