@@ -16,12 +16,13 @@ const NETWORK: &str = "无法连接账号服务，请检查内网连接和证书
 const INVALID: &str = "账号服务响应异常，请稍后重试。";
 const EXPIRED: &str = "登录已失效，请重新登录。";
 const INVALID_CREDENTIAL: &str = "本机登录数据无效，请退出后重新登录。";
+const SAVE_PENDING: &str = "登录凭据已更新，但无法保存到钥匙串。请重试或退出本机登录。";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Default)]
 pub struct Account {
     // Hold this lock across refresh and replacement. A rotated token cannot be reused.
-    session: Mutex<Option<Session>>,
+    session: Mutex<SessionState>,
     login: Mutex<Option<watch::Sender<bool>>>,
 }
 
@@ -94,7 +95,9 @@ mod vault {
 
     pub fn load() -> Result<Option<String>> {
         match get_generic_password(SERVICE, KEY) {
-            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| ERROR),
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| super::INVALID_CREDENTIAL),
             Err(e) if e.code() == MISSING => Ok(None),
             Err(_) => Err(ERROR),
         }
@@ -174,6 +177,9 @@ fn load_credential() -> Result<Option<StoredCredential>> {
             identity: None,
         }
     };
+    if credential.refresh_token.trim().is_empty() {
+        return Err(INVALID_CREDENTIAL);
+    }
     Ok(Some(credential))
 }
 
@@ -186,53 +192,124 @@ fn save_credential(session: &Session) -> Result<()> {
     vault::save(Some(&raw))
 }
 
-fn replace(session: &mut Option<Session>, next: Session) -> Result<()> {
-    save_credential(&next)?;
-    *session = Some(next);
-    Ok(())
+// The sidebar may be mounted many times while reading. Looking up an identity
+// must never warm this state from the Keychain, even for legacy credentials.
+#[derive(Default)]
+enum SessionState {
+    #[default]
+    Unchecked,
+    Guest,
+    Invalid,
+    Saved(StoredCredential),
+    Active {
+        session: Session,
+        pending_save: bool,
+    },
 }
 
-fn remember_identity(session: &mut Option<Session>, profile: &Profile) {
-    if let Some(session) = session {
-        let identity = Identity::from(profile);
-        if session.identity.as_ref() != Some(&identity) {
-            session.identity = Some(identity);
-            // 此处仅更新侧栏身份缓存，资料操作已经由服务端成功处理。
-            let _ = save_credential(session);
+impl SessionState {
+    fn active(&self) -> Option<&Session> {
+        match self {
+            Self::Active {
+                session,
+                pending_save: false,
+            } => Some(session),
+            _ => None,
         }
+    }
+
+    fn identity(&self) -> Option<Identity> {
+        match self {
+            Self::Saved(saved) => saved.identity.clone(),
+            _ => self.active().and_then(|s| s.identity.clone()),
+        }
+    }
+
+    fn refresh_token(&self) -> Option<&str> {
+        match self {
+            Self::Active { session, .. } => Some(&session.refresh),
+            Self::Saved(saved) => Some(&saved.refresh_token),
+            Self::Unchecked | Self::Guest | Self::Invalid => None,
+        }
+    }
+
+    // Called under the account lock and only for an explicit account action.
+    // Remember an empty vault too. Offline retries reuse the loaded credential.
+    fn restore_if_needed(&mut self) -> Result<()> {
+        if matches!(self, Self::Unchecked) {
+            *self = match load_credential() {
+                Ok(Some(credential)) => Self::Saved(credential),
+                Ok(None) => Self::Guest,
+                Err(INVALID_CREDENTIAL) => Self::Invalid,
+                Err(error) => return Err(error), // permission errors are retryable
+            };
+        }
+        if matches!(self, Self::Invalid) {
+            return Err(INVALID_CREDENTIAL);
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, next: Session) -> Result<()> {
+        // Rotation can invalidate the previous refresh token immediately. Keep
+        // the new one even if saving is denied. Only an explicit account action
+        // can retry the write, and logout must revoke the new token.
+        let pending_save = self.refresh_token() != Some(next.refresh.as_str())
+            || matches!(
+                self,
+                Self::Active {
+                    pending_save: true,
+                    ..
+                }
+            );
+        *self = Self::Active {
+            session: next,
+            pending_save,
+        };
+        self.save_pending()
+    }
+
+    fn save_pending(&mut self) -> Result<()> {
+        if let Self::Active {
+            session,
+            pending_save,
+        } = self
+        {
+            if *pending_save {
+                save_credential(session).map_err(|_| SAVE_PENDING)?;
+                *pending_save = false;
+            }
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<()> {
+        if !matches!(self, Self::Guest) {
+            vault::save(None)?;
+        }
+        *self = Self::Guest;
+        Ok(())
     }
 }
 
-fn clear(session: &mut Option<Session>) -> Result<()> {
-    vault::save(None)?;
-    *session = None;
-    Ok(())
-}
-
-async fn renew(root: &str, session: &mut Option<Session>) -> Result<bool> {
-    let credential = match session {
-        Some(s) => StoredCredential {
-            refresh_token: s.refresh.clone(),
-            identity: s.identity.clone(),
-        },
-        None => match load_credential()? {
-            Some(value) => value,
-            None => return Ok(false),
-        },
+async fn renew(root: &str, session: &mut SessionState) -> Result<bool> {
+    session.restore_if_needed()?;
+    let Some(refresh) = session.refresh_token() else {
+        return Ok(false);
     };
     match exchange(
         root,
-        json!({"grant_type":"refresh_token","client_id":CLIENT_ID,"refresh_token":credential.refresh_token}),
+        json!({"grant_type":"refresh_token","client_id":CLIENT_ID,"refresh_token":refresh}),
     )
     .await
     {
         Ok(mut next) => {
-            next.identity = credential.identity;
-            replace(session, next)?;
+            next.identity = session.identity();
+            session.replace(next)?;
             Ok(true)
         }
         Err(EXPIRED) => {
-            clear(session)?;
+            session.clear()?;
             Ok(false)
         }
         Err(error) => Err(error),
@@ -275,17 +352,18 @@ async fn fetch<T: DeserializeOwned>(root: &str, access: &str, action: &Request<'
 
 async fn request<T: DeserializeOwned>(
     root: &str,
-    session: &mut Option<Session>,
+    session: &mut SessionState,
     action: Request<'_>,
 ) -> Result<Option<T>> {
+    session.save_pending()?;
     let mut can_retry = session
-        .as_ref()
+        .active()
         .is_some_and(|s| s.renew_at > Instant::now());
     if !can_retry && !renew(root, session).await? {
         return Ok(None);
     }
     loop {
-        let access = &session.as_ref().ok_or(EXPIRED)?.access;
+        let access = &session.active().ok_or(EXPIRED)?.access;
         match fetch(root, access, &action).await {
             Err(EXPIRED) if can_retry => {
                 if !renew(root, session).await? {
@@ -294,7 +372,7 @@ async fn request<T: DeserializeOwned>(
                 can_retry = false;
             }
             Err(EXPIRED) => {
-                clear(session)?;
+                session.clear()?;
                 return Ok(None);
             }
             result => return result.map(Some),
@@ -310,33 +388,26 @@ pub async fn account_profile(state: State<'_, Account>) -> Result<Option<Profile
 
 async fn request_profile(
     root: &str,
-    session: &mut Option<Session>,
+    session: &mut SessionState,
     action: Request<'_>,
 ) -> Result<Option<Profile>> {
     let profile = request(root, session, action).await?;
-    if let Some(profile) = &profile {
-        remember_identity(session, profile);
+    if let (
+        SessionState::Active {
+            session: active, ..
+        },
+        Some(profile),
+    ) = (session, &profile)
+    {
+        // A nickname update does not warrant another credential write.
+        active.identity = Some(Identity::from(profile));
     }
     Ok(profile)
 }
 
 #[tauri::command]
 pub async fn account_identity(state: State<'_, Account>) -> Result<Option<Identity>> {
-    let session = state.session.lock().await;
-    cached_identity(session.as_ref())
-}
-
-fn cached_identity(session: Option<&Session>) -> Result<Option<Identity>> {
-    let legacy_identity = || Identity {
-        nickname: None,
-        customer_no: String::new(),
-    };
-    if let Some(session) = session {
-        return Ok(Some(
-            session.identity.clone().unwrap_or_else(legacy_identity),
-        ));
-    }
-    Ok(load_credential()?.map(|value| value.identity.unwrap_or_else(legacy_identity)))
+    Ok(state.session.lock().await.identity())
 }
 
 #[tauri::command]
@@ -370,7 +441,7 @@ pub async fn account_login(app: tauri::AppHandle, state: State<'_, Account>) -> 
     }
     let (mut next, profile) = result?;
     next.identity = Some(Identity::from(&profile));
-    replace(&mut session, next)?;
+    session.replace(next)?;
     Ok(profile)
 }
 
@@ -407,7 +478,7 @@ pub async fn account_change_password(
 
 async fn change_password(
     root: &str,
-    session: &mut Option<Session>,
+    session: &mut SessionState,
     password: &str,
 ) -> Result<Profile> {
     // 宗人会去掉首尾空格，BCrypt 只接受最多 72 个 UTF-8 字节。
@@ -437,19 +508,17 @@ pub async fn account_logout(state: State<'_, Account>) -> Result<bool> {
     logout(ROOT, &mut *state.session.lock().await).await
 }
 
-async fn logout(root: &str, session: &mut Option<Session>) -> Result<bool> {
-    let refresh = match session.as_ref() {
-        Some(s) => Some(s.refresh.clone()),
-        None => match load_credential() {
-            Ok(value) => value.map(|credential| credential.refresh_token),
-            Err(INVALID_CREDENTIAL) => {
-                clear(session)?;
-                return Ok(false);
-            }
-            Err(error) => return Err(error),
-        },
-    };
-    clear(session)?;
+async fn logout(root: &str, session: &mut SessionState) -> Result<bool> {
+    match session.restore_if_needed() {
+        Ok(()) => {}
+        Err(INVALID_CREDENTIAL) => {
+            session.clear()?;
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    }
+    let refresh = session.refresh_token().map(str::to_owned);
+    session.clear()?;
     let Some(refresh) = refresh else {
         return Ok(true);
     };
@@ -474,12 +543,31 @@ async fn logout(root: &str, session: &mut Option<Session>) -> Result<bool> {
 #[cfg(test)]
 mod vault {
     use super::Result;
-    use std::cell::RefCell;
-    thread_local! { static SAVED: RefCell<Option<String>> = const { RefCell::new(None) }; }
+    use std::cell::{Cell, RefCell};
+    thread_local! {
+        static SAVED: RefCell<Option<String>> = const { RefCell::new(None) };
+        static READS: Cell<usize> = const { Cell::new(0) };
+        static WRITES: Cell<usize> = const { Cell::new(0) };
+        static DENIED: Cell<bool> = const { Cell::new(false) };
+    }
+    pub fn accesses() -> (usize, usize) {
+        (READS.get(), WRITES.get())
+    }
+    pub fn deny(denied: bool) {
+        DENIED.set(denied);
+    }
     pub fn load() -> Result<Option<String>> {
+        READS.set(READS.get() + 1);
+        if DENIED.get() {
+            return Err("测试凭据访问被拒绝");
+        }
         Ok(SAVED.with(|v| v.borrow().clone()))
     }
     pub fn save(value: Option<&str>) -> Result<()> {
+        WRITES.set(WRITES.get() + 1);
+        if DENIED.get() {
+            return Err("测试凭据写入被拒绝");
+        }
         SAVED.with(|v| v.replace(value.map(str::to_string)));
         Ok(())
     }

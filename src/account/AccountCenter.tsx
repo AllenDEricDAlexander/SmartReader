@@ -1,6 +1,6 @@
 import {invoke} from '@tauri-apps/api/core';
 import {ArrowUpRight, KeyRound, Laptop, LogOut, Mail, Smartphone, UserRound} from 'lucide-react';
-import {type FormEvent, useCallback, useEffect, useRef, useState} from 'react';
+import {type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {LibraryDialog} from '../library/LibraryDialog';
 import {isTauriRuntimeAvailable} from '../platform/tauriRuntime';
 import {Devices, type Device} from './Devices';
@@ -25,6 +25,39 @@ const sections = [
 ] as const;
 type Section = typeof sections[number]['id'];
 
+const expiredMessage = '登录已失效，请重新登录。';
+const credentialSaveMessage = '登录凭据已更新，但无法保存到钥匙串。请重试或退出本机登录。';
+// Native account commands return these controlled messages. Other IPC errors
+// can contain implementation details, so show the action-specific fallback.
+const accountErrorMessages = new Set([
+    '无法连接账号服务，请检查内网连接和证书后重试。',
+    '账号服务响应异常，请稍后重试。',
+    '本机登录数据无效，请退出后重新登录。',
+    '无法访问登录钥匙串，请检查 SmartReader 的钥匙串权限。',
+    '授权失败，请稍后重试。',
+    '无法保存本机登录数据。',
+    credentialSaveMessage,
+    '账号服务请求失败，请稍后重试。',
+    '无法访问应用配置目录。',
+    '已有登录正在进行。',
+    '登录已取消。',
+    '昵称需为 1 至 128 个字符。',
+    '无法接收本机登录回调，请重试。',
+    '无法初始化登录。',
+    '无法保存本机设备标识。',
+    '未获得授权，请重新登录。',
+    '登录已超时，请重试。',
+]);
+
+function confirmedIdentity(value: unknown): Identity | null {
+    if (!value || typeof value !== 'object' || !('customerNo' in value)
+        || typeof value.customerNo !== 'string' || !value.customerNo.trim()
+        || !('nickname' in value) || (value.nickname !== null && typeof value.nickname !== 'string')) {
+        return null;
+    }
+    return {customerNo: value.customerNo.trim(), nickname: value.nickname};
+}
+
 function displayName(identity: Identity) {
     return identity.nickname?.trim() || identity.customerNo || '我的账号';
 }
@@ -36,6 +69,7 @@ export function AccountCenter({activePage}: {activePage?: string} = {}) {
 function AccountEntry({activePage}: {activePage?: string}) {
     const [open, setOpen] = useState(false);
     const [identity, setIdentity] = useState<Identity | null>(null);
+    const identityRequest = useRef(0);
     const previousPage = useRef(activePage);
     useEffect(() => {
         if (previousPage.current !== activePage) {
@@ -44,30 +78,34 @@ function AccountEntry({activePage}: {activePage?: string}) {
         }
     }, [activePage]);
     useEffect(() => {
-        let cancelled = false;
-        if (!open) {
-            void invoke<Identity | null>('account_identity').then(async saved => {
-                if (cancelled) return;
-                setIdentity(saved);
-                // Older installations stored only the refresh token.
-                if (saved && !saved.customerNo) {
-                    const profile = await invoke<Profile | null>('account_profile');
-                    if (!cancelled) setIdentity(profile);
-                }
-            }).catch(() => { /* Local reading is independent of account access. */ });
-        }
-        return () => { cancelled = true; };
+        if (open) return;
+        const request = ++identityRequest.current;
+        // Only consult the confirmed identity for this process. Credentials
+        // and profile recovery belong to the explicitly opened account dialog.
+        void invoke<unknown>('account_identity').then(saved => {
+            if (identityRequest.current === request) setIdentity(confirmedIdentity(saved));
+        }).catch(() => { /* Local reading is independent of account access. */ });
+        return () => { identityRequest.current += 1; };
     }, [open]);
+    const receiveIdentity = useCallback((value: Identity | null) => {
+        identityRequest.current += 1;
+        setIdentity(confirmedIdentity(value));
+    }, []);
 
-    const label = identity ? displayName(identity) : '登录';
+    const label = identity ? displayName(identity) : '账号';
     return <>
         <button type="button" className="home-sidebar-action account-entry" aria-label={label} title={label}
-                aria-haspopup="dialog" onClick={() => setOpen(true)}>
+                aria-haspopup="dialog" onClick={event => {
+                    // WebKit does not focus a button on pointer activation.
+                    event.currentTarget.focus({preventScroll: true});
+                    identityRequest.current += 1;
+                    setOpen(true);
+                }}>
             {identity ? <span className="account-avatar" aria-hidden="true">{Array.from(label)[0]}</span>
                 : <UserRound size={16} aria-hidden="true"/>}
             <span className="home-nav-label">{label}</span>
         </button>
-        {open && <AccountDialog onIdentity={setIdentity} onClose={() => setOpen(false)}/>}
+        {open && <AccountDialog onIdentity={receiveIdentity} onClose={() => setOpen(false)}/>}
     </>;
 }
 
@@ -104,12 +142,22 @@ function AccountDialog({onClose, onIdentity}: {onClose(): void; onIdentity(value
             if (active.current === request) done(result);
         } catch (reason) {
             if (active.current !== request) return;
-            if (reason === '登录已失效，请重新登录。') {
+            if (reason === expiredMessage) {
                 receiveProfile(null);
                 setError(reason);
                 return;
             }
-            setError(action !== 'password' && typeof reason === 'string' && reason ? reason : fallback);
+            if (reason === credentialSaveMessage) {
+                // The native process retains the refreshed credentials. Let
+                // the existing retry path save them without another login.
+                setProfile(undefined);
+                setSection('profile');
+                setNickname('');
+                setDevices(null);
+                setError(reason);
+                return;
+            }
+            setError(action !== 'password' && typeof reason === 'string' && accountErrorMessages.has(reason) ? reason : fallback);
         } finally {
             if (active.current === request) {
                 active.current = null;
@@ -122,9 +170,15 @@ function AccountDialog({onClose, onIdentity}: {onClose(): void; onIdentity(value
         'profile', () => invoke<Profile | null>('account_profile'), receiveProfile, '读取账号失败，请重试。',
     ), [perform, receiveProfile]);
 
-    useEffect(() => {
-        void loadProfile();
+    useLayoutEffect(() => {
+        // Wait until this setup survives StrictMode's immediate cleanup so
+        // opening the dialog cannot start two native credential reads.
+        let cancelled = false;
+        queueMicrotask(() => {
+            if (!cancelled) void loadProfile();
+        });
         return () => {
+            cancelled = true;
             if (active.current?.action === 'login') void invoke('account_cancel_login').catch(() => undefined);
             active.current = null;
         };
@@ -139,8 +193,9 @@ function AccountDialog({onClose, onIdentity}: {onClose(): void; onIdentity(value
     );
 
     const cancelLogin = (close: boolean) => perform('cancel', async () => {
+        const request = active.current;
         await invoke('account_cancel_login');
-        if (close) return null;
+        if (close || active.current !== request) return null;
         return invoke<Profile | null>('account_profile');
     }, (next) => {
         if (close) onClose();
@@ -149,7 +204,10 @@ function AccountDialog({onClose, onIdentity}: {onClose(): void; onIdentity(value
 
     const requestClose = () => {
         if (active.current?.action === 'login') void cancelLogin(true);
-        else if (active.current?.action !== 'cancel') onClose();
+        else if (active.current?.action !== 'cancel') {
+            active.current = null;
+            onClose();
+        }
     };
 
     const saveNickname = (event: FormEvent<HTMLFormElement>) => {

@@ -37,17 +37,63 @@ async fn mock(responses: Vec<(&'static str, u16, Value)>) -> (String, tokio::tas
 }
 
 #[tokio::test]
-async fn guest_needs_no_connection() {
-    assert!(cached_identity(None).unwrap().is_none());
-    let result = request::<Profile>("invalid", &mut None, Request::Profile).await;
-    assert!(matches!(result, Ok(None)));
+async fn cold_start_and_sidebar_remounts_never_access_saved_credentials() {
+    // Simulate process restarts with an absent, legacy, current or corrupt item.
+    let saved = serde_json::to_string(&json!({
+        "refresh_token": "fixture",
+        "identity": {"nickname": "Reader", "customerNo": "abc"}
+    }))
+    .unwrap();
+    for value in [None, Some("legacy"), Some(saved.as_str()), Some("{bad")] {
+        vault::save(value).unwrap();
+        let before = vault::accesses();
+        vault::deny(true);
+        for _ in 0..3 {
+            let account = Account::default();
+            for _ in 0..4 {
+                assert!(account.session.lock().await.identity().is_none());
+            }
+        }
+        assert_eq!(vault::accesses(), before);
+        vault::deny(false);
+    }
+}
+
+#[tokio::test]
+async fn guest_opens_account_repeatedly_with_one_lookup_and_no_writes_or_network() {
+    let mut session = SessionState::default();
+    assert!(session.identity().is_none());
+    assert_eq!(vault::accesses(), (0, 0));
+    for _ in 0..3 {
+        let result = request::<Profile>("invalid", &mut session, Request::Profile).await;
+        assert!(matches!(result, Ok(None)));
+    }
+    assert!(logout("invalid", &mut session).await.unwrap());
+    assert_eq!(vault::accesses(), (1, 0));
+}
+
+#[tokio::test]
+async fn denied_access_requires_an_explicit_retry_and_does_not_clear_the_credential() {
+    vault::save(Some("legacy")).unwrap();
+    vault::deny(true);
+    let mut session = SessionState::default();
+    assert!(request_profile("invalid", &mut session, Request::Profile)
+        .await
+        .is_err());
+    assert!(session.identity().is_none());
+    assert_eq!(vault::accesses(), (1, 1));
+    vault::deny(false);
+    session.restore_if_needed().unwrap();
+    assert!(session.refresh_token() == Some("legacy"));
+    assert_eq!(vault::accesses(), (2, 1));
 }
 
 #[tokio::test]
 async fn restore_rotate_retry_and_logout() {
     vault::save(Some("initial")).unwrap();
-    let before_migration = cached_identity(None).unwrap().unwrap();
-    assert!(before_migration.nickname.is_none() && before_migration.customer_no.is_empty());
+    let mut session = SessionState::default();
+    assert!(session.identity().is_none());
+    assert_eq!(vault::accesses(), (0, 1));
     let (root,task) = mock(vec![
         ("initial",200,json!({"access_token":"first","refresh_token":"rotated","expires_in":1800})),
         ("Bearer first",200,json!({"success":true,"data":{"customerNo":"abc","nickname":"before","eduVerified":false}})),
@@ -58,15 +104,15 @@ async fn restore_rotate_retry_and_logout() {
         ("GET /api/v1/zongren/app/me/devices ",200,json!({"success":true,"data":[{"currentDevice":true,"online":true}]})),
         ("latest",200,json!({"success":true})),
     ]).await;
-    let mut session = None;
     let restored = request_profile(&root, &mut session, Request::Profile)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(restored.customer_no, "abc");
-    assert_eq!(load_credential().unwrap().unwrap().refresh_token, "rotated");
+    assert_eq!(vault::accesses(), (1, 2));
+    assert!(load_credential().unwrap().unwrap().refresh_token == "rotated");
     assert_eq!(
-        cached_identity(None).unwrap().unwrap().nickname.as_deref(),
+        session.identity().unwrap().nickname.as_deref(),
         Some("before")
     );
     let profile = request::<Profile>(&root, &mut session, Request::Profile)
@@ -78,17 +124,19 @@ async fn restore_rotate_retry_and_logout() {
         .as_object()
         .unwrap()
         .contains_key("internal"));
-    assert_eq!(load_credential().unwrap().unwrap().refresh_token, "latest");
+    assert!(load_credential().unwrap().unwrap().refresh_token == "latest");
     assert_eq!(
-        cached_identity(None).unwrap().unwrap().nickname.as_deref(),
+        session.identity().unwrap().nickname.as_deref(),
         Some("before")
     );
+    let before_profile_edit = vault::accesses();
     let updated = request_profile(&root, &mut session, Request::Nickname("Alice"))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(updated.nickname.as_deref(), Some("Alice"));
-    let identity = serde_json::to_value(cached_identity(None).unwrap()).unwrap();
+    assert_eq!(vault::accesses(), before_profile_edit);
+    let identity = serde_json::to_value(session.identity()).unwrap();
     assert_eq!(identity, json!({"nickname":"Alice","customerNo":"abc"}));
     let devices = request::<Vec<DeviceSession>>(&root, &mut session, Request::Devices)
         .await
@@ -99,8 +147,95 @@ async fn restore_rotate_retry_and_logout() {
         true
     );
     assert!(logout(&root, &mut session).await.unwrap());
-    assert!(session.is_none() && vault::load().unwrap().is_none());
-    assert!(cached_identity(None).unwrap().is_none());
+    assert!(session.identity().is_none() && vault::load().unwrap().is_none());
+    let after_logout = vault::accesses();
+    assert!(request_profile("invalid", &mut session, Request::Profile)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(vault::accesses(), after_logout);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn denied_rotation_write_retries_only_the_new_credential_without_reusing_the_old_one() {
+    vault::save(Some("initial")).unwrap();
+    let mut state = SessionState::default();
+    state.restore_if_needed().unwrap();
+    let (root, task) = mock(vec![
+        (
+            "initial",
+            200,
+            json!({"access_token":"fresh","refresh_token":"rotated","expires_in":1800}),
+        ),
+        (
+            "Bearer fresh",
+            200,
+            json!({"success":true,"data":{"customerNo":"abc","eduVerified":false}}),
+        ),
+    ])
+    .await;
+    vault::deny(true);
+    assert!(matches!(
+        request_profile(&root, &mut state, Request::Profile).await,
+        Err(SAVE_PENDING)
+    ));
+    assert!(state.refresh_token() == Some("rotated"));
+    assert!(state.identity().is_none());
+    assert_eq!(vault::accesses(), (1, 2));
+    vault::deny(false);
+    assert!(request_profile(&root, &mut state, Request::Profile)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(vault::accesses(), (1, 3));
+    assert!(load_credential().unwrap().unwrap().refresh_token == "rotated");
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn logout_after_a_denied_rotation_revokes_the_new_token_without_a_second_lookup() {
+    vault::save(Some("initial")).unwrap();
+    let mut state = SessionState::default();
+    state.restore_if_needed().unwrap();
+    let (root, task) = mock(vec![
+        (
+            "initial",
+            200,
+            json!({"access_token":"fresh","refresh_token":"rotated","expires_in":1800}),
+        ),
+        ("rotated", 200, json!({"success":true})),
+    ])
+    .await;
+    vault::deny(true);
+    assert!(matches!(renew(&root, &mut state).await, Err(SAVE_PENDING)));
+    vault::deny(false);
+    assert!(logout(&root, &mut state).await.unwrap());
+    assert!(state.refresh_token().is_none());
+    assert_eq!(vault::accesses(), (1, 3));
+    assert!(vault::load().unwrap().is_none());
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn unchanged_refresh_token_and_profile_changes_do_not_touch_the_vault_again() {
+    vault::save(Some("same")).unwrap();
+    let mut state = SessionState::default();
+    state.restore_if_needed().unwrap();
+    let (root, task) = mock(vec![
+        ("same", 200, json!({"access_token":"fresh","refresh_token":"same","expires_in":1800})),
+        ("Bearer fresh", 200, json!({"success":true,"data":{"customerNo":"abc","nickname":"Reader","eduVerified":false}})),
+    ]).await;
+    vault::deny(true);
+    assert!(request_profile(&root, &mut state, Request::Profile)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        state.identity().unwrap().nickname.as_deref(),
+        Some("Reader")
+    );
+    assert_eq!(vault::accesses(), (1, 1));
     task.await.unwrap();
 }
 
@@ -112,12 +247,15 @@ async fn password_change_sends_only_password_and_returns_profile() {
         }})),
         (r#"{"password":"test-only-password"}"#, 400, json!({"error":"private-server-text"})),
     ]).await;
-    let mut session = Some(Session {
-        access: "test-only".into(),
-        refresh: "refresh".into(),
-        renew_at: Instant::now() + Duration::from_secs(60),
-        identity: None,
-    });
+    let mut session = SessionState::Active {
+        session: Session {
+            access: "test-only".into(),
+            refresh: "refresh".into(),
+            renew_at: Instant::now() + Duration::from_secs(60),
+            identity: None,
+        },
+        pending_save: false,
+    };
     let profile = change_password(&root, &mut session, "test-only-password")
         .await
         .unwrap();
@@ -135,12 +273,14 @@ async fn invalid_password_does_not_contact_server() {
         "\u{feff}hidden-space".to_owned(),
         "密".repeat(25),
     ] {
-        assert!(change_password("invalid", &mut None, &password)
-            .await
-            .is_err_and(|message| message.contains("密码")));
+        assert!(
+            change_password("invalid", &mut SessionState::default(), &password)
+                .await
+                .is_err_and(|message| message.contains("密码"))
+        );
     }
     assert!(matches!(
-        change_password("invalid", &mut None, &"密".repeat(24)).await,
+        change_password("invalid", &mut SessionState::default(), &"密".repeat(24)).await,
         Err(EXPIRED)
     ));
 }
@@ -188,30 +328,45 @@ fn missing_and_default_device_ids_are_never_guessed() {
 #[tokio::test]
 async fn offline_preserves_session_until_local_logout() {
     vault::save(Some("saved")).unwrap();
-    let mut session = None;
+    let mut session = SessionState::default();
     assert!(matches!(
         request::<Profile>("invalid", &mut session, Request::Profile).await,
         Err(NETWORK)
     ));
-    assert!(vault::load().unwrap().is_some());
+    assert!(matches!(
+        request::<Profile>("invalid", &mut session, Request::Profile).await,
+        Err(NETWORK)
+    ));
+    assert_eq!(vault::accesses(), (1, 1));
+    assert!(session.refresh_token() == Some("saved"));
     assert!(!logout("invalid", &mut session).await.unwrap());
+    assert_eq!(vault::accesses(), (1, 2));
     assert!(vault::load().unwrap().is_none());
 }
 
 #[tokio::test]
 async fn corrupt_cached_credentials_can_be_cleared() {
     vault::save(Some("{incomplete")).unwrap();
-    assert!(matches!(cached_identity(None), Err(INVALID_CREDENTIAL)));
-    assert!(!logout("invalid", &mut None).await.unwrap());
-    assert!(cached_identity(None).unwrap().is_none());
+    let mut session = SessionState::default();
+    assert!(session.identity().is_none());
+    assert!(matches!(
+        session.restore_if_needed(),
+        Err(INVALID_CREDENTIAL)
+    ));
+    assert_eq!(vault::accesses(), (1, 1));
+    assert!(!logout("invalid", &mut session).await.unwrap());
+    assert_eq!(vault::accesses(), (1, 2));
+    assert!(session.identity().is_none());
+    assert!(vault::load().unwrap().is_none());
 }
 
 #[tokio::test]
 async fn rejected_refresh_returns_to_guest() {
+    let mut session = SessionState::default();
     vault::save(Some("expired")).unwrap();
     let (root, task) = mock(vec![("expired", 400, json!({"error":"invalid_grant"}))]).await;
     assert!(matches!(
-        request::<Profile>(&root, &mut None, Request::Profile).await,
+        request::<Profile>(&root, &mut session, Request::Profile).await,
         Ok(None)
     ));
     assert!(vault::load().unwrap().is_none());

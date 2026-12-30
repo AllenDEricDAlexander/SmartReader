@@ -1,5 +1,6 @@
 import {invoke} from '@tauri-apps/api/core';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {StrictMode} from 'react';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {isTauriRuntimeAvailable} from '../platform/tauriRuntime';
 import {AccountCenter} from './AccountCenter';
@@ -16,9 +17,8 @@ const profile = {
     passwordConfigured: false,
 };
 
-function openAccount(name = '登录') {
+function openAccount(name = '账号') {
     const trigger = screen.getByRole('button', {name});
-    trigger.focus();
     fireEvent.click(trigger);
     return trigger;
 }
@@ -32,7 +32,7 @@ describe('AccountCenter', () => {
     it('stays out of web mode and reads only the local identity before opening', async () => {
         vi.mocked(isTauriRuntimeAvailable).mockReturnValueOnce(false);
         const view = render(<AccountCenter/>);
-        expect(screen.queryByRole('button', {name: '登录'})).toBeNull();
+        expect(screen.queryByRole('button', {name: '账号'})).toBeNull();
         view.rerender(<AccountCenter/>);
         expect(invoke).toHaveBeenCalledExactlyOnceWith('account_identity');
 
@@ -67,17 +67,17 @@ describe('AccountCenter', () => {
         expect(invoke).toHaveBeenNthCalledWith(5, 'account_devices');
         fireEvent.click(screen.getByRole('button', {name: '退出登录'}));
         expect(await screen.findByText('已退出登录。')).toBeInTheDocument();
-        expect(screen.getByRole('button', {name: '登录'})).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: '账号'})).toBeInTheDocument();
         expect(screen.getByRole('button', {name: '在浏览器登录'})).toBeInTheDocument();
         expect(invoke).toHaveBeenNthCalledWith(6, 'account_logout');
     });
 
     it('stays usable when account lookup fails and exposes local sign-out', async () => {
-        vi.mocked(invoke).mockRejectedValueOnce('请连接内网后重试。').mockResolvedValueOnce(false);
+        vi.mocked(invoke).mockRejectedValueOnce('无法连接账号服务，请检查内网连接和证书后重试。').mockResolvedValueOnce(false);
         render(<AccountCenter/>);
         openAccount();
 
-        expect(await screen.findByRole('alert')).toHaveTextContent('请连接内网后重试。');
+        expect(await screen.findByRole('alert')).toHaveTextContent('无法连接账号服务，请检查内网连接和证书后重试。');
         expect(screen.getByRole('button', {name: '继续使用'})).toBeEnabled();
         expect(screen.getByRole('button', {name: '重试'})).toBeEnabled();
         fireEvent.click(screen.getByRole('button', {name: '退出本机登录'}));
@@ -123,12 +123,183 @@ describe('AccountCenter', () => {
         expect(screen.queryByText('用户中心')).toBeNull();
     });
 
-    it('loads a legacy identity once and handles a missing nickname', async () => {
+    it('recovers a legacy identity only on explicit open and handles a missing nickname', async () => {
         vi.mocked(invoke).mockReset().mockResolvedValueOnce({customerNo: '', nickname: null})
             .mockResolvedValueOnce({...profile, nickname: null});
         render(<AccountCenter/>);
+        await act(async () => undefined);
+        expect(screen.getByRole('button', {name: '账号'})).toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledExactlyOnceWith('account_identity');
+        openAccount();
         expect(await screen.findByRole('button', {name: profile.customerNo})).toBeInTheDocument();
         expect(invoke).toHaveBeenNthCalledWith(2, 'account_profile');
+    });
+
+    it.each([
+        null,
+        {customerNo: '', nickname: '旧账号'},
+        {customerNo: '   ', nickname: '旧账号'},
+        {nickname: '缺失编号'},
+        {customerNo: 'CU1001'},
+        {customerNo: 1001, nickname: '异常编号'},
+        {customerNo: 'CU1001', nickname: 123},
+    ])('keeps the entry neutral for unconfirmed identity %j on navigation and remount', async identity => {
+        vi.mocked(invoke).mockReset().mockResolvedValue(identity);
+        const first = render(<AccountCenter activePage="home"/>);
+        await act(async () => undefined);
+        expect(screen.getByRole('button', {name: '账号'})).toBeInTheDocument();
+        first.rerender(<AccountCenter activePage="recent"/>);
+        first.rerender(<AccountCenter activePage="home"/>);
+        first.unmount();
+        render(<AccountCenter activePage="home"/>);
+        await act(async () => undefined);
+        expect(screen.getByRole('button', {name: '账号'})).toBeInTheDocument();
+        expect(vi.mocked(invoke).mock.calls).toEqual([['account_identity'], ['account_identity']]);
+    });
+
+    it('does not open a profile on identity failure, while an explicit keychain denial allows manual retry or local use', async () => {
+        vi.mocked(invoke).mockReset()
+            .mockRejectedValueOnce('synthetic identity detail')
+            .mockRejectedValueOnce('无法访问登录钥匙串，请检查 SmartReader 的钥匙串权限。')
+            .mockResolvedValueOnce(null);
+        render(<AccountCenter/>);
+        await act(async () => undefined);
+        expect(screen.getByRole('button', {name: '账号'})).toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledExactlyOnceWith('account_identity');
+        openAccount();
+        expect(await screen.findByRole('alert')).toHaveTextContent('无法访问登录钥匙串，请检查 SmartReader 的钥匙串权限。');
+        expect(screen.getByRole('button', {name: '继续使用'})).toBeEnabled();
+        expect(screen.getByRole('button', {name: '重试'})).toBeEnabled();
+        await act(async () => undefined);
+        expect(invoke).toHaveBeenCalledTimes(2);
+        fireEvent.click(screen.getByRole('button', {name: '重试'}));
+        expect(await screen.findByRole('button', {name: '在浏览器登录'})).toBeInTheDocument();
+        expect(invoke).toHaveBeenNthCalledWith(3, 'account_profile');
+    });
+
+    it('does not read the keychain twice on StrictMode setup and requires explicit retry after denial', async () => {
+        const keychainDenied = '无法访问登录钥匙串，请检查 SmartReader 的钥匙串权限。';
+        const saveFailed = '登录凭据已更新，但无法保存到钥匙串。请重试或退出本机登录。';
+        let profileAttempts = 0;
+        vi.mocked(invoke).mockReset().mockImplementation(async command => {
+            if (command === 'account_profile') {
+                profileAttempts += 1;
+                if (profileAttempts === 1) throw keychainDenied;
+                if (profileAttempts === 2) throw saveFailed;
+            }
+            return null;
+        });
+        render(<StrictMode><AccountCenter/></StrictMode>);
+        await act(async () => undefined);
+        expect(profileAttempts).toBe(0);
+        const trigger = openAccount();
+        expect(await screen.findByRole('alert')).toHaveTextContent(keychainDenied);
+        await act(async () => undefined);
+        expect(profileAttempts).toBe(1);
+        fireEvent.click(screen.getByRole('button', {name: '重试'}));
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(saveFailed));
+        expect(profileAttempts).toBe(2);
+        expect(screen.getByRole('button', {name: '退出本机登录'})).toBeEnabled();
+        fireEvent.click(screen.getByRole('button', {name: '继续使用'}));
+        await act(async () => undefined);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(profileAttempts).toBe(2);
+        expect(trigger).toHaveFocus();
+    });
+
+    it('cancels StrictMode profile setup when the dialog closes before the queued read', async () => {
+        vi.mocked(invoke).mockReset().mockResolvedValue(null);
+        render(<StrictMode><AccountCenter/></StrictMode>);
+        openAccount();
+        fireEvent.keyDown(screen.getByRole('dialog'), {key: 'Escape'});
+        await act(async () => undefined);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(vi.mocked(invoke).mock.calls.every(([command]) => command === 'account_identity')).toBe(true);
+    });
+
+    it('recovers a login whose refreshed credentials could not be saved by retrying the profile instead of browser authorization', async () => {
+        const saveFailed = '登录凭据已更新，但无法保存到钥匙串。请重试或退出本机登录。';
+        vi.mocked(invoke).mockResolvedValueOnce(null).mockRejectedValueOnce(saveFailed).mockResolvedValueOnce(profile);
+        render(<AccountCenter/>);
+        openAccount();
+        fireEvent.click(await screen.findByRole('button', {name: '在浏览器登录'}));
+        expect(await screen.findByRole('alert')).toHaveTextContent(saveFailed);
+        expect(screen.queryByRole('button', {name: '在浏览器登录'})).toBeNull();
+        expect(screen.getByRole('button', {name: '退出本机登录'})).toBeEnabled();
+        expect(screen.getByRole('button', {name: '继续使用'})).toBeEnabled();
+        fireEvent.click(screen.getByRole('button', {name: '重试'}));
+        expect(await screen.findByRole('button', {name: profile.nickname})).toBeInTheDocument();
+        expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
+            'account_identity', 'account_profile', 'account_login', 'account_profile',
+        ]);
+    });
+
+    it('masks unknown profile errors and lets the user close without initiating another profile read', async () => {
+        vi.mocked(invoke).mockRejectedValueOnce('synthetic private detail').mockResolvedValueOnce(null);
+        render(<AccountCenter/>);
+        openAccount();
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('读取账号失败，请重试。');
+        expect(alert).not.toHaveTextContent('synthetic private detail');
+        fireEvent.click(screen.getByRole('button', {name: '继续使用'}));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === 'account_profile')).toHaveLength(1);
+    });
+
+    it('keeps a known session name on remount without loading a profile', async () => {
+        vi.mocked(invoke).mockReset().mockResolvedValue({customerNo: profile.customerNo, nickname: profile.nickname});
+        const first = render(<AccountCenter/>);
+        expect(await screen.findByRole('button', {name: profile.nickname})).toBeInTheDocument();
+        first.unmount();
+        render(<AccountCenter/>);
+        expect(await screen.findByRole('button', {name: profile.nickname})).toBeInTheDocument();
+        expect(vi.mocked(invoke).mock.calls).toEqual([['account_identity'], ['account_identity']]);
+    });
+
+    it('drops a late initial identity after explicit sign-in', async () => {
+        let finishIdentity!: (value: unknown) => void;
+        const lateIdentity = new Promise(resolve => { finishIdentity = resolve; });
+        vi.mocked(invoke).mockReset().mockReturnValueOnce(lateIdentity).mockResolvedValueOnce(null).mockResolvedValueOnce(profile);
+        render(<AccountCenter/>);
+        openAccount();
+        fireEvent.click(await screen.findByRole('button', {name: '在浏览器登录'}));
+        expect(await screen.findByRole('button', {name: profile.nickname})).toBeInTheDocument();
+        await act(async () => finishIdentity({customerNo: 'OLD', nickname: '迟到身份'}));
+        expect(screen.getByRole('button', {name: profile.nickname})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: '迟到身份'})).toBeNull();
+        expect(invoke).toHaveBeenCalledTimes(3);
+    });
+
+    it('ignores a profile response that completes after the dialog has been closed', async () => {
+        let finishProfile!: (value: typeof profile) => void;
+        vi.mocked(invoke).mockReturnValueOnce(new Promise(resolve => { finishProfile = resolve; }));
+        render(<AccountCenter/>);
+        openAccount();
+        await waitFor(() => expect(invoke).toHaveBeenNthCalledWith(2, 'account_profile'));
+        fireEvent.keyDown(screen.getByRole('dialog'), {key: 'Escape'});
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await act(async () => finishProfile(profile));
+        expect(screen.getByRole('button', {name: '账号'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: profile.nickname})).toBeNull();
+        expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === 'account_profile')).toHaveLength(1);
+    });
+
+    it('does not initiate a cancellation recovery profile read after leaving the page', async () => {
+        let finishCancel!: (value: void) => void;
+        const lateCancel = new Promise<void>(resolve => { finishCancel = resolve; });
+        vi.mocked(invoke).mockResolvedValueOnce(null)
+            .mockImplementationOnce(() => new Promise(() => {}))
+            .mockReturnValueOnce(lateCancel);
+        const view = render(<AccountCenter activePage="home"/>);
+        openAccount();
+        fireEvent.click(await screen.findByRole('button', {name: '在浏览器登录'}));
+        fireEvent.click(screen.getByRole('button', {name: '取消登录'}));
+        expect(invoke).toHaveBeenNthCalledWith(4, 'account_cancel_login');
+        view.rerender(<AccountCenter activePage="recent"/>);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await act(async () => finishCancel(undefined));
+        expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === 'account_profile')).toHaveLength(1);
+        expect(screen.getByRole('button', {name: '账号'})).toBeInTheDocument();
     });
 
     it('validates both password fields, sets a first password and clears the form', async () => {

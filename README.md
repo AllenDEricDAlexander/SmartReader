@@ -163,7 +163,7 @@ SmartReader stores runtime configuration locally inside the application—no `.e
 | **Semantic Search** | Embedding Model & Base URL | For vector RAG | Falls back to FTS5 | Reuses the chat Base URL and key by default, or accepts a dedicated Embedding Base URL (including full `/embeddings` endpoints) and key. Use **Verify Embedding Model** to confirm access and vector dimension. |
 | **Vector Backend** | Local HNSW vs. Milvus REST v2 | No | Local Rust HNSW | Cloud vector mode connects to a user-provided Milvus REST v2 URL with a session-only token (`smartreader_knowledge_<dim>` collections), uploading only vectors, chunk IDs, and fingerprints—never raw paper text or encrypted papers. |
 | **Storage Location** | Custom Library Folder | No | OS Tauri AppData | **Settings → Cache → Choose Folder** migrates `smartreader.sqlite3` and tracked disk caches online after verification, recording the target path in `storage-location.json`. |
-| **Account (Optional)** | Browser Sign-In | No | Signed out | Optional 5-minute browser sign-in flow for profile/device management. Never uploads, syncs, or switches your local SQLite library. Refresh tokens use macOS Keychain on macOS and process memory on Windows/Linux. |
+| **Account (Optional)** | Browser Sign-In | No | Restore on demand | Startup and local reading do not access the account Keychain item. Open **Account** in the sidebar to restore your session and view your profile or devices. Refresh tokens stay in macOS Keychain or process memory on Windows/Linux. Signing in never uploads, syncs or switches your local library. |
 
 ### Development and QA Environment Variables
 
@@ -174,6 +174,8 @@ SmartReader stores runtime configuration locally inside the application—no `.e
 | `TAURI_ENV_DEBUG` | Unset | `vite.config.ts` | Disables minification and enables sourcemaps during debug Tauri builds |
 
 ## Usage
+
+After reinstalling or upgrading, you can start reading immediately. The sidebar shows **Account** until your identity is confirmed for this run, then shows your nickname. macOS may ask for Keychain access when you open Account, sign in, refresh your credentials or sign out. If you decline, you can keep reading and retry from Account later. Browser authorization expires after five minutes. The test service requires an internal connection and a trusted certificate.
 
 ### 1. PDF Library, Custom Outlines, Comparison, and Notes Export
 

@@ -120,12 +120,13 @@ describe('HomeSidebar', () => {
         vi.mocked(invoke).mockClear().mockResolvedValue(null);
         try {
             renderSidebar();
-            const account = screen.getByRole('button', {name: '登录'});
+            const account = screen.getByRole('button', {name: '账号'});
             expect(account).toBeInTheDocument();
             expect(account).toHaveAttribute('aria-haspopup', 'dialog');
-            expect(invoke).toHaveBeenCalledWith('account_identity');
+            expect(invoke).toHaveBeenCalledExactlyOnceWith('account_identity');
             fireEvent.click(account);
             expect(await screen.findByRole('button', {name: '在浏览器登录'})).toBeInTheDocument();
+            expect(invoke).toHaveBeenNthCalledWith(2, 'account_profile');
         } finally {
             vi.mocked(isTauriRuntimeAvailable).mockReturnValue(false);
         }
