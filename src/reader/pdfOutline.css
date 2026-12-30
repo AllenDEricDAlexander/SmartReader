@@ -40,6 +40,142 @@
     font-size: 12px;
 }
 
+.outline-search {
+    padding: 10px 10px 0;
+}
+
+.outline-search-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-inline: 8px 3px;
+    border: 1px solid var(--sr-border);
+    border-radius: var(--sr-radius-sm);
+    background: var(--sr-surface);
+    color: var(--sr-text-muted);
+}
+
+.outline-search-field:focus-within {
+    border-color: var(--sr-primary);
+}
+
+.outline-search-field > svg {
+    flex: none;
+}
+
+.outline-search-field input {
+    min-width: 0;
+    width: 100%;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--sr-text);
+    font-size: 13px;
+}
+
+.outline-search-field input::-webkit-search-cancel-button {
+    display: none;
+}
+
+.outline-search-field input::placeholder {
+    color: var(--sr-text-muted);
+}
+
+.outline-search-field input:focus-visible {
+    outline-offset: 0;
+}
+
+.outline-search-field .toolbar-icon-button {
+    flex: none;
+    width: 28px;
+    min-height: 28px;
+}
+
+.outline-search > p {
+    margin: 5px 2px 0;
+    color: var(--sr-text-muted);
+    font-size: 11px;
+    line-height: 1.6;
+}
+
+.outline-search > p span {
+    display: block;
+}
+
+.outline-search-results {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.outline-search-results li + li {
+    margin-top: 4px;
+}
+
+.outline-search-target {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 8px;
+    border-color: transparent;
+    background: transparent;
+    text-align: left;
+}
+
+.outline-search-target[aria-current="page"] {
+    border-color: var(--sr-primary-border);
+    background: var(--sr-primary-soft);
+    color: var(--sr-primary-text);
+}
+
+.outline-search-target:disabled {
+    opacity: 1;
+    color: var(--sr-text-muted);
+}
+
+.outline-search-copy {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.outline-search-copy strong {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.5;
+}
+
+.outline-search-copy small,
+.outline-search-page,
+.outline-search-unavailable {
+    color: var(--sr-text-muted);
+    font-size: 11px;
+    line-height: 1.6;
+}
+
+.outline-search-page {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+}
+
+.outline-search-unavailable {
+    margin: 0 8px 6px;
+}
+
+.outline-search-empty {
+    padding: 16px 8px;
+    color: var(--sr-text-muted);
+    font-size: 13px;
+    line-height: 1.7;
+    text-align: center;
+}
+
+.outline-search-empty p {
+    margin: 0 0 8px;
+}
+
 .pdf-outline-document button,
 .outline-page button {
     color: var(--sr-primary-text);

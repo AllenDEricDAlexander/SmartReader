@@ -23,6 +23,7 @@ export type GlobalSearchResult = {
     page: number | null;
     query?: string;
     missing?: boolean;
+    matchText?: string;
 };
 
 type BuildGlobalSearchResultsInput = {
@@ -93,7 +94,7 @@ function buildFileResults(
                 path: document.path,
                 lastPage: document.lastPage,
                 progress: document.progress,
-                missing: false,
+                missing: document.missing,
             });
         }
     }
@@ -140,6 +141,11 @@ function buildBookmarkResults(
             path: bookmark.documentPath,
             page: bookmark.page,
             missing: bookmark.documentMissing,
+            matchText: findMatchContext(
+                normalizedQuery,
+                [bookmark.note ?? '', bookmark.documentPath ?? ''],
+                [bookmark.title, bookmark.documentDisplayName ?? ''],
+            ),
         }));
 }
 
@@ -167,6 +173,11 @@ function buildAnnotationResults(
             path: annotation.documentPath,
             page: annotation.page,
             missing: annotation.documentMissing,
+            matchText: findMatchContext(
+                normalizedQuery,
+                [annotation.text && annotation.quote ? annotation.quote : '', annotation.documentPath ?? ''],
+                [annotation.text || annotation.quote || '', annotation.documentDisplayName ?? ''],
+            ),
         }));
 }
 
@@ -195,6 +206,21 @@ function buildFullTextResult(
 
 function matchesAny(normalizedQuery: string, values: string[]): boolean {
     return values.some((value) => normalizeQuery(value).includes(normalizedQuery));
+}
+
+function findMatchContext(normalizedQuery: string, values: string[], visibleValues: string[]): string | undefined {
+    if (matchesAny(normalizedQuery, visibleValues)) {
+        return undefined;
+    }
+    const value = values.find((candidate) => normalizeQuery(candidate).includes(normalizedQuery));
+    if (!value) {
+        return undefined;
+    }
+
+    const matchIndex = value.toLowerCase().indexOf(normalizedQuery);
+    const start = Math.max(0, matchIndex - 32);
+    const end = Math.min(value.length, matchIndex + normalizedQuery.length + 64);
+    return `${start > 0 ? '…' : ''}${value.slice(start, end)}${end < value.length ? '…' : ''}`;
 }
 
 function normalizeQuery(value: string): string {

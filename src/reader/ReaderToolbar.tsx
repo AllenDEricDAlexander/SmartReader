@@ -92,6 +92,9 @@ export function ReaderToolbar({
             : searchState.error ? '查找失败'
                 : hasMatches ? `${searchState.currentIndex} / ${searchState.matches.length}` : '无匹配';
     const targetPage = Number(pageInput);
+    const validPage = /^\d+$/.test(pageInput) && Number.isSafeInteger(targetPage) && targetPage > 0
+        && (!totalPages || targetPage <= totalPages);
+    const canJump = activeSession && validPage && targetPage !== activeSession.page;
 
     return (
         <section className="reader-toolbar" aria-label="阅读工具栏">
@@ -199,19 +202,33 @@ export function ReaderToolbar({
                         aria-label="Page number"
                         className="page-input"
                         inputMode="numeric"
+                        aria-invalid={pageInput !== '' && !validPage}
+                        title={totalPages ? `请输入 1 至 ${totalPages} 的页码` : '请输入正整数页码'}
                         value={pageInput}
+                        onMouseDown={(event) => {
+                            // WebKit otherwise puts the caret back under the pointer after focus.
+                            if (event.button !== 0 || event.currentTarget === document.activeElement) return;
+                            event.preventDefault();
+                            event.currentTarget.focus();
+                        }}
+                        onFocus={(event) => event.currentTarget.select()}
+                        onBlur={() => {
+                            if (!validPage && activeSession) onPageInputChange(String(activeSession.page));
+                        }}
                         onChange={(event) => onPageInputChange(event.target.value)}
                         onKeyDown={(event) => {
-                            if (event.key === 'Enter') {
+                            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                            if (event.key === 'Enter' && canJump) {
                                 event.preventDefault();
                                 onJumpToPage();
+                                event.currentTarget.select();
                             }
                         }}
                     />
                     <span className="toolbar-page-total" aria-hidden="true">
             / {totalPages ?? '—'}
           </span>
-                    {activeSession && Number.isSafeInteger(targetPage) && targetPage > 0 && targetPage !== activeSession.page ? (
+                    {canJump ? (
                         <button type="button" className="toolbar-text-button" onClick={onJumpToPage} aria-label="Go to page">
                             跳转
                         </button>

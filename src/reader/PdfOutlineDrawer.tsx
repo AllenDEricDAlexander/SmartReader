@@ -1,9 +1,10 @@
-import {ChevronDown, ChevronRight, ChevronsDown, ChevronsUp, FileText, ListTree, PencilLine, Plus} from 'lucide-react';
-import {useEffect, useMemo, useState} from 'react';
+import {ChevronDown, ChevronRight, ChevronsDown, ChevronsUp, FileText, ListTree, PencilLine, Plus, Search, X} from 'lucide-react';
+import {type KeyboardEvent, useEffect, useMemo, useRef, useState} from 'react';
 import type {ViewerOutlineItem} from '../viewer/viewerTypes';
 import {ReaderDrawer} from './ReaderDrawer';
 import type {ReaderOutline} from './hooks/useReaderOutline';
 import {startOutlineDraft} from './outlineEditing';
+import {canJumpToOutlineItem, findOutlineMatches} from './outlineSearch';
 import {PdfOutlineEditor} from './PdfOutlineEditor';
 import './pdfOutline.css';
 
@@ -67,6 +68,17 @@ export function PdfOutlineDrawer({
         ? chapterPath(items, (_, index) => index === savedIndex) : [], [items, savedIndex]);
     const [picked, setPicked] = useState<ViewerOutlineItem>();
     const [expanded, setExpanded] = useState(() => new Set(items?.filter((item) => item.children.length > 0).map((item) => item.id)));
+    const [query, setQuery] = useState('');
+    const searchInput = useRef<HTMLInputElement>(null);
+    const composing = useRef(false);
+    const resultButtons = useRef(new Map<ViewerOutlineItem, HTMLButtonElement>());
+    const matches = useMemo(() => findOutlineMatches(items ?? [], query), [items, query]);
+    const availableMatches = matches.filter(({item}) => canJumpToOutlineItem(item, pageCount));
+    const searching = query.trim().length > 0;
+    useEffect(() => {
+        setQuery('');
+        composing.current = false;
+    }, [items, documentTitle]);
     useEffect(() => {
         setPicked(savedPath.at(-1));
         const initial = new Set(items?.filter(item => item.children.length > 0).map(item => item.id));
@@ -103,20 +115,45 @@ export function PdfOutlineDrawer({
         saved: savedPath.at(-1),
     };
     const jump = (item: ViewerOutlineItem) => {
-        if (item.page === null) return;
+        if (!canJumpToOutlineItem(item, pageCount) || item.page === null) return;
         setPicked(item);
         onJumpToPage(item.page);
+    };
+    const clearSearch = () => {
+        setQuery('');
+        searchInput.current?.focus();
+    };
+    const focusResult = (index: number) => {
+        const item = availableMatches[index]?.item;
+        if (!item) return;
+        const button = resultButtons.current.get(item);
+        button?.focus();
+        revealChapter(button ?? null);
+    };
+    const resultKeyDown = (event: KeyboardEvent<HTMLButtonElement>, item: ViewerOutlineItem) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        const index = availableMatches.findIndex(match => match.item === item);
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            jump(item);
+        } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault();
+            const last = availableMatches.length - 1;
+            focusResult(event.key === 'Home' ? 0 : event.key === 'End' ? last :
+                event.key === 'ArrowDown' ? (index + 1) % availableMatches.length :
+                    (index - 1 + availableMatches.length) % availableMatches.length);
+        }
     };
     const canEdit = Boolean(outline && !outline.loadFailed && pageCount && items);
     const edit = () => outline?.edit(startOutlineDraft(items ?? [], currentPage, selection.current));
     const hasBranches = Boolean(items?.some((item) => item.children.length > 0)) && !error;
     const actions = <div className="pdf-outline-actions" role="group" aria-label="目录展开控制">
         <button type="button" className="toolbar-icon-button" title="全部展开" aria-label="全部展开"
-                disabled={!hasBranches} onClick={() => setBranches(items ?? [], true)}>
+                disabled={!hasBranches || searching} onClick={() => setBranches(items ?? [], true)}>
             <ChevronsDown size={16}/>
         </button>
         <button type="button" className="toolbar-icon-button" title="全部折叠" aria-label="全部折叠"
-                disabled={!hasBranches} onClick={() => setBranches(items ?? [], false)}>
+                disabled={!hasBranches || searching} onClick={() => setBranches(items ?? [], false)}>
             <ChevronsUp size={16}/>
         </button>
     </div>;
@@ -131,6 +168,36 @@ export function PdfOutlineDrawer({
                 </button>
             ) : null}
         </div>
+        {items?.length && !error ? <div className="outline-search" role="search" aria-label="目录查找">
+            <div className="outline-search-field">
+                <Search size={15} aria-hidden="true"/>
+                <input ref={searchInput} type="search" aria-label="查找目录" placeholder="查找章节标题"
+                       aria-describedby="outline-search-hint" aria-controls={searching ? 'outline-search-results' : undefined}
+                       value={query} onChange={event => setQuery(event.target.value)}
+                       onCompositionStart={() => { composing.current = true; }}
+                       onCompositionEnd={() => { composing.current = false; }}
+                       onKeyDown={event => {
+                           if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+                               if (event.key === 'Escape') event.stopPropagation();
+                               return;
+                           }
+                           if (!searching || !availableMatches.length) return;
+                           if (event.key === 'Enter') {
+                               event.preventDefault();
+                               jump(availableMatches[0].item);
+                           } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                               event.preventDefault();
+                               focusResult(event.key === 'ArrowDown' ? 0 : availableMatches.length - 1);
+                           }
+                       }}/>
+                {query && <button type="button" className="toolbar-icon-button" aria-label="清空目录查找"
+                                  title="清空目录查找" onClick={clearSearch}><X size={14} aria-hidden="true"/></button>}
+            </div>
+            <p id="outline-search-hint" role={searching ? 'status' : undefined}>
+                {searching ? `${matches.length} 个匹配，${availableMatches.length} 个可跳转` : '按标题查找任意层级章节'}
+                {searching && availableMatches.length > 0 && <span>Enter 跳转 · ↑↓ 选择</span>}
+            </p>
+        </div> : null}
         <section className="pdf-outline-panel" aria-label="目录内容">
             {outline?.loadFailed && <div className="outline-load-error" role="alert">
                 自定义目录读取失败，暂时显示内置目录。
@@ -141,7 +208,38 @@ export function PdfOutlineDrawer({
                     : items.length === 0 ? <p className="muted-copy">
                         {outline?.custom ? '自定义目录已清空。' : '此 PDF 没有内置目录。'}
                     </p>
-                        : <nav aria-label="章节导航">
+                        : searching ? <nav id="outline-search-results" aria-label="目录查找结果">
+                            {matches.length ? <ol className="outline-search-results">
+                                {matches.map(({item, ancestors}, index) => {
+                                    const available = canJumpToOutlineItem(item, pageCount);
+                                    const context = ancestors.map(ancestor => ancestor.title).join(' › ') || '顶层章节';
+                                    const contextId = `outline-search-context-${index}`;
+                                    const unavailableId = `outline-search-unavailable-${index}`;
+                                    return <li key={item.id}>
+                                        <button type="button" className="outline-search-target" disabled={!available}
+                                                aria-label={item.page === null ? item.title : `${item.title}，第 ${item.page} 页`}
+                                                aria-describedby={available ? contextId : `${contextId} ${unavailableId}`}
+                                                aria-current={item === selection.current ? 'page' : undefined}
+                                                title={`${context} › ${item.title}`}
+                                                ref={button => {
+                                                    if (button) resultButtons.current.set(item, button);
+                                                    else resultButtons.current.delete(item);
+                                                }}
+                                                onClick={() => jump(item)} onKeyDown={event => resultKeyDown(event, item)}>
+                                            <span className="outline-search-copy"><strong>{item.title}</strong>
+                                                <small id={contextId}>{context}</small></span>
+                                            <span className="outline-search-page">{item.page ?? '—'}</span>
+                                        </button>
+                                        {!available && <p id={unavailableId} className="outline-search-unavailable">
+                                            {item.page === null ? '此目录项没有目标页' : '超出文档页数，请编辑目录校正页码'}
+                                        </p>}
+                                    </li>;
+                                })}
+                            </ol> : <div className="outline-search-empty">
+                                <p>没有匹配的章节，试试其他标题关键词。</p>
+                                <button type="button" className="toolbar-text-button" onClick={clearSearch}>显示完整目录</button>
+                            </div>}
+                        </nav> : <nav aria-label="章节导航">
                             <ul className="pdf-outline-list">
                                 {items.map((item) => <OutlineItem key={item.id} item={item} selection={selection}
                                                                   pageCount={pageCount} onJump={jump}
@@ -166,7 +264,7 @@ function OutlineItem({item, selection, pageCount, onJump, expanded, onToggle, on
 }) {
     const isExpanded = expanded.has(item.id);
     const hasChildren = item.children.length > 0;
-    const outOfRange = item.page !== null && pageCount != null && item.page > pageCount;
+    const outOfRange = item.page !== null && !canJumpToOutlineItem(item, pageCount);
     return <li>
         <div className="pdf-outline-row">
             {hasChildren ? <button type="button" className="pdf-outline-toggle"
