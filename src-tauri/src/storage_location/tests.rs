@@ -3,6 +3,18 @@ use crate::sql_params;
 use serde_json::json;
 use tempfile::tempdir;
 
+#[tokio::test]
+async fn database_and_backup_share_sqlite_with_wal_fixes() {
+    // Catch accidental reversion to the 3.51.1 bundled build without relying
+    // on two connections hitting the open/close deadlock during a test run.
+    let rb = db::open_memory().await;
+    let version = sql::scalar::<String>(&rb, "SELECT sqlite_version()", vec![])
+        .await
+        .unwrap();
+    assert_eq!(version, rusqlite::version());
+    assert!(rusqlite::version_number() >= 3_051_003, "SQLite {version}");
+}
+
 async fn seed(state: &DatabaseState, original: &Path) {
     let active = state.active.read().await;
     let rb = &active.rb;

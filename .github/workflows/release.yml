@@ -236,10 +236,12 @@ jobs:
           cp "${debs[0]}" "release-assets/SmartReader_${TAG}_linux_amd64.deb"
           cp "${rpms[0]}" "release-assets/SmartReader_${TAG}_linux_x86_64.rpm"
 
-      - name: Test native file handling
+      - name: Test native file handling, database version and updater
         if: matrix.rust_target == matrix.expected_host
         run: |
-          cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib -- file_commands::tests notes_export::tests manuscript_files::tests
+          cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib -- \
+            file_commands::tests notes_export::tests manuscript_files::tests \
+            storage_location::tests::database_and_backup_share_sqlite_with_wal_fixes updates::
 
       - name: Record asset digests
         run: |
