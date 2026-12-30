@@ -198,7 +198,7 @@ describe('SettingsWorkspace', () => {
         expect(screen.queryByLabelText('未保存的设置')).not.toBeInTheDocument();
     });
 
-    it.each(['cache', 'desktop', 'about'] as const)(
+    it.each(['cache', 'desktop'] as const)(
         'hides preference actions in the %s section while keeping the draft',
         (section) => {
             const {props, rerender} = renderSettingsWorkspace('appearance');
@@ -348,6 +348,77 @@ describe('SettingsWorkspace', () => {
             '当前版本暂未接入自动检查更新。',
         );
         expect(props.onSave).not.toHaveBeenCalled();
+    });
+
+    it('saves the startup update switch explicitly and keeps manual checks available when disabled', async () => {
+        const {props, rerender} = renderSettingsWorkspace('about');
+        const updates = within(screen.getByRole('region', {name: '软件更新'}));
+        const toggle = updates.getByRole('checkbox', {name: '启动时自动检查更新'});
+        expect(toggle).toBeChecked();
+        expect(toggle).toHaveAccessibleDescription('应用启动时从 GitHub 检查最新版本，发现新版仅提示，不自动下载。');
+        fireEvent.click(updates.getByText('启动时自动检查更新'));
+        expect(toggle).not.toBeChecked();
+        expect(updates.getByRole('button', {name: '检查更新'})).toBeEnabled();
+        expect(props.onSave).not.toHaveBeenCalled();
+
+        const saved = {...defaultReaderPreferences, checkUpdatesOnStartup: false};
+        fireEvent.click(screen.getByRole('button', {name: '保存设置'}));
+        await waitFor(() => expect(props.onSave).toHaveBeenCalledWith(saved));
+        rerender(<SettingsWorkspace {...props} preferences={saved}/>);
+        await waitFor(() => expect(screen.queryByLabelText('未保存的设置')).not.toBeInTheDocument());
+        expect(toggle).not.toBeChecked();
+        fireEvent.click(updates.getByRole('button', {name: '检查更新'}));
+        expect(updates.getByRole('status')).toHaveTextContent('当前版本暂未接入自动检查更新。');
+        expect(props.onSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('discards a cancelled startup update draft', () => {
+        const {props} = renderSettingsWorkspace('about');
+        const toggle = screen.getByRole('checkbox', {name: '启动时自动检查更新'});
+        fireEvent.click(toggle);
+        expect(toggle).not.toBeChecked();
+        fireEvent.click(screen.getByRole('button', {name: '取消'}));
+        expect(props.onClose).toHaveBeenCalledOnce();
+        expect(props.onSave).not.toHaveBeenCalled();
+        expect(toggle).toBeChecked();
+    });
+
+    it('restores the startup update default while preserving other saved preferences', async () => {
+        const {props, rerender} = renderSettingsWorkspace('about');
+        rerender(<SettingsWorkspace {...props} preferences={{
+            ...defaultReaderPreferences, theme: 'dark', checkUpdatesOnStartup: false,
+        }}/>);
+        const toggle = screen.getByRole('checkbox', {name: '启动时自动检查更新'});
+        expect(toggle).not.toBeChecked();
+        fireEvent.click(screen.getByRole('button', {name: '恢复默认'}));
+        expect(toggle).toBeChecked();
+        fireEvent.click(screen.getByRole('button', {name: '保存设置'}));
+        await waitFor(() => expect(props.onSave).toHaveBeenCalledWith({
+            ...defaultReaderPreferences, theme: 'dark', checkUpdatesOnStartup: true,
+        }));
+    });
+
+    it('retains a newer startup update edit during a pending save and merges external preferences', async () => {
+        let complete!: () => void;
+        const pending = new Promise<void>((resolve) => { complete = resolve; });
+        const {props, rerender} = renderSettingsWorkspace('about');
+        props.onSave.mockReturnValueOnce(pending);
+        const toggle = screen.getByRole('checkbox', {name: '启动时自动检查更新'});
+        fireEvent.click(toggle);
+        fireEvent.click(screen.getByRole('button', {name: '保存设置'}));
+        expect(props.onSave).toHaveBeenCalledWith({...defaultReaderPreferences, checkUpdatesOnStartup: false});
+        expect(screen.getByRole('button', {name: '保存设置'})).toBeDisabled();
+        fireEvent.click(toggle);
+        const external = {...defaultReaderPreferences, checkUpdatesOnStartup: false, theme: 'dark' as const};
+        rerender(<SettingsWorkspace {...props} preferences={external}/>);
+        await act(async () => {
+            complete();
+            await pending;
+        });
+        expect(toggle).toBeChecked();
+        expect(screen.getByLabelText('未保存的设置')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: '保存设置'}));
+        await waitFor(() => expect(props.onSave).toHaveBeenLastCalledWith({...external, checkUpdatesOnStartup: true}));
     });
 
     it('saves the home welcome preference only after saving settings', async () => {

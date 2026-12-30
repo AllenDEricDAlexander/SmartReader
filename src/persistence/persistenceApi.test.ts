@@ -184,6 +184,7 @@ describe('persistenceApi', () => {
             homeDesktopIntegrationEnabled: false,
             homeZoom: 1.5,
             homeRecentViewMode: 'cards' as const,
+            checkUpdatesOnStartup: false,
             sessionRestoreEnabled: true,
             restoreScope: 'all' as const,
             defaultZoomMode: 'fit-width' as const,
@@ -213,7 +214,8 @@ describe('persistenceApi', () => {
         };
 
         await api.savePreferences(preferences);
-        await api.loadPreferences();
+        invoke.mockResolvedValueOnce(preferences);
+        await expect(api.loadPreferences()).resolves.toEqual(preferences);
 
         expect(invoke).toHaveBeenCalledWith('save_preferences', {preferences});
         expect(invoke).toHaveBeenCalledWith('load_preferences');

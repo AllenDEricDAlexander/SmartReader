@@ -9,6 +9,7 @@ export const defaultReaderPreferences: ReaderPreferences = {
     homeDesktopIntegrationEnabled: true,
     homeZoom: 1.25,
     homeRecentViewMode: 'list',
+    checkUpdatesOnStartup: true,
     sessionRestoreEnabled: true,
     restoreScope: 'all',
     defaultZoomMode: 'fit-width',
@@ -62,6 +63,9 @@ export function mergeReaderPreferences(
         homeRecentViewMode: stored?.homeRecentViewMode === 'list' || stored?.homeRecentViewMode === 'cards'
             ? stored.homeRecentViewMode
             : defaultReaderPreferences.homeRecentViewMode,
+        checkUpdatesOnStartup: typeof stored?.checkUpdatesOnStartup === 'boolean'
+            ? stored.checkUpdatesOnStartup
+            : defaultReaderPreferences.checkUpdatesOnStartup,
         shortcuts: {
             ...defaultReaderPreferences.shortcuts,
             ...(stored?.shortcuts ?? {}),

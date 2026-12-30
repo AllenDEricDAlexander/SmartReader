@@ -32,4 +32,11 @@ describe('startup preferences', () => {
             error: '设置加载失败，暂时无法切换主题：database unavailable',
         });
     });
+
+    it('loads the saved startup update setting before initialization', async () => {
+        const loadPreferences = vi.fn().mockResolvedValueOnce({theme: 'dark'})
+            .mockResolvedValueOnce({...defaultReaderPreferences, checkUpdatesOnStartup: false});
+        expect((await loadStartupPreferences({loadPreferences})).preferences.checkUpdatesOnStartup).toBe(true);
+        expect((await loadStartupPreferences({loadPreferences})).preferences.checkUpdatesOnStartup).toBe(false);
+    });
 });

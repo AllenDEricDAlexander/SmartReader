@@ -141,7 +141,7 @@ const navigationGroups: Array<{
             {
                 id: 'about',
                 label: '版本信息',
-                keywords: 'about version update 版本 更新 关于',
+                keywords: 'about version update startup automatic github 版本 更新 关于 启动时自动检查更新',
                 Icon: Info,
             },
         ],
@@ -151,6 +151,7 @@ const preferenceSections: SettingsSection[] = [
     'appearance',
     'shortcuts',
     'restore',
+    'about',
 ];
 
 type PreferenceField = Exclude<keyof ReaderPreferences, 'shortcuts'>;
@@ -337,6 +338,11 @@ export function SettingsWorkspace({
                 ...current,
                 shortcuts: {...defaults.shortcuts},
             });
+        if (activeSection === 'about')
+            updateDraftPreferences({
+                ...current,
+                checkUpdatesOnStartup: defaults.checkUpdatesOnStartup,
+            });
     };
 
     const handleSettingsKey = (event: KeyboardEvent) => {
@@ -506,7 +512,11 @@ export function SettingsWorkspace({
                 <div ref={contentRef} className="settings-content">
                     <div className="settings-content-column">
                         {activeSection === 'about' ? (
-                            <AboutSettings appVersion={appVersion}/>
+                            <AboutSettings
+                                appVersion={appVersion}
+                                preferences={draftPreferences}
+                                onChange={updateDraftPreferences}
+                            />
                         ) : null}
                         {activeSection === 'appearance' ? (
                             <AppearanceSettings

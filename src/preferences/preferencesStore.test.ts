@@ -25,6 +25,18 @@ describe('preferencesStore', () => {
         expect(mergeReaderPreferences({restoreScope: 'active'}).restoreScope).toBe('active');
     });
 
+    it('enables startup update checks by default, preserves a saved false, and rejects invalid values', () => {
+        expect(defaultReaderPreferences.checkUpdatesOnStartup).toBe(true);
+        expect(mergeReaderPreferences(null).checkUpdatesOnStartup).toBe(true);
+        expect(mergeReaderPreferences({theme: 'dark'}).checkUpdatesOnStartup).toBe(true);
+        expect(mergeReaderPreferences({checkUpdatesOnStartup: false}).checkUpdatesOnStartup).toBe(false);
+        expect(mergeReaderPreferences({checkUpdatesOnStartup: true}).checkUpdatesOnStartup).toBe(true);
+        for (const invalid of [null, 'false', 0, {}, []]) {
+            expect(mergeReaderPreferences(JSON.parse(JSON.stringify({checkUpdatesOnStartup: invalid})))
+                .checkUpdatesOnStartup).toBe(true);
+        }
+    });
+
     it('defaults home display preferences for older settings and preserves saved choices', () => {
         expect(mergeReaderPreferences(null)).toMatchObject({
             homeWelcomeEnabled: true,

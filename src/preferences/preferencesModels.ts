@@ -12,6 +12,7 @@ export type ReaderPreferences = {
     homeDesktopIntegrationEnabled: boolean;
     homeZoom: number;
     homeRecentViewMode: HomeRecentViewMode;
+    checkUpdatesOnStartup: boolean;
     sessionRestoreEnabled: boolean;
     restoreScope: SessionRestoreScope;
     defaultZoomMode: DefaultZoomMode;
