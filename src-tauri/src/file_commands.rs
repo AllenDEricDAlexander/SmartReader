@@ -1,8 +1,20 @@
 use serde::Serialize;
-use std::fs;
-use std::path::Path;
-use std::process::{Command, Stdio};
-use time::OffsetDateTime;
+
+mod desktop_io;
+mod pdf_io;
+
+#[cfg(test)]
+use desktop_io::{
+    file_manager_show_items_command, list_desktop_pdfs, resolve_dropped_pdf_paths,
+    reveal_file_command,
+};
+#[cfg(test)]
+use pdf_io::validate_pdf_header;
+#[cfg(test)]
+use std::{fs, path::Path};
+
+#[cfg(test)]
+mod io_tests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FileCommandError {
@@ -12,6 +24,10 @@ pub enum FileCommandError {
     NotAFile,
     #[error("file is not a PDF")]
     InvalidPdf,
+    #[error("PDF file exceeds the 128 MiB limit")]
+    TooLarge,
+    #[error("desktop file operation could not complete")]
+    Task,
     #[error("path is not a directory")]
     NotADirectory,
     #[error("folder import supports at most 2000 PDFs and 20 directory levels")]
@@ -31,101 +47,6 @@ impl serde::Serialize for FileCommandError {
     {
         serializer.serialize_str(&self.to_string())
     }
-}
-
-#[tauri::command]
-pub async fn reveal_desktop_file(path: String) -> Result<(), FileCommandError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut command = reveal_file_command(Path::new(&path))?;
-        #[cfg(target_os = "windows")]
-        {
-            // Explorer may keep running after opening its window.
-            command
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|error| FileCommandError::Reveal(error.to_string()))?;
-            Ok(())
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let output = command
-                .output()
-                .map_err(|error| FileCommandError::Reveal(error.to_string()))?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                Err(FileCommandError::Reveal(if detail.is_empty() {
-                    output.status.to_string()
-                } else {
-                    detail
-                }))
-            }
-        }
-    })
-        .await
-        .map_err(|error| FileCommandError::Reveal(error.to_string()))?
-}
-
-fn reveal_file_command(path: &Path) -> Result<Command, FileCommandError> {
-    if !path.is_absolute() {
-        return Err(FileCommandError::InvalidRevealPath);
-    }
-    let metadata = fs::metadata(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => FileCommandError::Missing,
-        _ => FileCommandError::Io(error),
-    })?;
-    if !metadata.is_file() {
-        return Err(FileCommandError::NotAFile);
-    }
-
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = Command::new("/usr/bin/open");
-        command.arg("-R").arg(path);
-        command
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = Command::new("explorer.exe");
-        command.arg("/select,").arg(path);
-        command
-    };
-    #[cfg(target_os = "linux")]
-    let mut command = file_manager_show_items_command(path)?;
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    return Err(FileCommandError::Reveal("当前系统不支持文件定位".into()));
-
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-    {
-        command.stdin(Stdio::null());
-        Ok(command)
-    }
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn file_manager_show_items_command(path: &Path) -> Result<Command, FileCommandError> {
-    let uri =
-        reqwest::Url::from_file_path(path).map_err(|_| FileCommandError::InvalidRevealPath)?;
-    let items = serde_json::to_string(&[uri.as_str()])
-        .map_err(|error| FileCommandError::Reveal(error.to_string()))?;
-    let mut command = Command::new("gdbus");
-    command.args([
-        "call",
-        "--session",
-        "--timeout",
-        "5",
-        "--dest",
-        "org.freedesktop.FileManager1",
-        "--object-path",
-        "/org/freedesktop/FileManager1",
-        "--method",
-        "org.freedesktop.FileManager1.ShowItems",
-        &items,
-        "''",
-    ]);
-    Ok(command)
 }
 
 /// Everything about a local PDF except its contents.
@@ -150,118 +71,6 @@ pub struct CachedPdfFile {
     pub bytes: Vec<u8>,
 }
 
-/// Describes a local PDF without reading it. Only the header is inspected, so
-/// this stays cheap enough to use as a freshness check before deciding whether
-/// cached bytes can be reused.
-#[tauri::command]
-pub fn stat_desktop_pdf(path: String) -> Result<DesktopPdfMetadata, FileCommandError> {
-    let path_ref = Path::new(&path);
-
-    if !path_ref.exists() {
-        return Err(FileCommandError::Missing);
-    }
-
-    if !path_ref.is_file() {
-        return Err(FileCommandError::NotAFile);
-    }
-
-    validate_pdf_header(path_ref)?;
-
-    let metadata = fs::metadata(path_ref)?;
-    let modified_at = metadata.modified().ok().and_then(|modified| {
-        OffsetDateTime::from(modified)
-            .format(&time::format_description::well_known::Rfc3339)
-            .ok()
-    });
-
-    Ok(DesktopPdfMetadata {
-        path: path_ref.to_string_lossy().to_string(),
-        name: path_ref
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("Untitled.pdf")
-            .to_string(),
-        file_size: metadata.len(),
-        modified_at,
-    })
-}
-
-/// Returns the raw PDF as a binary IPC payload rather than JSON.
-#[tauri::command]
-pub fn read_desktop_pdf_bytes(path: String) -> Result<tauri::ipc::Response, FileCommandError> {
-    let path_ref = Path::new(&path);
-
-    if !path_ref.exists() {
-        return Err(FileCommandError::Missing);
-    }
-
-    if !path_ref.is_file() {
-        return Err(FileCommandError::NotAFile);
-    }
-
-    let bytes = fs::read(path_ref)?;
-    validate_pdf_bytes(&bytes)?;
-
-    Ok(tauri::ipc::Response::new(bytes))
-}
-
-/// Reads just enough of the file to confirm the PDF magic number.
-fn validate_pdf_header(path: &Path) -> Result<(), FileCommandError> {
-    use std::io::Read;
-
-    let mut file = fs::File::open(path)?;
-    let mut header = [0u8; 5];
-    let read = file.read(&mut header)?;
-
-    validate_pdf_bytes(&header[..read])
-}
-
-#[tauri::command]
-pub fn read_cached_pdf(cache_path: String) -> Result<CachedPdfFile, FileCommandError> {
-    let bytes = fs::read(&cache_path)?;
-    validate_pdf_bytes(&bytes)?;
-    Ok(CachedPdfFile { cache_path, bytes })
-}
-
-#[tauri::command]
-pub fn list_desktop_pdfs(directory: String) -> Result<Vec<String>, FileCommandError> {
-    let root = fs::canonicalize(directory)?;
-    if !root.is_dir() {
-        return Err(FileCommandError::NotADirectory);
-    }
-    let mut pending = vec![(root, 0usize)];
-    let mut files = Vec::new();
-    while let Some((directory, depth)) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            // Do not follow links outside the selected tree or recurse through cycles.
-            if file_type.is_symlink() {
-                continue;
-            }
-            if file_type.is_dir() {
-                if depth >= 20 {
-                    return Err(FileCommandError::FolderLimit);
-                }
-                pending.push((entry.path(), depth + 1));
-            } else if file_type.is_file()
-                && entry
-                .path()
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| value.eq_ignore_ascii_case("pdf"))
-            {
-                files.push(entry.path().to_string_lossy().into_owned());
-                if files.len() > 2000 {
-                    return Err(FileCommandError::FolderLimit);
-                }
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DroppedPdfPaths {
@@ -269,31 +78,54 @@ pub struct DroppedPdfPaths {
     pub has_directories: bool,
 }
 
-#[tauri::command]
-pub fn resolve_dropped_pdf_paths(paths: Vec<String>) -> Result<DroppedPdfPaths, FileCommandError> {
-    let mut pdf_paths = std::collections::BTreeSet::new();
-    let mut has_directories = false;
-    for path in paths {
-        let path = fs::canonicalize(path)?;
-        if path.is_dir() {
-            has_directories = true;
-            pdf_paths.extend(list_desktop_pdfs(path.to_string_lossy().into_owned())?);
-        } else if path.is_file()
-            && path
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("pdf"))
-        {
-            pdf_paths.insert(path.to_string_lossy().into_owned());
-        }
-        if pdf_paths.len() > 2000 {
-            return Err(FileCommandError::FolderLimit);
-        }
+/// Tauri adapters schedule blocking filesystem work off the webview thread.
+pub mod commands {
+    use super::{
+        desktop_io, pdf_io, CachedPdfFile, DesktopPdfMetadata, DroppedPdfPaths, FileCommandError,
+    };
+
+    pub(super) async fn file_operation<T: Send + 'static>(
+        operation: impl FnOnce() -> Result<T, FileCommandError> + Send + 'static,
+    ) -> Result<T, FileCommandError> {
+        tauri::async_runtime::spawn_blocking(operation)
+            .await
+            .map_err(|_| FileCommandError::Task)?
     }
-    Ok(DroppedPdfPaths {
-        pdf_paths: pdf_paths.into_iter().collect(),
-        has_directories,
-    })
+
+    #[tauri::command]
+    pub async fn stat_desktop_pdf(path: String) -> Result<DesktopPdfMetadata, FileCommandError> {
+        file_operation(move || pdf_io::stat_desktop_pdf(path)).await
+    }
+
+    #[tauri::command]
+    pub async fn read_desktop_pdf_bytes(
+        path: String,
+    ) -> Result<tauri::ipc::Response, FileCommandError> {
+        let bytes = file_operation(move || pdf_io::read_desktop_pdf_bytes(path)).await?;
+        Ok(tauri::ipc::Response::new(bytes))
+    }
+
+    #[tauri::command]
+    pub async fn read_cached_pdf(cache_path: String) -> Result<CachedPdfFile, FileCommandError> {
+        file_operation(move || pdf_io::read_cached_pdf(cache_path)).await
+    }
+
+    #[tauri::command]
+    pub async fn list_desktop_pdfs(directory: String) -> Result<Vec<String>, FileCommandError> {
+        file_operation(move || desktop_io::list_desktop_pdfs(directory)).await
+    }
+
+    #[tauri::command]
+    pub async fn resolve_dropped_pdf_paths(
+        paths: Vec<String>,
+    ) -> Result<DroppedPdfPaths, FileCommandError> {
+        file_operation(move || desktop_io::resolve_dropped_pdf_paths(paths)).await
+    }
+
+    #[tauri::command]
+    pub async fn reveal_desktop_file(path: String) -> Result<(), FileCommandError> {
+        file_operation(move || desktop_io::reveal_desktop_file(path)).await
+    }
 }
 
 pub fn validate_pdf_bytes(bytes: &[u8]) -> Result<(), FileCommandError> {

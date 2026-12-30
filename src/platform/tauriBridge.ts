@@ -1,44 +1,10 @@
 import {invoke as tauriInvoke} from '@tauri-apps/api/core';
 import {open as tauriOpen} from '@tauri-apps/plugin-dialog';
-import type {DesktopPathFileSource} from './fileSource';
+import {createDesktopPdfReader, type DesktopPdfInvoke, type OpenedDesktopPdf} from './desktopPdfReader';
 import {isTauriRuntimeAvailable} from './tauriRuntime';
 
 type OpenDialog = typeof tauriOpen;
-type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
-
-type DesktopPdfMetadataResponse = {
-    path: string;
-    name: string;
-    fileSize: number;
-    modifiedAt: string | null;
-};
-
-/**
- * Shapes a raw IPC payload can arrive as. A binary command result reaches the
- * webview as an ArrayBuffer, but the transport is runtime-provided, so this
- * stays tolerant of a typed array (or the legacy number array) instead of
- * failing to open the document.
- */
-type RawPdfBytes = ArrayBuffer | Uint8Array | number[];
-
-export function toPdfBytes(payload: RawPdfBytes): Uint8Array {
-    if (payload instanceof Uint8Array) {
-        return payload;
-    }
-
-    if (payload instanceof ArrayBuffer) {
-        return new Uint8Array(payload);
-    }
-
-    return Uint8Array.from(payload);
-}
-
-export type OpenedDesktopPdf = {
-    source: DesktopPathFileSource;
-    bytes: Uint8Array;
-    fileSize: number;
-    modifiedAt: string | null;
-};
+export {toPdfBytes, type OpenedDesktopPdf} from './desktopPdfReader';
 
 export type DroppedPdfPaths = {
     pdfPaths: string[];
@@ -60,11 +26,12 @@ export type TauriBridge = {
 export function createTauriBridge(
     dependencies: {
         open?: OpenDialog;
-        invoke?: Invoke;
+        invoke?: DesktopPdfInvoke;
     } = {},
 ): TauriBridge {
     const open = dependencies.open ?? tauriOpen;
     const invoke = dependencies.invoke ?? tauriInvoke;
+    const readDesktopPdf = createDesktopPdfReader(invoke, !dependencies.invoke);
     const hasInjectedDependencies = Boolean(dependencies.open && dependencies.invoke);
     let backgroundUpdates: Promise<void> = Promise.resolve();
 
@@ -82,10 +49,10 @@ export function createTauriBridge(
                 return null;
             }
 
-            return readDesktopPdfWithInvoke(invoke, selected);
+            return readDesktopPdf(selected);
         },
         readDesktopPdf(path) {
-            return readDesktopPdfWithInvoke(invoke, path);
+            return readDesktopPdf(path);
         },
         async selectNativePdfPaths() {
             const selected = await open({multiple: true, filters: [{name: 'PDF', extensions: ['pdf']}]});
@@ -118,25 +85,5 @@ export function createTauriBridge(
             }
             return invoke<void>('reveal_desktop_file', {path});
         },
-    };
-}
-
-async function readDesktopPdfWithInvoke(invoke: Invoke, path: string): Promise<OpenedDesktopPdf> {
-    // Metadata and contents travel separately: the description is small and JSON
-    // suits it, while the document itself is transferred as raw binary.
-    const [metadata, payload] = await Promise.all([
-        invoke<DesktopPdfMetadataResponse>('stat_desktop_pdf', {path}),
-        invoke<RawPdfBytes>('read_desktop_pdf_bytes', {path}),
-    ]);
-
-    return {
-        source: {
-            kind: 'desktop-path',
-            path: metadata.path,
-            name: metadata.name,
-        },
-        bytes: toPdfBytes(payload),
-        fileSize: metadata.fileSize,
-        modifiedAt: metadata.modifiedAt,
     };
 }
