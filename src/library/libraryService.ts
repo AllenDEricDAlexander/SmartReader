@@ -34,7 +34,8 @@ import {
     type PaperMetadata,
     type StoredAiAssistantSession,
 } from './libraryModels';
-import {LibrarySearchIndex} from './librarySearch';
+import {LibraryReadIndex} from './libraryReadIndex';
+import {LibrarySearchIndex, searchMetadataChanged} from './librarySearch';
 import type {LibraryFileWrite, LibraryStorage} from './libraryStorage';
 import type {PdfExtraction} from './pdfExtraction';
 
@@ -50,7 +51,7 @@ type LibraryTransaction = {
     snapshot: LibrarySnapshot;
     decrypted: Map<string, Paper>;
     blobs: LibraryFileWrite[];
-    indexChanged: boolean;
+    indexChanges: Map<string, 'metadata' | 'content'>;
 };
 
 export type LibraryView = {
@@ -88,6 +89,7 @@ export class LibraryService {
     private pendingLockVaults = new Map<string, number>();
     private maintenance = new Map<Promise<void>, ReadonlySet<string> | null>();
     private searchIndex = new LibrarySearchIndex();
+    private readIndex = new LibraryReadIndex();
     private view: LibraryView = {
         loaded: false, error: null, snapshot: this.snapshot,
         papers: [], lockedPaperIds: [], unlockedVaultIds: [],
@@ -159,8 +161,7 @@ export class LibraryService {
 
     getPaper(id: string): Paper | undefined {
         if (this.pendingLockIds.has(id)) return undefined;
-        const record = this.snapshot.papers.find((item) => item.id === id);
-        return record?.kind === 'plain' ? record.paper : this.decrypted.get(id);
+        return this.readIndex.get(id);
     }
 
     captureAccess(): number {
@@ -236,7 +237,7 @@ export class LibraryService {
                 annotations: [], bookmarks: [], tagIds: [],
             };
             tx.snapshot.papers.push({id, kind: 'plain', paper});
-            tx.indexChanged = true;
+            tx.indexChanges.set(id, 'content');
             tx.snapshot.memberships[id] = [];
             tx.blobs.push({id, bytes: copy});
             if (options.folderId) await this.applyCategories(tx, [id], [options.folderId], 'add');
@@ -306,10 +307,32 @@ export class LibraryService {
         });
     }
 
-    async saveReaderSession(session: LibraryReaderSession): Promise<void> {
+    async saveReaderSession(session: LibraryReaderSession, checkpoint?: {
+        access: number;
+        positions: ReadonlyMap<string, {lastPage: number; zoom: number}>;
+    }): Promise<void> {
         await this.mutate((tx) => {
-            const existingIds = new Set(tx.snapshot.papers.map((paper) => paper.id));
-            const openPaperIds = [...new Set(session.openPaperIds)].filter((id) => existingIds.has(id));
+            const recordIndices = new Map(tx.snapshot.papers.map((paper, index) => [paper.id, index]));
+            const openPaperIds = [...new Set(session.openPaperIds)].filter((id) =>
+                recordIndices.has(id) && (!checkpoint || this.canAccess(id, checkpoint.access)),
+            );
+            if (checkpoint) {
+                for (const id of openPaperIds) {
+                    const index = recordIndices.get(id)!;
+                    const record = tx.snapshot.papers[index];
+                    if (record.kind !== 'plain') continue;
+                    const position = checkpoint.positions.get(id);
+                    if (!position) continue;
+                    const paper = record.paper;
+                    const lastPage = Number.isFinite(position.lastPage)
+                        ? Math.max(1, Math.min(Math.floor(position.lastPage), paper.pageCount || position.lastPage)) : 1;
+                    const zoom = Number.isFinite(position.zoom) && position.zoom > 0 ? position.zoom : paper.zoom;
+                    if (paper.lastPage === lastPage && paper.zoom === zoom) continue;
+                    tx.snapshot.papers[index] = {...record, paper: {
+                        ...paper, lastPage, zoom, updatedAt: new Date().toISOString(),
+                    }};
+                }
+            }
             tx.snapshot.readerSession = {
                 openPaperIds,
                 activePaperId: session.activePaperId && openPaperIds.includes(session.activePaperId)
@@ -318,10 +341,12 @@ export class LibraryService {
         });
     }
 
-    async batchUpdate(ids: string[], updates: Pick<PaperUpdates, 'favorite' | 'pinned' | 'knowledgeExcluded'>): Promise<void> {
+    async batchUpdate(ids: string[], updates: Pick<PaperUpdates, 'favorite' | 'pinned' | 'knowledgeExcluded' | 'recentHidden'>): Promise<void> {
         await this.mutate(async (tx) => {
+            const recordIndices = new Map(tx.snapshot.papers.map((paper, index) => [paper.id, index]));
             for (const id of new Set(ids)) {
-                await this.putPaper(tx, {...this.requirePaper(id, tx), ...updates});
+                const index = recordIndices.get(id);
+                await this.putPaper(tx, {...this.requirePaper(id, tx, index), ...updates}, index);
             }
         });
     }
@@ -332,7 +357,7 @@ export class LibraryService {
                 for (const id of new Set(ids)) {
                     this.requirePaper(id, tx);
                     tx.snapshot.papers = tx.snapshot.papers.filter((item) => item.id !== id);
-                    tx.indexChanged = true;
+                    tx.indexChanges.set(id, 'content');
                     delete tx.snapshot.memberships[id];
                     delete tx.snapshot.automaticMemberships[id];
                     tx.decrypted.delete(id);
@@ -452,8 +477,8 @@ export class LibraryService {
         this.pendingLockVaults.set(vaultId, (this.pendingLockVaults.get(vaultId) ?? 0) + 1);
         for (const id of ids) this.pendingLockIds.set(id, (this.pendingLockIds.get(id) ?? 0) + 1);
         try {
-            this.notifyLocked(ids);
             this.publish();
+            this.notifyLocked(ids);
             await operation;
         } finally {
             const vaultLocks = (this.pendingLockVaults.get(vaultId) ?? 1) - 1;
@@ -954,19 +979,24 @@ export class LibraryService {
         return {kind: 'encrypted', paperIds, vaultIds, encrypted: encrypted!};
     }
 
-    private requirePaper(id: string, tx?: LibraryTransaction): Paper {
-        const record = (tx?.snapshot ?? this.snapshot).papers.find((item) => item.id === id);
-        if (!record) throw new Error('文献不存在或已删除。');
+    private requirePaper(id: string, tx?: LibraryTransaction, recordIndex?: number): Paper {
+        const records = (tx?.snapshot ?? this.snapshot).papers;
+        const record = recordIndex === undefined ? records.find((item) => item.id === id) : records[recordIndex];
+        if (!record || record.id !== id) throw new Error('文献不存在或已删除。');
         const paper = record.kind === 'plain' ? record.paper : (tx?.decrypted ?? this.decrypted).get(id);
         if (!paper) throw new Error('请先解锁该文献所在的加密文件夹。');
         return paper;
     }
 
-    private async putPaper(tx: LibraryTransaction, paper: Paper) {
-        const index = tx.snapshot.papers.findIndex((record) => record.id === paper.id);
+    private async putPaper(tx: LibraryTransaction, paper: Paper, recordIndex?: number) {
+        const index = recordIndex ?? tx.snapshot.papers.findIndex((record) => record.id === paper.id);
         const record = tx.snapshot.papers[index];
         const previous = record.kind === 'plain' ? record.paper : tx.decrypted.get(paper.id);
-        tx.indexChanged ||= previous?.metadata !== paper.metadata || previous?.pages !== paper.pages;
+        const contentChanged = previous?.pages !== paper.pages;
+        if (!previous || contentChanged || searchMetadataChanged(previous, paper)) {
+            tx.indexChanges.set(paper.id,
+                contentChanged || tx.indexChanges.get(paper.id) === 'content' ? 'content' : 'metadata');
+        }
         const saved = {...paper, updatedAt: new Date().toISOString()};
         if (record.kind === 'plain') tx.snapshot.papers[index] = {...record, paper: saved};
         else {
@@ -1008,7 +1038,7 @@ export class LibraryService {
                 snapshot: structuredClone(this.snapshot),
                 decrypted: new Map(this.decrypted),
                 blobs: [],
-                indexChanged: false,
+                indexChanges: new Map(),
             };
             const result = await operation(tx);
             const previousPapers = new Map(this.snapshot.papers.map((paper) => [paper.id, paper]));
@@ -1029,7 +1059,7 @@ export class LibraryService {
             this.revision = revision;
             this.snapshot = tx.snapshot;
             this.decrypted = tx.decrypted;
-            this.publish(null, tx.indexChanged);
+            this.publish(null, tx.indexChanges);
             return result;
         });
     }
@@ -1076,13 +1106,26 @@ export class LibraryService {
         }
     }
 
-    private publish(error: string | null = null, indexChanged = true) {
+    private publish(error: string | null = null, indexChanges?: ReadonlyMap<string, 'metadata' | 'content'>) {
         const papers = this.snapshot.papers.flatMap((record) => {
             if (this.pendingLockIds.has(record.id)) return [];
             const paper = record.kind === 'plain' ? record.paper : this.decrypted.get(record.id);
             return paper ? [paper] : [];
         });
-        if (indexChanged) this.searchIndex.rebuild(papers);
+        const readIndex = new LibraryReadIndex();
+        readIndex.replace(papers);
+        if (indexChanges === undefined) this.searchIndex.rebuild(papers);
+        else if (indexChanges.size) {
+            const upsert: Array<{paper: Paper; bodyChanged: boolean}> = [];
+            const remove: string[] = [];
+            for (const [id, change] of indexChanges) {
+                const paper = readIndex.get(id);
+                if (paper) upsert.push({paper, bodyChanged: change === 'content'});
+                else remove.push(id);
+            }
+            this.searchIndex.update({upsert, remove});
+        }
+        this.readIndex = readIndex;
         this.view = {
             loaded: this.loaded, error, snapshot: this.snapshot, papers,
             lockedPaperIds: this.snapshot.papers.filter((record) => record.kind === 'encrypted' && (!this.decrypted.has(record.id) || this.pendingLockIds.has(record.id)))
