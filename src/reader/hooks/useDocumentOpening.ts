@@ -61,6 +61,8 @@ export function useDocumentOpening({
     const activateBytes = useCallback(
         (source: FileSource, bytes: Uint8Array, metadata: OpenMetadata = {}) => {
             if (source.kind === 'library' && !library?.canAccess(source.paperId, metadata.accessToken ?? -1)) return;
+            const progress = metadata.page && metadata.pageCount
+                ? Math.min(1, Math.max(0, metadata.page / metadata.pageCount)) : 0;
             if (source.kind === 'desktop-path' || source.kind === 'library') {
                 onDocumentOpened({
                     documentKey: getDocumentKey(source),
@@ -70,9 +72,9 @@ export function useDocumentOpening({
                     modifiedAt: metadata.modifiedAt ?? null,
                     pageCount: metadata.pageCount ?? null,
                     lastPage: metadata.page ?? 1,
-                    progress: 0,
+                    progress,
                     missing: false,
-                    lastOpenedAt: null,
+                    lastOpenedAt: source.kind === 'desktop-path' && metadata.page ? new Date().toISOString() : null,
                     tagIds: metadata.tagIds ?? [],
                 });
             }
@@ -86,7 +88,7 @@ export function useDocumentOpening({
 
                 if (session && metadata.page !== undefined) {
                     session = {
-                        ...session, page: metadata.page, zoom: metadata.zoom ?? session.zoom,
+                        ...session, page: metadata.page, progress, zoom: metadata.zoom ?? session.zoom,
                         totalPages: metadata.pageCount ?? session.totalPages,
                         history: metadata.navigate && wasOpen ? pushHardNavigation(session.history, metadata.page)
                             : {...session.history, currentPage: metadata.page}
@@ -172,11 +174,15 @@ export function useDocumentOpening({
     }, [activateBytes, library, openLibraryPaper, persistence]);
 
     const openDesktopPath = useCallback(
-        async (path: string) => {
+        async (path: string, previous?: PersistedDocument) => {
             const opened = await bridge.readDesktopPdf(path);
+            const resume = previous?.documentKey === getDocumentKey(opened.source) ? previous : undefined;
             await openBytes(opened.source, opened.bytes, {
                 fileSize: opened.fileSize,
                 modifiedAt: opened.modifiedAt,
+                page: resume?.lastPage,
+                pageCount: resume?.pageCount ?? undefined,
+                tagIds: resume?.tagIds,
             });
         },
         [bridge, openBytes],
@@ -263,9 +269,9 @@ export function useDocumentOpening({
             }
 
             try {
-                await openDesktopPath(document.path);
+                await openDesktopPath(document.path, document);
                 return true;
-            } catch (error) {
+            } catch {
                 setRecentDocuments((current) =>
                     current.map((item) =>
                         item.documentKey === document.documentKey ? {...item, missing: true} : item,

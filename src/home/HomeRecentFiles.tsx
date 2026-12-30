@@ -1,10 +1,11 @@
-import {FileText, Grid2X2, List} from 'lucide-react';
+import {ChevronRight, FileText, Trash2} from 'lucide-react';
 import type {PersistedDocument} from '../persistence/persistenceApi';
 import {BookList} from '../components/book-list/BookList';
 import {BookListMenu} from '../components/book-list/BookListMenu';
 import {documentBookItem} from '../components/book-list/bookListAdapters';
 import type {Paper} from '../library/libraryModels';
 import type {HomeRecentViewMode} from '../preferences/preferencesModels';
+import {HomeViewSwitcher} from './HomeViewSwitcher';
 import type {Tag} from '../tags/tagModels';
 import {formatDateTime, formatPageProgress, formatProgressPercent, getDirectoryPath} from './homeDisplayUtils';
 
@@ -78,42 +79,19 @@ export function HomeRecentFiles({
         <section className="home-panel home-recent-files" aria-labelledby="home-recent-files-title">
             <div className="section-heading horizontal">
                 <div>
-                    <p>继续您上次阅读的内容</p>
                     <h2 id="home-recent-files-title">最近阅读</h2>
+                    <p>继续您上次阅读的内容</p>
                 </div>
                 <div className="recent-reading-toolbar">
-                    <div className="segmented-control" role="group" aria-label="最近阅读显示方式">
-                        <button
-                            type="button"
-                            className={viewMode === 'list' ? 'active' : undefined}
-                            aria-pressed={viewMode === 'list'}
-                            disabled={viewModeDisabled}
-                            onClick={() => {
-                                if (viewMode !== 'list') onViewModeChange('list');
-                            }}
-                        >
-                            <List size={16}/>
-                            列表视图
-                        </button>
-                        <button
-                            type="button"
-                            className={viewMode === 'cards' ? 'active' : undefined}
-                            aria-pressed={viewMode === 'cards'}
-                            disabled={viewModeDisabled}
-                            onClick={() => {
-                                if (viewMode !== 'cards') onViewModeChange('cards');
-                            }}
-                        >
-                            <Grid2X2 size={16}/>
-                            卡片视图
-                        </button>
-                    </div>
-                    <button type="button" className="text-link-button" disabled={!documents.length}
+                    <HomeViewSwitcher label="最近阅读显示方式" value={viewMode} disabled={viewModeDisabled}
+                                      onChange={onViewModeChange}/>
+                    <button type="button" className="text-link-button recent-clear" disabled={!documents.length}
+                            aria-label="清除记录" title="清除记录"
                             onClick={onClearRecords}>
-                        清除记录
+                        <Trash2 size={14} aria-hidden="true"/><span>清除记录</span>
                     </button>
                     <button type="button" className="text-link-button" onClick={onOpenAll}>
-                        查看全部（{documents.length}）
+                        查看全部（{documents.length}）<ChevronRight size={14} aria-hidden="true"/>
                     </button>
                 </div>
             </div>

@@ -23,6 +23,7 @@ import type {BookmarkDeleteResult, BookmarkManagementRecord, BookmarkUpdateInput
 import {HomeFavoriteFilesWorkspace} from './HomeFavoriteFilesWorkspace';
 import {HomeFavorites} from './HomeFavorites';
 import {HomeQuickStart} from './HomeQuickStart';
+import {findResumeDocument, HomeResume} from './HomeResume';
 import {HomeRecentFiles} from './HomeRecentFiles';
 import {HomeRecentFilesWorkspace} from './HomeRecentFilesWorkspace';
 import {HomeSidebar, type HomeSidebarPage, type HomeSidebarProps} from './HomeSidebar';
@@ -30,6 +31,7 @@ import {HomeStatusBar} from './HomeStatusBar';
 import {HomeTopBar} from './HomeTopBar';
 import {HomeWelcomeBanner} from './HomeWelcomeBanner';
 import type {HomeTaskStatus} from './homeTypes';
+import './homeOverview.css';
 
 const noop = () => undefined;
 
@@ -71,7 +73,7 @@ type HomeDashboardProps = {
     onDropPdf: DragEventHandler<HTMLElement>;
     onDropPaths?(paths: string[]): void | Promise<void>;
     onBrowserFileChange: ChangeEventHandler<HTMLInputElement>;
-    onReopenRecentDocument(document: PersistedDocument): void | Promise<void>;
+    onReopenRecentDocument(document: PersistedDocument): void | Promise<void | boolean>;
     onLocateFile?(document: Pick<PersistedDocument, 'documentKey' | 'path'>): void | Promise<void>;
     onOpenFavoriteDocument?(document: FavoriteDocument): boolean | void | Promise<boolean | void>;
     canOpenBookmark?(bookmark: BookmarkManagementRecord): boolean;
@@ -180,6 +182,7 @@ export function HomeDashboard({
     const homePreferencesDisabled = !preferencesReady || preferencesDisabled;
     const favoriteDocumentKeys = new Set(favoriteDocuments.map((document) => document.documentKey));
     const papersByKey = useMemo(() => new Map((libraryPapers ?? []).map((paper) => [paperDocumentKey(paper.id), paper])), [libraryPapers]);
+    const resumeDocument = useMemo(() => findResumeDocument(recentDocuments, papersByKey), [recentDocuments, papersByKey]);
     const openShortcutSettings = onOpenShortcutSettings ?? onOpenSettings;
 
     const openBrowserFilePicker = useCallback(() => {
@@ -236,6 +239,17 @@ export function HomeDashboard({
         }
     };
 
+    const handleReopen = useCallback(async (document: PersistedDocument) => {
+        const failed = () => showNotice('打开失败', '无法打开该文件，请检查文件是否已移动或删除后重试。');
+        try {
+            const opened = await onReopenRecentDocument(document);
+            // Managed documents report their more specific lock/load error in ReaderApp.
+            if (opened === false && !document.documentKey.startsWith('paper:')) failed();
+        } catch {
+            failed();
+        }
+    }, [onReopenRecentDocument, showNotice]);
+
     const handleOpenFavoriteDocument = useCallback(
         async (document: FavoriteDocument) => {
             if (!onOpenFavoriteDocument) {
@@ -278,17 +292,27 @@ export function HomeDashboard({
             <div className="home-primary">
                 {preferencesReady && preferences.homeWelcomeEnabled ? (
                     <HomeWelcomeBanner
+                        compact={recentDocuments.length > 0}
                         disabled={homePreferencesDisabled}
                         onClose={() => void updateHomePreferences({homeWelcomeEnabled: false})}
                     />
                 ) : null}
-                <HomeQuickStart
-                    onOpenPdf={handleOpenPdf}
-                    onDropPdf={onDropPdf}
-                    onDropPaths={onDropPaths}
-                    onRejectDrop={(message) => showNotice('无法打开文件', message)}
-                    onOpenFolder={onImportFolder ? () => void onImportFolder() : onOpenFolders}
-                />
+                <div className={resumeDocument ? 'home-start has-resume' : 'home-start'}>
+                    {resumeDocument && <HomeResume
+                        key={resumeDocument.documentKey}
+                        document={resumeDocument}
+                        paper={papersByKey.get(resumeDocument.documentKey)}
+                        onOpen={handleReopen}
+                    />}
+                    <HomeQuickStart
+                        compact={Boolean(resumeDocument)}
+                        onOpenPdf={handleOpenPdf}
+                        onDropPdf={onDropPdf}
+                        onDropPaths={onDropPaths}
+                        onRejectDrop={(message) => showNotice('无法打开文件', message)}
+                        onOpenFolder={onImportFolder ? () => void onImportFolder() : onOpenFolders}
+                    />
+                </div>
                 <HomeRecentFiles
                     documents={recentDocuments}
                     papersByKey={papersByKey}
@@ -299,7 +323,7 @@ export function HomeDashboard({
                     favoriteDocumentKeys={favoriteDocumentKeys}
                     onOpenAll={onOpenRecentFiles}
                     onClearRecords={showClearRecordNotice}
-                    onReopenDocument={onReopenRecentDocument}
+                    onReopenDocument={handleReopen}
                     onToggleFavorite={onToggleFavorite}
                     onLocateFile={handleLocateFile}
                     onRemoveRecent={async (document) => {
@@ -340,7 +364,7 @@ export function HomeDashboard({
                 favoriteDocumentKeys={favoriteDocumentKeys}
                 tags={availableTags}
                 onOpenPdf={handleOpenPdf}
-                onReopenDocument={onReopenRecentDocument}
+                onReopenDocument={handleReopen}
                 onToggleFavorite={onToggleFavorite}
                 onToggleDocumentTag={onToggleDocumentTag}
                 onLocateFile={handleLocateFile}

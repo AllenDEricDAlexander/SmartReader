@@ -136,7 +136,7 @@ export function ReaderApp({
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
     }, []);
-    const [pageInput, setPageInput] = useState('');
+    const [pageDraft, setPageInput] = useState<string | null>(null);
     const [workspaceOverride, setWorkspaceOverride] = useState<AppWorkspace | null>('home');
     const [workspaceReturnTarget, setWorkspaceReturnTarget] = useState<'home' | 'reader' | 'manuscript' | null>(
         null,
@@ -159,6 +159,7 @@ export function ReaderApp({
     const [bookmarkDashboard, setBookmarkDashboard] = useState<BookmarkDashboard | null>(null);
     const [bookmarkDashboardLoading, setBookmarkDashboardLoading] = useState(false);
     const [bookmarkDashboardError, setBookmarkDashboardError] = useState<string | null>(null);
+    const [annotationsLoading, setAnnotationsLoading] = useState(false);
     const [globalSearchAnnotations, setGlobalSearchAnnotations] = useState<
         PersistedAnnotationRecord[]
     >([]);
@@ -268,6 +269,11 @@ export function ReaderApp({
     }, [activeDocumentKey, defaultSidebarOpen]);
     const activeWorkspace: AppWorkspace =
         workspaceOverride ?? (activeSession ? 'reader' : 'home');
+    const pageInput = pageDraft ?? String(activeSession?.page ?? '');
+    useLayoutEffect(() => {
+        setPageInput(null);
+    }, [activeSession?.id, activeSession?.page, activeWorkspace]);
+
     const books = useBookTabs(activeWorkspace, () => {
         setWorkspaceOverride('manuscript');
         setWorkspaceReturnTarget(null);
@@ -379,6 +385,10 @@ export function ReaderApp({
             });
             setRecentDocuments((items) => items.filter((item) => !keys.has(item.documentKey)));
             setFavoriteDocuments((items) => items.filter((item) => !keys.has(item.documentKey)));
+            annotationRefreshRequestRef.current++;
+            bookmarkDashboardRequestRef.current++;
+            setAnnotationsLoading(false);
+            setBookmarkDashboardLoading(false);
             setGlobalSearchAnnotations((items) => items.filter((item) => !keys.has(item.documentKey)));
             setBookmarkDashboard((current) => current ? {
                 groups: current.groups.filter((group) => !keys.has(group.document.documentKey)),
@@ -578,7 +588,7 @@ export function ReaderApp({
         openDesktopPath,
         openLibraryPaper,
         reopenDesktopSession,
-        reopenRecentDocument,
+        reopenRecentDocument: readRecentDocument,
     } = useDocumentOpening({
         blobUrlCache,
         bridge,
@@ -772,6 +782,7 @@ export function ReaderApp({
     const refreshGlobalSearchAnnotations = useCallback(() => {
         annotationRefreshRequestRef.current += 1;
         const requestId = annotationRefreshRequestRef.current;
+        setAnnotationsLoading(true);
         setGlobalSearchAnnotationError(null);
 
         void persistence
@@ -787,6 +798,9 @@ export function ReaderApp({
                     setGlobalSearchAnnotations([]);
                     setGlobalSearchAnnotationError(annotationProviderErrorMessage);
                 }
+            })
+            .finally(() => {
+                if (requestId === annotationRefreshRequestRef.current) setAnnotationsLoading(false);
             });
     }, [persistence]);
 
@@ -948,6 +962,16 @@ export function ReaderApp({
         },
         [documents.sessions, selectReaderSession],
     );
+    const reopenRecentDocument = useCallback(async (document: PersistedDocument) => {
+        const live = displayDocuments.sessions.find((session) => session.documentKey === document.documentKey);
+        if (live && live.status !== 'error' && blobUrlCache.getForSession(live.id)) {
+            if (live.source.kind === 'library' && !research?.library.getPaper(live.source.paperId)) return false;
+            openReaderSession(live.id);
+            return true;
+        }
+        return readRecentDocument(document);
+    }, [blobUrlCache, displayDocuments.sessions, openReaderSession, readRecentDocument, research]);
+
     const openPdfAndIgnoreResult = useCallback(() => {
         void openPdf().catch(() => undefined);
     }, [openPdf]);
@@ -1245,69 +1269,6 @@ export function ReaderApp({
         return () => window.clearTimeout(timer);
     }, [activeSession?.id, activeSession?.status, activeViewerController, activeWorkspace, searchComposing, searchKeyword, viewerSource?.url]);
 
-    const handleGlobalSearchResult = useCallback(
-        async (result: GlobalSearchResult) => {
-            setGlobalSearchOpen(false);
-
-            const paperId = result.documentKey ? paperIdFromDocumentKey(result.documentKey) : null;
-            if (research && paperId && result.source !== 'fullText') {
-                await openResearchPaper(paperId, result.page ?? undefined);
-                return;
-            }
-
-            if (result.source === 'fullText' && result.query) {
-                setWorkspaceOverride(null);
-                setSearchText(result.query);
-                setSearchComposing(false);
-                activeViewerController.openSearch();
-                return;
-            }
-
-            if (!result.documentKey || result.missing) {
-                return;
-            }
-
-            if (activeSession?.documentKey === result.documentKey) {
-                setWorkspaceOverride(null);
-                if (result.page) {
-                    jumpToActiveDocumentPage(result.page);
-                }
-                return;
-            }
-
-            const recentDocument = recentDocuments.find(
-                (document) =>
-                    document.documentKey === result.documentKey ||
-                    (Boolean(result.path) && document.path === result.path),
-            );
-
-            if (!recentDocument?.path) {
-                return;
-            }
-
-            const opened = await reopenRecentDocument(recentDocument);
-
-            if (!opened) {
-                return;
-            }
-
-            setWorkspaceOverride(null);
-
-            if (result.page) {
-                setPendingGlobalSearchJump({documentKey: result.documentKey, page: result.page});
-            }
-        },
-        [
-            activeSession,
-            activeViewerController,
-            jumpToActiveDocumentPage,
-            recentDocuments,
-            reopenRecentDocument,
-            research,
-            openResearchPaper,
-        ],
-    );
-
     const findRecentDocumentForRecord = useCallback(
         (documentKey: string, path: string | null) =>
             recentDocuments.find(
@@ -1316,6 +1277,20 @@ export function ReaderApp({
             ) ?? null,
         [recentDocuments],
     );
+
+    // Clearing history only hides a desktop record. Resolve the original identity
+    // from persistence instead of trusting a path copied into a bookmark or a hit.
+    const resolveDesktopRecord = useCallback(async (documentKey: string, path: string | null) => {
+        const recent = findRecentDocumentForRecord(documentKey, path);
+        if (recent) return recent;
+        if (!documentKey.startsWith('desktop:') || !persistence.getDocument) return null;
+        try {
+            const stored = await persistence.getDocument(documentKey);
+            return stored?.documentKey === documentKey && stored.path && !stored.missing ? stored : null;
+        } catch {
+            return null;
+        }
+    }, [findRecentDocumentForRecord, persistence]);
 
     const canOpenRecordPage = useCallback(
         (documentKey: string, path: string | null, missing: boolean) => {
@@ -1328,10 +1303,11 @@ export function ReaderApp({
 
             return (
                 activeSession?.documentKey === documentKey ||
-                Boolean(findRecentDocumentForRecord(documentKey, path))
+                Boolean(findRecentDocumentForRecord(documentKey, path)) ||
+                (documentKey.startsWith('desktop:') && Boolean(persistence.getDocument))
             );
         },
-        [activeSession, findRecentDocumentForRecord, research, libraryView.papers],
+        [activeSession, findRecentDocumentForRecord, persistence, research, libraryView.papers],
     );
 
     const openRecordPage = useCallback(
@@ -1354,24 +1330,30 @@ export function ReaderApp({
                 return;
             }
 
-            const recentDocument = findRecentDocumentForRecord(documentKey, path);
-
-            if (!recentDocument) {
-                return;
-            }
-
-            const opened = await reopenRecentDocument(recentDocument);
-
-            if (!opened) {
+            const record = await resolveDesktopRecord(documentKey, path);
+            if (!record?.path || !await reopenRecentDocument(record)) {
                 setPendingGlobalSearchJump(null);
+                setAppError('无法打开该文件，请检查文件位置后重试。');
                 return;
             }
-
             setWorkspaceOverride(null);
-            setPendingGlobalSearchJump({documentKey, page});
+            setPendingGlobalSearchJump({documentKey: record.documentKey, page});
         },
-        [activeSession, findRecentDocumentForRecord, jumpToActiveDocumentPage, reopenRecentDocument, research, openResearchPaper, selectAnnotation],
+        [activeSession, resolveDesktopRecord, jumpToActiveDocumentPage, reopenRecentDocument, research, openResearchPaper, selectAnnotation],
     );
+
+    const handleGlobalSearchResult = useCallback(async (result: GlobalSearchResult) => {
+        if (!result.documentKey || result.missing) return;
+        setGlobalSearchOpen(false);
+        if (result.source === 'fullText' && result.query) {
+            setWorkspaceOverride(null);
+            setSearchText(result.query);
+            setSearchComposing(false);
+            activeViewerController.openSearch();
+            return;
+        }
+        await openRecordPage(result.documentKey, result.path, result.page ?? 1, false);
+    }, [activeViewerController, openRecordPage]);
 
     const openCompareDocument = useCallback(
         async (document: PersistedDocument) => {
@@ -1398,12 +1380,7 @@ export function ReaderApp({
                     return false;
                 }
             }
-            const recentDocument =
-                recentDocuments.find(
-                    (candidate) =>
-                        candidate.documentKey === document.documentKey ||
-                        (Boolean(document.path) && candidate.path === document.path),
-                ) ?? null;
+            const recentDocument = await resolveDesktopRecord(document.documentKey, document.path);
 
             if (!recentDocument) {
                 return false;
@@ -1417,7 +1394,7 @@ export function ReaderApp({
 
             return opened;
         },
-        [recentDocuments, reopenRecentDocument, research, openLibraryPaper],
+        [resolveDesktopRecord, reopenRecentDocument, research, openLibraryPaper],
     );
 
     const openImportPdf = useCallback(async () => {
@@ -1611,13 +1588,13 @@ export function ReaderApp({
         ],
     );
 
-    const librarySearchResults = useMemo<GlobalSearchResult[]>(() => research
+    const librarySearchResults = useMemo<GlobalSearchResult[]>(() => globalSearchOpen && globalSearchQuery.trim() && research
         ? research.library.search(globalSearchQuery, {limit: 12}).map((hit) => ({
             id: `library:${hit.paperId}:${hit.page}`, source: 'library',
             title: research.library.getPaper(hit.paperId)?.metadata.title ?? '文献',
             subtitle: `第 ${hit.page} 页 · ${hit.snippet}`, actionLabel: '打开文献',
             documentKey: `paper:${hit.paperId}`, path: null, page: hit.page,
-        })) : [], [globalSearchQuery, libraryView.papers, research]);
+        })) : [], [globalSearchOpen, globalSearchQuery, libraryView.papers, research]);
     const reportExportError = (failure: unknown) => {
         if (failure instanceof Error && failure.name === 'NotesExportCleanupError') setAppError(failure.message);
     };
@@ -1822,9 +1799,11 @@ export function ReaderApp({
                 setSidebarOpen={setSidebarOpen}
                 updateManagedBookmark={updateManagedBookmark}
             />
-            <GlobalSearchPanel
+            {globalSearchOpen && <GlobalSearchPanel
                 libraryResults={librarySearchResults}
-                open={globalSearchOpen}
+                loading={bookmarkDashboardLoading || annotationsLoading}
+                onRetry={refreshGlobalSearchCollections}
+                open
                 query={globalSearchQuery}
                 recentDocuments={displayRecentDocuments}
                 favoriteDocuments={displayFavoriteDocuments}
@@ -1843,7 +1822,7 @@ export function ReaderApp({
                 onQueryChange={setGlobalSearchQuery}
                 onSelectResult={(result) => void handleGlobalSearchResult(result)}
                 onClose={() => setGlobalSearchOpen(false)}
-            />
+            />}
         </main>
     );
 }

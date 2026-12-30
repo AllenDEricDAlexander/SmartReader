@@ -4,6 +4,7 @@ import {getPdfFilesFromDrop, hasDroppedDirectory} from '../platform/dropZone';
 import {listenForNativeFileDrop} from '../platform/nativeFileDrop';
 
 type HomeQuickStartProps = {
+    compact?: boolean;
     onOpenPdf(): void;
     onDropPdf: DragEventHandler<HTMLElement>;
     onDropPaths?(paths: string[]): void | Promise<void>;
@@ -12,6 +13,7 @@ type HomeQuickStartProps = {
 };
 
 export function HomeQuickStart({
+                                   compact = false,
                                    onOpenPdf,
                                    onDropPdf,
                                    onDropPaths,
@@ -107,15 +109,14 @@ export function HomeQuickStart({
           <FolderUp size={56} strokeWidth={1.5}/>
         </span>
                 <div className="quick-start-copy">
-                    <strong>点击选择 PDF / 拖拽文件到此处</strong>
-                    <span id="home-import-description">单个 PDF 直接阅读，文件夹及子文件夹中的 PDF 自动批量导入</span>
+                    <strong>{compact ? '打开 PDF' : '点击选择 PDF / 拖拽文件到此处'}</strong>
+                    <span id="home-import-description">{compact ? '可拖入文件或文件夹' : '单个 PDF 直接阅读，文件夹及子文件夹中的 PDF 自动批量导入'}</span>
                 </div>
                 <div className="quick-start-actions">
-                    <span>也可以</span>
                     <button type="button" className="assist-link-button" onClick={onOpenFolder}>
                         选择文件夹
                     </button>
-                    <span>批量导入 PDF</span>
+                    {!compact && <span>批量导入 PDF</span>}
                 </div>
             </div>
         </section>

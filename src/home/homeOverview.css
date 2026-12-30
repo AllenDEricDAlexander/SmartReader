@@ -1,0 +1,288 @@
+/* em queries follow the zoomed container font in WebKit as well as Chromium.
+   The optional help rail can narrow this column independently of the window. */
+.home-overview-content .home-primary {
+    container: reading-home / inline-size;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.home-welcome-compact {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.home-welcome-compact .welcome-close-button {
+    position: static;
+    order: 1;
+}
+
+.home-welcome-compact .welcome-copy {
+    display: flex;
+    gap: 14px;
+    align-items: baseline;
+}
+
+.home-welcome-compact .welcome-copy h1 {
+    font-size: 17px;
+}
+
+.home-welcome-compact .welcome-subtitle {
+    color: var(--sr-text-muted);
+    font-size: 12px;
+    margin: 0;
+}
+
+.home-start {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+}
+
+.home-start.has-resume {
+    grid-template-columns: minmax(0, 1.7fr) minmax(205px, 1fr);
+}
+
+.home-start .home-resume {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    min-width: 0;
+    gap: 4px;
+    padding: 14px 18px;
+    text-align: left;
+    border-color: var(--sr-primary-border);
+    border-radius: var(--sr-radius);
+    background: linear-gradient(112deg, var(--sr-primary-soft), transparent), var(--sr-surface);
+    box-shadow: var(--sr-shadow-xs);
+}
+
+.home-start .home-resume:hover:not(:disabled) {
+    border-color: var(--sr-primary);
+    background: var(--sr-hover-bg);
+}
+
+.home-resume-label,
+.home-resume-position {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--sr-primary-text);
+}
+
+.home-resume-label svg:last-child {
+    margin-inline-start: auto;
+}
+
+.home-resume strong,
+.home-resume-detail {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.home-resume strong {
+    margin-top: 3px;
+    color: var(--sr-text-strong);
+    font-size: 17px;
+    line-height: 1.4;
+}
+
+.home-resume-detail {
+    color: var(--sr-text-muted);
+    font-size: 12px;
+}
+
+.home-resume-position {
+    gap: 12px;
+    margin-top: 9px;
+    color: var(--sr-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.home-resume-position .recent-progress {
+    flex: 1;
+    background: var(--sr-primary-border);
+}
+
+.has-resume .home-quick-start {
+    position: relative;
+    display: flex;
+}
+
+.has-resume .home-quick-start .section-heading,
+.home-recent-files .section-heading p {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+.has-resume .quick-start-dropzone {
+    flex: 1;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    padding: 12px 16px;
+    gap: 12px;
+    border-radius: var(--sr-radius);
+}
+
+.has-resume .quick-start-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--sr-radius-sm);
+}
+
+.has-resume .quick-start-icon svg {
+    width: 21px;
+    height: 21px;
+}
+
+.has-resume .quick-start-copy span {
+    font-size: 12px;
+}
+
+.has-resume .quick-start-actions {
+    grid-column: 1 / -1;
+    margin: 0;
+    justify-content: start;
+    pointer-events: none;
+}
+
+.has-resume .quick-start-actions .assist-link-button {
+    pointer-events: auto;
+    border-radius: var(--sr-radius-sm);
+}
+
+.home-primary .home-recent-files,
+.home-primary .home-favorites-panel {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 16px 14px;
+    gap: 10px;
+    border-radius: var(--sr-radius);
+    box-shadow: var(--sr-shadow-xs);
+}
+
+.home-primary .text-link-button {
+    font-size: 12px;
+    font-weight: 600;
+    gap: 3px;
+}
+
+.recent-reading-toolbar .recent-clear {
+    color: var(--sr-text-muted);
+    font-weight: 500;
+}
+
+.recent-reading-toolbar .recent-clear:hover:not(:disabled) {
+    color: var(--sr-danger-text);
+}
+
+.home-recent-files .book-list-table {
+    table-layout: fixed;
+    font-variant-numeric: tabular-nums;
+}
+
+.home-recent-files .book-list-table-wrap {
+    box-shadow: none;
+    border-radius: var(--sr-radius-sm);
+}
+
+.home-recent-files .book-list-table :is(th, td) {
+    padding: 7px 9px;
+}
+
+.home-recent-files .book-list-name {
+    min-width: 0;
+    gap: 7px;
+}
+
+.home-recent-files .book-list-pdf {
+    width: 24px;
+    height: 28px;
+    border-radius: var(--sr-radius-sm);
+    color: var(--sr-danger);
+    background: var(--sr-danger-soft);
+    box-shadow: none;
+}
+
+.home-recent-files .book-list-open,
+.home-recent-files .book-list-cell--path > span,
+.home-recent-files .book-list-cell--authors > span,
+.home-recent-files .book-list-cell--journal > span,
+.home-recent-files .book-list-tag {
+    max-width: 100%;
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.home-recent-files .book-list-cell--authors { width: 125px; }
+.home-recent-files .book-list-cell--journal { width: 132px; }
+.home-recent-files .book-list-cell--path { width: 148px; }
+.home-recent-files .book-list-cell--opened { width: 138px; }
+.home-recent-files .book-list-cell--progress { width: 99px; }
+.home-recent-files .book-list-cell--page { width: 92px; white-space: normal; }
+.home-recent-files .book-list-cell--tags { width: 100px; }
+.home-recent-files .book-list-cell--actions { width: 52px; text-align: center; }
+.home-recent-files .book-list-progress { gap: 3px; }
+.home-recent-files .book-list-progress-track { width: 100%; height: 4px; }
+
+.home-primary .favorite-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+    gap: 10px;
+}
+
+.home-primary .favorite-card {
+    padding: 12px;
+    min-height: 0;
+    gap: 10px;
+}
+
+.home-primary .favorite-card-main {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px;
+}
+
+@container reading-home (max-width: 70em) {
+    .home-recent-files :is(.book-list-cell--authors, .book-list-cell--journal) { display: none; }
+}
+
+@container reading-home (max-width: 56em) {
+    .home-recent-files .book-list-cell--tags { display: none; }
+}
+
+@container reading-home (max-width: 49.5em) {
+    .home-recent-files .book-list-cell--path { display: none; }
+    .recent-reading-toolbar .segmented-control button span { display: none; }
+}
+
+@container reading-home (max-width: 38.5em) {
+    .home-recent-files .book-list-cell--opened,
+    .home-welcome-compact .welcome-subtitle,
+    .recent-reading-toolbar .recent-clear span { display: none; }
+}
+
+@container reading-home (max-width: 32.5em) {
+    .home-start.has-resume { grid-template-columns: minmax(0, 1fr); }
+    .has-resume .quick-start-dropzone { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .has-resume .quick-start-actions { grid-column: auto; }
+    .home-primary .home-welcome-banner { grid-template-columns: auto minmax(0, 1fr); padding: 16px 32px 16px 16px; }
+    .home-primary .welcome-illustration { display: none; }
+    .home-recent-files .book-list-cell--page { display: none; }
+}
+
+@container reading-home (max-width: 23em) {
+    .home-primary .home-welcome-banner { grid-template-columns: minmax(0, 1fr); }
+    .home-primary .welcome-brand-icon, .has-resume .quick-start-icon { display: none; }
+    .has-resume .quick-start-dropzone { grid-template-columns: minmax(0, 1fr); }
+    .home-primary .home-recent-files, .home-primary .home-favorites-panel { padding: 10px; }
+    .home-recent-files .book-list-cell--progress { display: none; }
+    .home-recent-files .book-list-pdf { display: none; }
+}

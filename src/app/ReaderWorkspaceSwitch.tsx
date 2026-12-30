@@ -442,7 +442,7 @@ export function ReaderWorkspaceSwitch({
                     onDropPdf={handleDrop}
                     onDropPaths={handleHomePathDrop}
                     onBrowserFileChange={handleBrowserFileChange}
-                    onReopenRecentDocument={(document) => void reopenRecentDocument(document)}
+                    onReopenRecentDocument={reopenRecentDocument}
                     onLocateFile={onLocateFile}
                     onOpenFavoriteDocument={(document) => openFavoriteDocument(document)}
                     canOpenBookmark={(bookmark) =>

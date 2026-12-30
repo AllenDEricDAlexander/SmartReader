@@ -3,12 +3,13 @@ import appLogoUrl from '../../favicon.png';
 
 type HomeWelcomeBannerProps = {
     disabled?: boolean;
+    compact?: boolean;
     onClose(): void;
 };
 
-export function HomeWelcomeBanner({disabled, onClose}: HomeWelcomeBannerProps) {
+export function HomeWelcomeBanner({disabled, compact, onClose}: HomeWelcomeBannerProps) {
     return (
-        <section className="home-welcome-banner" aria-label="欢迎使用 SmartReader">
+        <section className={compact ? 'home-welcome-compact' : 'home-welcome-banner'} aria-label="欢迎使用 SmartReader">
             <button
                 type="button"
                 className="icon-button welcome-close-button"
@@ -19,17 +20,17 @@ export function HomeWelcomeBanner({disabled, onClose}: HomeWelcomeBannerProps) {
             >
                 <X size={16}/>
             </button>
-            <div className="welcome-brand-icon" aria-hidden="true">
+            {!compact && <div className="welcome-brand-icon" aria-hidden="true">
                 <img className="app-logo" src={appLogoUrl} width={78} height={78} alt=""/>
-            </div>
+            </div>}
             <div className="welcome-copy">
                 <h1>欢迎使用 SmartReader</h1>
                 <p className="welcome-subtitle">本地优先 · 隐私安全 · 高效阅读</p>
-                <p className="welcome-description">
+                {!compact && <p className="welcome-description">
                     所有文件和数据仅存储在您的设备上，完全掌控您的知识。
-                </p>
+                </p>}
             </div>
-            <div className="welcome-illustration" aria-label="本地安全阅读插画">
+            {!compact && <div className="welcome-illustration" aria-label="本地安全阅读插画">
                 <div className="welcome-document-card">
                     <FileText size={34}/>
                     <span className="document-line strong"/>
@@ -42,7 +43,7 @@ export function HomeWelcomeBanner({disabled, onClose}: HomeWelcomeBannerProps) {
                 </div>
                 <Sparkles className="welcome-sparkle one" size={16}/>
                 <Sparkles className="welcome-sparkle two" size={14}/>
-            </div>
+            </div>}
         </section>
     );
 }
