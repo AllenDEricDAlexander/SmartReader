@@ -12,7 +12,6 @@ export type AppWorkspace =
     | 'settings'
     | 'tags'
     | 'import'
-    | 'compare'
     | 'annotations'
     | 'bookmarks';
 

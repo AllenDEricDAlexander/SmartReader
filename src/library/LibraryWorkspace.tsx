@@ -23,6 +23,7 @@ import {BookList} from '../components/book-list/BookList';
 import {BookListMenu} from '../components/book-list/BookListMenu';
 import {paperBookItem} from '../components/book-list/bookListAdapters';
 import {useBookListPagination} from '../components/book-list/useBookListPagination';
+import {CompareSelectionButton} from '../workspaces/CompareSelectionButton';
 import type {Tag} from '../tags/tagModels';
 import {formatFileSize} from '../home/homeDisplayUtils';
 import {type LibraryAction, LibraryActionDialog} from './LibraryActionDialog';
@@ -41,6 +42,7 @@ export type LibraryWorkspaceProps = {
     persistence?: PersistenceApi;
     tags?: readonly Tag[];
     onOpenPaper(id: string, page?: number): void | Promise<void>;
+    onCompare?(paperIds: [string, string]): void;
     onImport(folderId?: string): void | Promise<void>;
     onOpenAiSettings?(): void;
     onClose?(): void;
@@ -56,6 +58,7 @@ export function LibraryWorkspace({
                                      persistence,
                                      tags = [],
                                      onOpenPaper,
+                                     onCompare,
                                      onImport,
                                      onOpenAiSettings,
                                      onClose,
@@ -111,7 +114,8 @@ export function LibraryWorkspace({
             setPreviewId(null);
             setEditingId(null);
             setSelected(new Set());
-            setAction(null);
+            // Keep the initiating confirmation alive to report commit failures and allow a retry.
+            setAction(current => current?.kind === 'decryptVault' && library.isVaultLocking(current.vaultId) ? current : null);
             setFolderMenuOpen(false);
             setQuery('');
             setError(null);
@@ -460,6 +464,8 @@ export function LibraryWorkspace({
             {selectedIds.length ? <div className="library-batch-toolbar" aria-label="批量文献操作">
                 <strong>已选 {selectedIds.length} 篇</strong>
                 {selectedOutsidePage ? <span>其中 {selectedOutsidePage} 篇不在当前显示范围</span> : null}
+                <CompareSelectionButton selectedKeys={selected} getPaperId={id => library.getPaper(id)?.id}
+                                        disabled={disabled} onCompare={onCompare}/>
                 <button type="button" disabled={disabled}
                         onClick={() => setAction({kind: 'categorize', paperIds: selectedIds, mode: 'move'})}>移动分类
                 </button>
@@ -467,19 +473,21 @@ export function LibraryWorkspace({
                         onClick={() => setAction({kind: 'categorize', paperIds: selectedIds, mode: 'add'})}>追加分类
                 </button>
                 <button type="button" aria-label={allPinned ? '批量取消置顶' : '批量置顶'} disabled={disabled}
+                        title={allPinned ? '批量取消置顶' : '批量置顶'}
                         onClick={() => void perform(() => library.batchUpdate(selectedIds, {pinned: !allPinned}))}><Pin
-                    size={14}/>{allPinned ? '取消置顶' : '置顶'}</button>
+                    size={14} fill={allPinned ? 'currentColor' : 'none'}/><span>{allPinned ? '取消置顶' : '置顶'}</span></button>
                 <button type="button" aria-label={allFavorites ? '批量取消收藏' : '批量收藏'} disabled={disabled}
+                        title={allFavorites ? '批量取消收藏' : '批量收藏'}
                         onClick={() => void perform(() => library.batchUpdate(selectedIds, {favorite: !allFavorites}))}>
-                    <Star size={14}/>{allFavorites ? '取消收藏' : '收藏'}</button>
-                <button type="button" disabled={disabled} onClick={() => exportNotes(selectedIds)}><Download size={14}/>导出笔记
-                    PDF
+                    <Star size={14} fill={allFavorites ? 'currentColor' : 'none'}/><span>{allFavorites ? '取消收藏' : '收藏'}</span></button>
+                <button type="button" disabled={disabled} title="导出笔记 PDF" aria-label="导出笔记 PDF"
+                        onClick={() => exportNotes(selectedIds)}><Download size={14}/><span>导出笔记 PDF</span>
                 </button>
-                <button type="button" disabled={disabled || aiBatchRunning}
-                        onClick={() => void runEnrichment(selectedIds)}><Sparkles size={14}/>AI 补全
+                <button type="button" disabled={disabled || aiBatchRunning} aria-label="AI 补全" title="AI 补全"
+                        onClick={() => void runEnrichment(selectedIds)}><Sparkles size={14}/><span>AI 补全</span>
                 </button>
-                <button type="button" aria-label="批量删除" className="library-danger" disabled={disabled}
-                        onClick={() => setAction({kind: 'deletePapers', paperIds: selectedIds})}><Trash2 size={14}/>删除
+                <button type="button" aria-label="批量删除" title="批量删除" className="library-danger" disabled={disabled}
+                        onClick={() => setAction({kind: 'deletePapers', paperIds: selectedIds})}><Trash2 size={14}/><span>删除</span>
                 </button>
                 <button type="button" onClick={() => setSelected(new Set())}>取消选择</button>
             </div> : null}

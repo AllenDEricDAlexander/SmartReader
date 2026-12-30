@@ -325,6 +325,10 @@ button:disabled,
     grid-template-rows: 38px minmax(0, 1fr);
 }
 
+.home-mode.home-only {
+    grid-template-rows: minmax(0, 1fr);
+}
+
 .reader-mode,
 .manuscript-mode,
 .settings-mode {
@@ -401,7 +405,6 @@ button:disabled,
 .home-top-brand {
     flex: 0 1 auto;
     gap: 11px;
-    overflow: hidden;
 }
 
 .home-top-brand svg {
@@ -424,6 +427,7 @@ button:disabled,
 
 .home-top-title {
     min-width: 0;
+    flex: 0 1 auto;
     display: grid;
     gap: 1px;
 }
@@ -472,7 +476,7 @@ button:disabled,
 
 .global-search-trigger {
     flex: 1 1 0;
-    min-width: 0;
+    min-width: 136px;
     max-width: 520px;
     margin-inline: auto;
     height: 36px;
@@ -490,6 +494,10 @@ button:disabled,
     transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
+.global-search-trigger > svg {
+    flex: 0 0 auto;
+}
+
 .global-search-trigger:hover {
     border-color: var(--sr-border-strong);
     background: var(--sr-surface);
@@ -505,6 +513,7 @@ button:disabled,
 }
 
 .global-search-trigger input {
+    flex: 1 1 0;
     min-width: 0;
     width: 100%;
     border: 0;
@@ -533,7 +542,9 @@ button:disabled,
 }
 
 .global-search-trigger kbd {
-    min-width: 34px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 55%;
     padding: 2px 7px;
     border: 1px solid var(--sr-border);
     border-radius: 999px;
@@ -542,6 +553,9 @@ button:disabled,
     font-size: 11px;
     font-weight: 600;
     text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .top-shortcuts {
@@ -549,21 +563,19 @@ button:disabled,
     flex-wrap: nowrap;
     justify-content: flex-end;
     gap: 4px;
-    max-width: 252px;
-    overflow: hidden;
 }
 
 .top-shortcuts button {
-    flex: 0 0 44px;
-    width: 44px;
-    min-width: 0;
-    height: 44px;
-    display: grid;
-    place-items: center;
-    align-content: center;
-    gap: 4px;
+    flex: 0 0 auto;
+    min-width: 36px;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 8px;
     border-color: transparent;
-    border-radius: 10px;
+    border-radius: var(--sr-radius-sm);
     background: transparent;
     color: var(--sr-text-muted);
     font-size: 12px;
@@ -574,7 +586,6 @@ button:disabled,
 }
 
 .top-shortcuts button span {
-    display: none;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -675,7 +686,7 @@ button:disabled,
 
 .home-nav button {
     min-width: 0;
-    min-height: clamp(30px, (100cqh - 112px) / 14, 36px);
+    min-height: clamp(30px, (100cqh - 112px) / 12, 36px);
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 9px;
@@ -1201,17 +1212,6 @@ button:disabled,
     line-height: 1.35;
 }
 
-.quick-tip-row kbd {
-    min-width: 34px;
-    padding: 2px 7px;
-    border: 1px solid var(--sr-border);
-    border-radius: 999px;
-    background: var(--sr-surface);
-    color: var(--sr-text-muted);
-    font-size: 11px;
-    font-weight: 600;
-    text-align: center;
-}
 
 .desktop-integration-item {
     padding: 10px 0;
@@ -3236,7 +3236,6 @@ select {
 
 .tags-mode,
 .import-mode,
-.compare-mode,
 .annotations-mode,
 .bookmarks-mode {
     display: block;
@@ -3748,9 +3747,8 @@ select {
     }
 
     .top-shortcuts button {
-        width: 40px;
-        height: 40px;
-        flex-basis: 40px;
+        padding-inline: 6px;
+        gap: 5px;
     }
 }
 
@@ -3881,6 +3879,7 @@ select {
 
     .global-search-trigger {
         height: 34px;
+        min-width: 84px;
         padding: 0 8px;
     }
 
@@ -3890,16 +3889,18 @@ select {
 
     .top-shortcuts button {
         width: 34px;
+        min-width: 34px;
         height: 34px;
         flex-basis: 34px;
+        padding-inline: 0;
     }
 
     .home-dashboard {
-        grid-template-columns: minmax(0, 1fr);
+        grid-template-columns: 56px minmax(0, 1fr);
     }
 
     .home-sidebar {
-        display: none;
+        padding-inline: 6px;
     }
 
     .home-header,

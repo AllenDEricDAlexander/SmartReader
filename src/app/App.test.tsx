@@ -305,7 +305,7 @@ describe('App', () => {
         expect(screen.queryByLabelText('本地缓存')).not.toBeInTheDocument();
         expect(screen.queryByRole('button', {name: '管理缓存'})).not.toBeInTheDocument();
         expect(screen.queryByText(`版本 ${version}`)).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', {name: '打开设置'}));
+        fireEvent.click(topShortcuts().getByRole('button', {name: '设置'}));
         fireEvent.click(screen.getByRole('button', {name: '缓存'}));
         expect(await screen.findByText('1.24 GB / 5 GB')).toBeInTheDocument();
         expect(screen.getByText('已缓存 128 个文件')).toBeInTheDocument();
@@ -326,7 +326,7 @@ describe('App', () => {
         expect(screen.queryByRole('button', {name: /打开本地 PDF/})).not.toBeInTheDocument();
 
         fireEvent.click(
-            within(screen.getByLabelText('文档导航栏')).getByRole('button', {name: '首页'}),
+            mainNavigation().getByRole('button', {name: '首页'}),
         );
 
         expect(await screen.findByRole('button', {name: /打开本地 PDF/})).toBeInTheDocument();
@@ -384,7 +384,7 @@ describe('App', () => {
         });
     });
 
-    it('opens cache and version tabs from the left settings entry and keeps both out of home', async () => {
+    it('opens cache and version tabs from the top settings entry and keeps both out of home', async () => {
         renderApp(
             <App
                 bridge={{openNativePdf: vi.fn(), readDesktopPdf: vi.fn()}}
@@ -393,7 +393,7 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(screen.getByRole('button', {name: '打开设置'}));
+        fireEvent.click(topShortcuts().getByRole('button', {name: '设置'}));
 
         expect(await screen.findByLabelText('设置工作区')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', {name: '缓存'}));
@@ -403,7 +403,7 @@ describe('App', () => {
         expect(screen.getByText(`版本 ${version}`)).toBeInTheDocument();
         expect(screen.getByRole('button', {name: '检查更新'})).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', {name: '关闭设置'}));
-        expect(screen.getByRole('button', {name: '打开设置'})).toBeInTheDocument();
+        expect(topShortcuts().getByRole('button', {name: '设置'})).toBeInTheDocument();
         expect(screen.queryByLabelText('本地缓存')).not.toBeInTheDocument();
         expect(screen.queryByText(`版本 ${version}`)).not.toBeInTheDocument();
     });
@@ -422,7 +422,7 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(screen.getByRole('button', {name: '打开设置'}));
+        fireEvent.click(topShortcuts().getByRole('button', {name: '设置'}));
         fireEvent.click(screen.getByRole('button', {name: '缓存'}));
         expect(await screen.findByText('0 B / 5 GB')).toBeInTheDocument();
         expect(screen.getByText('已缓存 0 个文件')).toBeInTheDocument();
@@ -708,7 +708,7 @@ describe('App', () => {
         expect(openNativePdf).toHaveBeenCalledTimes(3);
     });
 
-    it('opens a browser PDF from the shared bar when native dialogs are unavailable', async () => {
+    it('opens a browser PDF from the Home toolbar when native dialogs are unavailable', async () => {
         vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:navigation-browser');
         vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
         const persistence = createEmptyPersistence();
@@ -727,10 +727,11 @@ describe('App', () => {
             />,
         );
 
-        const navigation = screen.getByLabelText('文档导航栏');
-        const navigationInput = screen.getByLabelText('从文档导航栏选择 PDF 文件') as HTMLInputElement;
+        expect(screen.queryByLabelText('文档导航栏')).not.toBeInTheDocument();
+        const navigation = screen.getByLabelText('SmartReader 顶部栏');
+        const navigationInput = screen.getByLabelText('选择 PDF 文件') as HTMLInputElement;
         const inputClick = vi.spyOn(navigationInput, 'click');
-        fireEvent.click(within(navigation).getByRole('button', {name: '打开新文件'}));
+        fireEvent.click(within(navigation).getByRole('button', {name: '打开文件'}));
 
         expect(inputClick).toHaveBeenCalledTimes(1);
         expect(openNativePdf).not.toHaveBeenCalled();
@@ -849,7 +850,7 @@ describe('App', () => {
         expect(await screen.findByRole('heading', {name: '快速上手'})).toBeInTheDocument();
         expect(screen.queryByLabelText('阅读工作区')).not.toBeInTheDocument();
         expect(
-            within(screen.getByLabelText('文档导航栏')).getByRole('button', {name: '首页'}),
+            mainNavigation().getByRole('button', {name: '首页'}),
         ).toHaveAttribute('aria-current', 'page');
     });
 
@@ -858,7 +859,7 @@ describe('App', () => {
         renderApp(<App bridge={{openNativePdf: vi.fn(), readDesktopPdf: vi.fn()}}
                        persistence={persistence} viewerRenderer={testViewerRenderer}/>);
         await waitFor(() => expect(screen.getByRole('button', {name: '卡片视图'})).toBeEnabled());
-        fireEvent.click(screen.getByRole('button', {name: '打开设置'}));
+        fireEvent.click(topShortcuts().getByRole('button', {name: '设置'}));
         fireEvent.click(screen.getByRole('button', {name: '外观'}));
         fireEvent.click(screen.getByRole('checkbox', {name: /进入首页时显示欢迎语/}));
         fireEvent.click(within(screen.getByLabelText('文档导航栏')).getByRole('button', {name: '首页'}));
@@ -870,7 +871,7 @@ describe('App', () => {
         expect(screen.getByRole('checkbox', {name: /进入首页时显示欢迎语/})).not.toBeChecked();
         expect(screen.getAllByRole('tab', {name: '设置'})).toHaveLength(1);
         fireEvent.click(within(screen.getByLabelText('文档导航栏')).getByRole('button', {name: '首页'}));
-        fireEvent.click(screen.getByRole('button', {name: '更多技巧'}));
+        fireEvent.click(screen.getByRole('button', {name: '快捷键总览'}));
         expect(screen.getByRole('heading', {name: '快捷键'})).toBeVisible();
         fireEvent.click(screen.getByRole('button', {name: '外观'}));
         expect(screen.getByRole('checkbox', {name: /进入首页时显示欢迎语/})).not.toBeChecked();
@@ -886,7 +887,7 @@ describe('App', () => {
         renderApp(<App bridge={{openNativePdf: vi.fn(), readDesktopPdf: vi.fn()}}
                        persistence={persistence} viewerRenderer={testViewerRenderer}/>);
         await waitFor(() => expect(screen.getByRole('button', {name: '卡片视图'})).toBeEnabled());
-        fireEvent.click(screen.getByRole('button', {name: '打开设置'}));
+        fireEvent.click(topShortcuts().getByRole('button', {name: '设置'}));
         fireEvent.click(screen.getByRole('button', {name: '外观'}));
         fireEvent.click(screen.getByRole('checkbox', {name: /进入首页时显示欢迎语/}));
         fireEvent.click(within(screen.getByLabelText('文档导航栏')).getByRole('button', {name: '首页'}));
@@ -1291,7 +1292,7 @@ describe('App', () => {
         );
 
         expect(
-            await within(screen.getByLabelText('文档导航栏')).findByRole('button', {name: '首页'}),
+            within(await screen.findByLabelText('文档导航栏')).getByRole('button', {name: '首页'}),
         ).toHaveAttribute(
             'aria-current',
             'page',
@@ -2866,7 +2867,7 @@ describe('App', () => {
         });
 
         fireEvent.click(screen.getByRole('button', {name: '最近文件 0'}));
-        fireEvent.click(within(screen.getByLabelText('文档导航栏')).getByRole('button', {name: '首页'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '首页'}));
         expect(screen.getByRole('button', {name: '卡片视图'})).toHaveAttribute('aria-pressed', 'true');
         expect(screen.queryByRole('region', {name: '欢迎使用 SmartReader'})).not.toBeInTheDocument();
         expect(screen.queryByRole('heading', {name: '快速上手'})).not.toBeInTheDocument();
@@ -3680,7 +3681,7 @@ describe('App', () => {
         expect(screen.getByText('当前没有快捷键冲突。')).toBeInTheDocument();
     });
 
-    it('routes top bar shortcuts to local workspaces', async () => {
+    it('routes retained top bar shortcuts and sidebar tools to local workspaces', async () => {
         const persistence = createEmptyPersistence();
         renderApp(
             <App
@@ -3694,16 +3695,14 @@ describe('App', () => {
         expect(screen.getByLabelText('文献导入工作区')).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', {name: '返回首页'}));
-        fireEvent.click(topShortcuts().getByRole('button', {name: '对比阅读'}));
-        expect(screen.getByLabelText('对比阅读工作区')).toBeInTheDocument();
-
-        fireEvent.click(screen.getByRole('button', {name: '返回首页'}));
-        fireEvent.click(topShortcuts().getByRole('button', {name: '批注管理'}));
+        expect(topShortcuts().queryByRole('button', {name: '对比阅读'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('tab', {name: '对比阅读'})).not.toBeInTheDocument();
+        fireEvent.click(mainNavigation().getByRole('button', {name: '批注管理'}));
         expect(screen.getByLabelText('批注管理工作区')).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', {name: '返回首页'}));
         vi.mocked(persistence.listAllAnnotations).mockClear();
-        fireEvent.click(screen.getByRole('button', {name: '书签'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '书签管理'}));
         expect(await screen.findByRole('region', {name: '书签管理'})).toBeInTheDocument();
         expect(persistence.loadBookmarkDashboard).toHaveBeenCalledTimes(1);
         expect(persistence.listAllAnnotations).not.toHaveBeenCalled();
@@ -3712,7 +3711,7 @@ describe('App', () => {
         expect(screen.queryByLabelText('书签管理工作区')).not.toBeInTheDocument();
 
         fireEvent.click(
-            within(screen.getByLabelText('文档导航栏')).getByRole('button', {name: '首页'}),
+            mainNavigation().getByRole('button', {name: '首页'}),
         );
         fireEvent.click(topShortcuts().getByRole('button', {name: '设置'}));
         expect(screen.getByLabelText('设置工作区')).toBeInTheDocument();
@@ -3847,7 +3846,7 @@ describe('App', () => {
         expect(screen.queryByLabelText('阅读工作区')).not.toBeInTheDocument();
     });
 
-    it('opens recent documents from the compare workspace', async () => {
+    it('opens a recent document from the home recent files workspace', async () => {
         vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:compare');
         vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
         const readDesktopPdf = vi.fn().mockResolvedValue({
@@ -3884,16 +3883,18 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(topShortcuts().getByRole('button', {name: '对比阅读'}));
-        fireEvent.click((await screen.findAllByRole('button', {name: /compare\.pdf/}))[0]);
+        fireEvent.click(await mainNavigation().findByRole('button', {name: '最近文件 1'}));
+        const recent = within(await screen.findByRole('region', {name: '最近文件'}));
+        fireEvent.click(await recent.findByRole('button', {name: '继续阅读 compare.pdf'}));
 
         await waitFor(() => {
             expect(readDesktopPdf).toHaveBeenCalledWith('/tmp/compare.pdf');
         });
         expect(await screen.findByRole('tab', {name: 'compare.pdf'})).toBeInTheDocument();
+        expect(await screen.findByLabelText('阅读工作区')).toBeInTheDocument();
     });
 
-    it('keeps the compare workspace visible when reopening a recent document fails', async () => {
+    it('keeps the home recent files workspace visible when reopening a recent document fails', async () => {
         const readDesktopPdf = vi.fn().mockRejectedValue(new Error('file does not exist'));
         const persistence = {
             ...createEmptyPersistence(),
@@ -3923,14 +3924,17 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(topShortcuts().getByRole('button', {name: '对比阅读'}));
-        expect(await screen.findByLabelText('对比阅读工作区')).toBeInTheDocument();
-        fireEvent.click((await screen.findAllByRole('button', {name: /missing-compare\.pdf/}))[0]);
+        fireEvent.click(await mainNavigation().findByRole('button', {name: '最近文件 1'}));
+        const recent = within(await screen.findByRole('region', {name: '最近文件'}));
+        fireEvent.click(await recent.findByRole('button', {name: '继续阅读 missing-compare.pdf'}));
 
         await waitFor(() => {
             expect(readDesktopPdf).toHaveBeenCalledWith('/tmp/missing-compare.pdf');
         });
-        expect(screen.getByLabelText('对比阅读工作区')).toBeInTheDocument();
+        expect(await screen.findByRole('dialog', {name: '打开失败'})).toHaveTextContent('无法打开该文件');
+        expect(screen.getByRole('region', {name: '最近文件'})).toBeInTheDocument();
+        expect(recent.getByText('文件已移动或删除')).toBeInTheDocument();
+        expect(screen.queryByRole('tab', {name: 'missing-compare.pdf'})).not.toBeInTheDocument();
         expect(screen.queryByLabelText('阅读工作区')).not.toBeInTheDocument();
     });
 
@@ -4021,7 +4025,7 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(topShortcuts().getByRole('button', {name: '批注管理'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '批注管理'}));
         expect(await screen.findByText('关键批注')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', {name: /关键批注/}));
 
@@ -4039,7 +4043,7 @@ describe('App', () => {
             expect(screen.queryByRole('tab', {name: 'records.pdf'})).not.toBeInTheDocument();
         });
 
-        fireEvent.click(screen.getByRole('button', {name: '书签'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '书签管理'}));
         expect(await screen.findByText('关键书签')).toBeInTheDocument();
         fireEvent.click(await screen.findByText('关键书签'));
         fireEvent.click(screen.getByRole('button', {name: '跳转到书签 关键书签'}));
@@ -4099,7 +4103,7 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(screen.getByRole('button', {name: '书签'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '书签管理'}));
         expect(await screen.findByRole('region', {name: '书签管理'})).toBeInTheDocument();
         fireEvent.click(await screen.findByText('失效书签'));
         fireEvent.click(screen.getByRole('button', {name: '跳转到书签 失效书签'}));
@@ -4670,7 +4674,7 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(screen.getByRole('button', {name: '书签'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '书签管理'}));
         fireEvent.click(await screen.findByText('Original bookmark'));
         fireEvent.click(screen.getByRole('button', {name: '编辑备注 Original bookmark'}));
         fireEvent.change(screen.getByRole('textbox', {name: '书签名称'}), {
@@ -4746,7 +4750,7 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(screen.getByRole('button', {name: '书签'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '书签管理'}));
         await screen.findByText('Delete success');
         fireEvent.click(screen.getByRole('button', {name: '批量操作'}));
         fireEvent.click(screen.getByRole('checkbox', {name: '选择书签 Delete success'}));
@@ -4798,7 +4802,7 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(screen.getByRole('button', {name: '书签'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '书签管理'}));
         expect(await screen.findByText('Retained bookmark')).toBeInTheDocument();
         fireEvent.click(screen.getByLabelText('全局搜索'));
         const searchDialog = await screen.findByRole('dialog', {name: '全局搜索'});
@@ -4825,11 +4829,11 @@ describe('App', () => {
             />,
         );
 
-        fireEvent.click(topShortcuts().getByRole('button', {name: '批注管理'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '批注管理'}));
         expect(await screen.findByText('批注加载失败，请重试。')).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', {name: '返回首页'}));
-        fireEvent.click(screen.getByRole('button', {name: '书签'}));
+        fireEvent.click(mainNavigation().getByRole('button', {name: '书签管理'}));
         await waitFor(() => {
             expect(screen.getAllByText('书签加载失败，请重试。').length).toBeGreaterThan(0);
         });

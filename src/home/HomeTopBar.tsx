@@ -1,33 +1,40 @@
-import {Bookmark, FileInput, FolderOpen, GitCompare, Highlighter, Search, Settings,} from 'lucide-react';
+import {FileInput, FolderOpen, Search, Settings} from 'lucide-react';
 import {type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, useRef} from 'react';
+import {defaultShortcutAliases, defaultShortcuts} from '../commands/commandRegistry';
 import {AppLogo} from '../components/AppLogo';
 
 type HomeTopBarProps = {
     themeSwitcher?: ReactNode;
+    searchShortcut?: string | null;
     onOpenPdf(): void;
     onOpenGlobalSearch(): void;
     onOpenImport(): void;
-    onOpenCompare(): void;
-    onOpenAnnotations(): void;
-    onOpenBookmarks(): void;
     onOpenSettings(): void;
 };
 
 const focusRestoreMarker = 'globalSearchRestoreFocus';
 
+function shortcutWithNamedSpace(shortcut: string) {
+    return shortcut.endsWith(' ') ? `${shortcut.slice(0, -1)}Space` : shortcut;
+}
+
 export function HomeTopBar({
                                themeSwitcher,
+                               searchShortcut = defaultShortcuts.globalSearch,
                                onOpenPdf,
                                onOpenGlobalSearch,
                                onOpenImport,
-                               onOpenCompare,
-                               onOpenAnnotations,
-                               onOpenBookmarks,
                                onOpenSettings,
                            }: HomeTopBarProps) {
     const mouseDownOnSearchRef = useRef(false);
     const ignoreNextSearchClickRef = useRef(false);
     const suppressNextSearchFocusRef = useRef(false);
+    const searchBindings = searchShortcut
+        ? [searchShortcut, ...defaultShortcutAliases('global.search.open', searchShortcut)].map(shortcutWithNamedSpace).join(' ')
+        : undefined;
+    const shortcutHint = searchShortcut ? shortcutWithNamedSpace(searchShortcut)
+        .replaceAll('Meta+', '⌘').replaceAll('Control+', 'Ctrl+')
+        .replaceAll('Shift+', '⇧').replaceAll('Alt+', '⌥') : null;
 
     const handleSearchFocus = (event: FocusEvent<HTMLInputElement>) => {
         if (event.currentTarget.dataset[focusRestoreMarker] === 'true') {
@@ -68,6 +75,7 @@ export function HomeTopBar({
     };
 
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
         if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             suppressNextSearchFocusRef.current = true;
@@ -87,17 +95,19 @@ export function HomeTopBar({
                     type="button"
                     className="top-open-button"
                     aria-label="打开文件"
+                    title="打开文件"
                     onClick={onOpenPdf}
                 >
-                    <FolderOpen size={18}/>
+                    <FolderOpen size={18} aria-hidden="true"/>
                     <span>打开文件</span>
                 </button>
             </div>
 
             <label className="global-search-trigger">
-                <Search size={18}/>
+                <Search size={18} aria-hidden="true"/>
                 <input
                     aria-label="全局搜索"
+                    aria-keyshortcuts={searchBindings}
                     placeholder="搜索文件、书签、批注..."
                     readOnly
                     type="search"
@@ -108,30 +118,17 @@ export function HomeTopBar({
                         mouseDownOnSearchRef.current = true;
                     }}
                 />
-                <kbd>⌘K</kbd>
+                {shortcutHint ? <kbd title={searchShortcut ?? undefined}>{shortcutHint}</kbd> : null}
             </label>
 
             {themeSwitcher}
             <nav className="top-shortcuts" aria-label="全局快捷入口">
                 <button type="button" aria-label="导入文献" title="导入文献" onClick={onOpenImport}>
-                    <FileInput size={18}/>
+                    <FileInput size={18} aria-hidden="true"/>
                     <span>导入文献</span>
                 </button>
-                <button type="button" aria-label="对比阅读" title="对比阅读" onClick={onOpenCompare}>
-                    <GitCompare size={18}/>
-                    <span>对比阅读</span>
-                </button>
-                <button type="button" aria-label="批注管理" title="批注管理" onClick={onOpenAnnotations}>
-                    <Highlighter size={18}/>
-                    <span>批注管理</span>
-                </button>
-                <button type="button" aria-label="书签" title="书签管理" onClick={onOpenBookmarks}>
-                    <Bookmark size={18}/>
-                    <span>书签</span>
-                </button>
                 <button type="button" aria-label="设置" title="设置" onClick={onOpenSettings}>
-                    <Settings size={18}/>
-                    <span>设置</span>
+                    <Settings size={18} aria-hidden="true"/>
                 </button>
             </nav>
         </header>

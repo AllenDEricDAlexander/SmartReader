@@ -2,6 +2,7 @@ import {
     BookmarkPlus,
     ChevronLeft,
     ChevronRight,
+    Columns2,
     FileText,
     ListOrdered,
     MoveLeft,
@@ -20,6 +21,9 @@ import type {ViewerSearchState} from '../viewer/viewerTypes';
 
 type ReaderToolbarProps = {
     themeSwitcher?: ReactNode;
+    comparisonActions?: ReactNode;
+    compareButtonRef?: RefObject<HTMLButtonElement>;
+    onToggleCompare?(): void;
     activeSession: DocumentSession | null;
     searchText: string;
     searchState: ViewerSearchState;
@@ -53,6 +57,9 @@ type ReaderToolbarProps = {
 
 export function ReaderToolbar({
                                   themeSwitcher,
+                                  comparisonActions,
+                                  compareButtonRef,
+                                  onToggleCompare,
                                   activeSession,
                                   searchText,
                                   searchState,
@@ -117,6 +124,15 @@ export function ReaderToolbar({
                     {sidebarOpen ? <PanelLeftClose size={16} aria-hidden="true"/> :
                         <PanelLeftOpen size={16} aria-hidden="true"/>}<span>当前阅读</span>
                 </button>
+                {onToggleCompare && <button type="button" ref={compareButtonRef}
+                    className="toolbar-text-button reader-compare-toggle"
+                    aria-label={comparisonActions ? '退出对比' : '对比阅读'}
+                    title={comparisonActions ? '返回当前文献单栏阅读' : '选择另一份 PDF 或对照本篇的不同页面'}
+                    aria-pressed={Boolean(comparisonActions)} aria-haspopup={comparisonActions ? undefined : 'dialog'}
+                    disabled={!comparisonActions && (!activeSession || activeSession.status === 'error')}
+                    onClick={event => { event.currentTarget.focus(); onToggleCompare(); }}>
+                    <Columns2 size={16} aria-hidden="true"/><span>{comparisonActions ? '退出对比' : '对比'}</span>
+                </button>}
                 <button type="button" className="toolbar-text-button toolbar-panel-toggle" ref={documentInfoButtonRef} aria-label="文献信息"
                         onClick={onToggleDocumentInfo}
                         title={documentInfoOpen ? '收起文献信息' : '展开文献信息'} aria-expanded={documentInfoOpen}
@@ -186,7 +202,7 @@ export function ReaderToolbar({
 
             <div className="toolbar-divider" aria-hidden="true"/>
 
-            <div className="toolbar-group" role="group" aria-label="页码跳转">
+            {comparisonActions ?? <div className="toolbar-group" role="group" aria-label="页码跳转">
                 <button
                     type="button"
                     className="toolbar-icon-button"
@@ -244,7 +260,7 @@ export function ReaderToolbar({
                 >
                     <ChevronRight size={16}/>
                 </button>
-            </div>
+            </div>}
 
             <div className="toolbar-group push">
                 {onToggleAi ? <button type="button" className="toolbar-text-button toolbar-panel-toggle toolbar-ai-toggle" ref={aiButtonRef} aria-label="AI 助手"

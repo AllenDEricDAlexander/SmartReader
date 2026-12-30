@@ -101,7 +101,6 @@ function renderSwitch(overrides: Partial<ReaderWorkspaceSwitchTestProps> = {}) {
         jumpToActiveDocumentPage: vi.fn(),
         jumpToPage: vi.fn(),
         onTagsChange: vi.fn(),
-        openCompareDocument: vi.fn(),
         openFavoriteDocument: vi.fn(),
         openGlobalSearch: vi.fn(),
         openHomeSidebarPage: vi.fn(),
@@ -164,7 +163,8 @@ describe('ReaderWorkspaceSwitch', () => {
 
         expect(screen.getByRole('button', {name: '打开文件'})).toBeInTheDocument();
         expect(screen.queryByLabelText('本地缓存')).not.toBeInTheDocument();
-        expect(screen.getByRole('button', {name: '打开设置'})).toBeInTheDocument();
+        expect(within(screen.getByRole('navigation', {name: '全局快捷入口'})).getByRole('button', {name: '设置'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: '对比阅读'})).not.toBeInTheDocument();
     });
 
     it('renders tag management as a home sidebar page', async () => {

@@ -1,8 +1,13 @@
+import {invoke} from '@tauri-apps/api/core';
 import {fireEvent, screen, within} from '@testing-library/react';
 import type {ComponentProps} from 'react';
 import {describe, expect, it, vi} from 'vitest';
 import {renderApp} from '../test/renderApp';
+import {isTauriRuntimeAvailable} from '../platform/tauriRuntime';
 import {HomeSidebar} from './HomeSidebar';
+
+vi.mock('@tauri-apps/api/core', () => ({invoke: vi.fn().mockResolvedValue(null)}));
+vi.mock('../platform/tauriRuntime', () => ({isTauriRuntimeAvailable: vi.fn().mockReturnValue(false)}));
 
 function renderSidebar(overrides: Partial<ComponentProps<typeof HomeSidebar>> = {}) {
     const props = {
@@ -21,11 +26,9 @@ function renderSidebar(overrides: Partial<ComponentProps<typeof HomeSidebar>> = 
         onOpenTags: vi.fn(),
         onOpenNotes: vi.fn(),
         onOpenManuscripts: vi.fn(),
-        onOpenFullTextSearch: vi.fn(),
         onOpenAnnotations: vi.fn(),
         onOpenBookmarks: vi.fn(),
-        onOpenCompare: vi.fn(),
-        onOpenSettings: vi.fn(),
+        onOpenAi: vi.fn(),
         ...overrides,
     } satisfies ComponentProps<typeof HomeSidebar>;
 
@@ -55,10 +58,9 @@ describe('HomeSidebar', () => {
             '标签管理',
             '笔记管理',
             '我的书稿',
-            '全文搜索',
+            'AI 科研助手',
             '批注管理',
             '书签管理',
-            '对比阅读',
         ].forEach((label) => {
             expect(within(nav).getByRole('button', {name: new RegExp(label)})).toBeInTheDocument();
         });
@@ -69,9 +71,12 @@ describe('HomeSidebar', () => {
         expect(within(nav).getByRole('button', {name: '最近文件 7'})).toBeInTheDocument();
         expect(within(nav).getByRole('button', {name: '收藏文件 3'})).toBeInTheDocument();
         expect(within(nav).getByRole('button', {name: '会话恢复 2'})).toBeInTheDocument();
+        expect(within(nav).queryByRole('button', {name: '全文搜索'})).not.toBeInTheDocument();
+        expect(within(nav).queryByRole('button', {name: '对比阅读'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: '打开设置'})).not.toBeInTheDocument();
     });
 
-    it('forwards every navigation action and opens settings from the footer', () => {
+    it('forwards every retained sidebar navigation action', () => {
         const props = renderSidebar();
 
         fireEvent.click(screen.getByRole('button', {name: '首页'}));
@@ -83,11 +88,9 @@ describe('HomeSidebar', () => {
         fireEvent.click(screen.getByRole('button', {name: '标签管理'}));
         fireEvent.click(screen.getByRole('button', {name: '笔记管理'}));
         fireEvent.click(screen.getByRole('button', {name: '我的书稿'}));
-        fireEvent.click(screen.getByRole('button', {name: '全文搜索'}));
+        fireEvent.click(screen.getByRole('button', {name: 'AI 科研助手'}));
         fireEvent.click(screen.getByRole('button', {name: '批注管理'}));
         fireEvent.click(screen.getByRole('button', {name: '书签管理'}));
-        fireEvent.click(screen.getByRole('button', {name: '对比阅读'}));
-        fireEvent.click(screen.getByRole('button', {name: '打开设置'}));
 
         expect(props.onOpenHome).toHaveBeenCalledTimes(1);
         expect(props.onOpenRecentFiles).toHaveBeenCalledTimes(1);
@@ -98,11 +101,9 @@ describe('HomeSidebar', () => {
         expect(props.onOpenTags).toHaveBeenCalledTimes(1);
         expect(props.onOpenNotes).toHaveBeenCalledTimes(1);
         expect(props.onOpenManuscripts).toHaveBeenCalledTimes(1);
-        expect(props.onOpenFullTextSearch).toHaveBeenCalledTimes(1);
+        expect(props.onOpenAi).toHaveBeenCalledTimes(1);
         expect(props.onOpenAnnotations).toHaveBeenCalledTimes(1);
         expect(props.onOpenBookmarks).toHaveBeenCalledTimes(1);
-        expect(props.onOpenCompare).toHaveBeenCalledTimes(1);
-        expect(props.onOpenSettings).toHaveBeenCalledTimes(1);
     });
 
     it('keeps cache details and version information out of the home sidebar', () => {
@@ -111,6 +112,22 @@ describe('HomeSidebar', () => {
         expect(screen.queryByLabelText('本地缓存')).not.toBeInTheDocument();
         expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
         expect(screen.queryByText('版本信息')).not.toBeInTheDocument();
-        expect(screen.getByRole('button', {name: '打开设置'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: '打开设置'})).not.toBeInTheDocument();
+    });
+
+    it('keeps the real account entry in the desktop sidebar footer', async () => {
+        vi.mocked(isTauriRuntimeAvailable).mockReturnValue(true);
+        vi.mocked(invoke).mockClear().mockResolvedValue(null);
+        try {
+            renderSidebar();
+            const account = screen.getByRole('button', {name: '登录'});
+            expect(account).toBeInTheDocument();
+            expect(account).toHaveAttribute('aria-haspopup', 'dialog');
+            expect(invoke).toHaveBeenCalledWith('account_identity');
+            fireEvent.click(account);
+            expect(await screen.findByRole('button', {name: '在浏览器登录'})).toBeInTheDocument();
+        } finally {
+            vi.mocked(isTauriRuntimeAvailable).mockReturnValue(false);
+        }
     });
 });

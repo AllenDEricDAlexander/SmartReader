@@ -178,11 +178,13 @@ SmartReader stores runtime configuration locally inside the application—no `.e
 ### 1. PDF Library, Custom Outlines, Comparison, and Notes Export
 
 - **Resume reading** on Home returns to the last page of your most recently read, unfinished document. An open document reuses its existing tab. Clearing the recent list keeps local files available through Favorites and search.
-- **Global search** opens with `⌘K` or `Ctrl+K` by default. Filter matches by file, bookmark, annotation, current document, or library text. Use `↑` and `↓` to select a result, `Enter` to open it, and `Esc` to close search.
+- **Global search** opens from the search box at the top of Home or with `⌘K` or `Ctrl+K` by default. Filter matches by file, bookmark, annotation, current document, or library text. Use `↑` and `↓` to select a result, `Enter` to open it, and `Esc` to close search.
 - **Recent files, Favorites, and Library** share column preferences on this device. Use the column icon next to Actions to choose fields or restore the defaults. Select the current page or all filtered results, with `10 / 20 / 50` rows per page. Recent files and Favorites also match the paper title, authors, journal, year, keywords, and DOI. In the library, the preview moves below the list in narrow windows.
 - **Outline search** finds chapter titles inside collapsed branches of built-in and custom PDF outlines. Press `Enter` to go to the first valid destination, or use the arrow keys to choose among chapters with similar titles. Clearing the search restores the previous tree.
 - **Custom PDF Outlines**: Open **Outline → Edit Outline** in the reader to create an outline for PDFs lacking bookmarks, nest/reorder chapters, or apply **Batch Offset** (for example, `+2` from the selected chapter onward when printed page numbers differ from PDF page indices). Custom outlines never alter the original PDF and can be cleared or restored to the built-in outline at any time.
-- **Side-by-Side Comparison**: Open two PDFs side by side with independent navigation, zoom, and read-only annotation overlays. Locking an encrypted paper immediately clears its comparison pane.
+- **Compare while reading** by choosing **Compare** in the PDF toolbar. Pick another paper, select the current book to view two pages at once, or open a local PDF temporarily without importing it. Click the reference title to replace it.
+- **Both views share one document tab.** Search, bookmarks and editing apply to the main book. Reference annotations are read-only. **Exit comparison** keeps your current page and restores the original zoom and sidebar. You can also select two managed papers in Library, Recent files or Favorites and choose **Compare selected**. The first selection becomes the main book.
+- **Linked paging** keeps the initial page difference. Linking pages 3 and 8 means turning to page 4 in the main book takes the reference to page 9. Zoom each side independently. Drag the divider to resize the panes or double-click to restore equal widths. Swapping sides and switching tabs preserve each view’s page and zoom. Locking a folder or removing its encryption clears the affected views.
 - **Standalone Notes Summary PDF**: Select one or multiple papers in Library (or Notes Management across both managed papers and legacy path documents) to export a structured summary PDF sorted by paper and page number—complete with highlights, underlines, colors, tags, quotes, timestamps, and bookmark notes. An offline CJK font (`Noto Sans SC`, ~6 MB) is embedded so exported notes remain searchable and copyable across PDF viewers.
 
 ### 2. Markdown Manuscript Workbench
@@ -271,7 +273,7 @@ flowchart LR
 │   ├── settings/       # Reusable settings primitives, AI provider config, and storage migration UI
 │   ├── tags/           # Document and annotation tag management
 │   ├── viewer/         # pdfjs-dist isolation bridge, page preview cache, and selection markup menu
-│   └── workspaces/     # Side-by-side dual-PDF comparison workspace
+│   └── workspaces/     # In-reader comparison, paper picker, annotation and bookmark management
 ├── src-tauri/src/
 │   ├── account/            # Native auth flow and macOS Keychain / in-memory session storage
 │   ├── db.rs               # SQLite initialization and incremental migrations (001..013)

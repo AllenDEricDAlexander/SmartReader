@@ -4,6 +4,18 @@ import {PaperPreview} from './PaperPreview';
 import {paperFixture} from './libraryUiTestUtils';
 
 describe('paper preview', () => {
+    it('keeps the preview container mounted while resetting the contents for the next paper', () => {
+        const view = render(<PaperPreview paper={paperFixture()}/>);
+        const panel = screen.getByLabelText('文献预览');
+        const field = within(panel).getByRole('button', {name: /摘要/});
+        fireEvent.click(field);
+        expect(field).toHaveAttribute('aria-expanded', 'true');
+        view.rerender(<PaperPreview paper={paperFixture('paper-2', '另一篇')}/>);
+        expect(screen.getByLabelText('文献预览')).toBe(panel);
+        expect(within(panel).getByRole('heading', {name: '另一篇'})).toBeInTheDocument();
+        expect(within(panel).getByRole('button', {name: /摘要/})).toHaveAttribute('aria-expanded', 'false');
+    });
+
     it('shows complete academic information, actual reading time and navigable annotations', () => {
         const paper = paperFixture();
         paper.annotations = [{

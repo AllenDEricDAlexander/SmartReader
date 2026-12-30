@@ -4,6 +4,8 @@ import {fireEvent, screen, waitFor, within} from '@testing-library/react';
 import type {ComponentProps} from 'react';
 import {describe, expect, it, vi} from 'vitest';
 import type {FavoriteDocument} from '../favorites/favoriteModels';
+import {paperToPersistedDocument} from '../library/libraryPersistence';
+import {paperFixture} from '../library/libraryUiTestUtils';
 import type {PersistedDocument} from '../persistence/persistenceApi';
 import {defaultReaderPreferences} from '../preferences/preferencesStore';
 import type {Tag, TagDashboard} from '../tags/tagModels';
@@ -249,7 +251,6 @@ function createDashboardProps(
         onOpenSettings: vi.fn(),
         onOpenTags: vi.fn(),
         onOpenNotes: vi.fn(),
-        onOpenFullTextSearch: vi.fn(),
         tagPersistence: createTagPersistence(),
         onTagsChange: vi.fn(),
         onOpenTagDocument: vi.fn(),
@@ -413,6 +414,60 @@ describe('HomeDashboard', () => {
         expect(screen.getByRole('button', {name: '标签管理'})).toBeInTheDocument();
     });
 
+    it('routes retained primary toolbar actions and sidebar tools without duplicate navigation', () => {
+        const onOpenGlobalSearch = vi.fn();
+        const onOpenImport = vi.fn();
+        const onOpenAnnotations = vi.fn();
+        const onOpenBookmarks = vi.fn();
+        const onOpenSettings = vi.fn();
+        renderDashboard({onOpenGlobalSearch, onOpenImport, onOpenAnnotations, onOpenBookmarks, onOpenSettings});
+
+        const top = within(screen.getByLabelText('SmartReader 顶部栏'));
+        const sidebar = within(screen.getByRole('navigation', {name: '主导航'}));
+        expect(top.getAllByRole('searchbox', {name: '全局搜索'})).toHaveLength(1);
+        expect(sidebar.queryByRole('button', {name: '全文搜索'})).not.toBeInTheDocument();
+        expect(sidebar.queryByRole('button', {name: '对比阅读'})).not.toBeInTheDocument();
+        expect(sidebar.queryByRole('button', {name: '设置'})).not.toBeInTheDocument();
+        expect(top.queryByRole('button', {name: '批注管理'})).not.toBeInTheDocument();
+        expect(top.queryByRole('button', {name: '书签'})).not.toBeInTheDocument();
+        expect(top.queryByRole('button', {name: '对比阅读'})).not.toBeInTheDocument();
+        fireEvent.click(top.getByRole('searchbox', {name: '全局搜索'}));
+        fireEvent.click(top.getByRole('button', {name: '导入文献'}));
+        fireEvent.click(top.getByRole('button', {name: '设置'}));
+        fireEvent.click(sidebar.getByRole('button', {name: '批注管理'}));
+        fireEvent.click(sidebar.getByRole('button', {name: '书签管理'}));
+        [onOpenGlobalSearch, onOpenImport, onOpenSettings, onOpenAnnotations, onOpenBookmarks]
+            .forEach((callback) => expect(callback).toHaveBeenCalledOnce());
+    });
+
+    it.each([
+        ['recentFiles', '最近文件'],
+        ['favoriteFiles', '收藏文件'],
+    ] as const)('keeps the selected-pair action in the %s list without an independent compare menu', (activeSidebarPage, label) => {
+        const papers = [paperFixture('first'), paperFixture('second')];
+        const documents = papers.map(paperToPersistedDocument);
+        const onComparePapers = vi.fn();
+        renderDashboard({activeSidebarPage, recentDocuments: documents, favoriteDocuments: documents,
+            libraryPapers: papers, onComparePapers});
+
+        expect(screen.queryByRole('button', {name: '对比阅读'})).not.toBeInTheDocument();
+        const list = within(screen.getByRole('region', {name: label}));
+        fireEvent.click(list.getByRole('checkbox', {name: '选择 second.pdf'}));
+        expect(list.queryByRole('button', {name: '对比所选'})).not.toBeInTheDocument();
+        fireEvent.click(list.getByRole('checkbox', {name: '选择 first.pdf'}));
+        fireEvent.click(list.getByRole('button', {name: '对比所选'}));
+        expect(onComparePapers).toHaveBeenCalledExactlyOnceWith(['second', 'first']);
+    });
+
+    it('passes the saved global search shortcut to the toolbar', () => {
+        renderDashboard({preferences: {
+            ...defaultReaderPreferences,
+            shortcuts: {...defaultReaderPreferences.shortcuts, 'global.search.open': 'Alt+P'},
+        }});
+        expect(screen.getByRole('searchbox', {name: '全局搜索'})).toHaveAttribute('aria-keyshortcuts', 'Alt+P');
+        expect(screen.getByText('⌥P')).toHaveAttribute('title', 'Alt+P');
+    });
+
     it('renders the home assist rail and removes the temporary status cards', () => {
         renderDashboard({activeSidebarPage: 'home'});
 
@@ -473,12 +528,11 @@ describe('HomeDashboard', () => {
         fireEvent.click(within(assist).getByRole('button', {name: /书签管理/}));
         fireEvent.click(within(assist).getByRole('button', {name: /批注与高亮/}));
         fireEvent.click(within(assist).getByRole('button', {name: /快捷键总览/}));
-        fireEvent.click(within(assist).getByRole('button', {name: '更多技巧'}));
 
         expect(onOpenGlobalSearch).toHaveBeenCalledTimes(1);
         expect(onOpenBookmarks).toHaveBeenCalledTimes(1);
         expect(onOpenAnnotations).toHaveBeenCalledTimes(1);
-        expect(onOpenSettings).toHaveBeenCalledTimes(2);
+        expect(onOpenSettings).toHaveBeenCalledOnce();
     });
 
     it('shows fallback notices for unavailable desktop association and update checks', () => {
@@ -632,14 +686,12 @@ describe('HomeDashboard', () => {
         expect(screen.getByText('标签概览')).toBeInTheDocument();
     });
 
-    it('does not render full-text search as a home blank page', () => {
-        renderDashboard({activeSidebarPage: 'fullTextSearch'});
+    it('offers the global search box without a duplicate full-text search page', () => {
+        renderDashboard();
 
         expect(screen.getByText('快速开始')).toBeInTheDocument();
-        expect(screen.getByRole('button', {name: '全文搜索'})).toHaveAttribute(
-            'aria-current',
-            'page',
-        );
+        expect(screen.queryByRole('button', {name: '全文搜索'})).not.toBeInTheDocument();
+        expect(screen.getByRole('searchbox', {name: '全局搜索'})).toBeInTheDocument();
         expect(screen.queryByRole('region', {name: '全文搜索'})).not.toBeInTheDocument();
     });
 

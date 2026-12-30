@@ -102,7 +102,7 @@ describe('ReaderTabs shared document navigation', () => {
         expect(screen.getByRole('tab', {name: /B\.pdf/})).toHaveAttribute('aria-selected', 'false');
     });
 
-    it('renders home, tabs, close siblings, and the new-file action', () => {
+    it('keeps open tabs on Home without duplicating its file picker', () => {
         renderTabs({homeActive: true});
 
         expect(screen.getByLabelText('文档导航栏')).toBeInTheDocument();
@@ -112,7 +112,8 @@ describe('ReaderTabs shared document navigation', () => {
         expect(screen.getByRole('tab', {name: /B\.pdf/})).toBeInTheDocument();
         expect(screen.getByRole('button', {name: '关闭文档 A.pdf'})).toBeInTheDocument();
         expect(screen.getByRole('button', {name: '关闭文档 B.pdf'})).toBeInTheDocument();
-        expect(screen.getByRole('button', {name: '打开新文件'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: '打开新文件'})).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('从文档导航栏选择 PDF 文件')).not.toBeInTheDocument();
         expect(screen.getByRole('tablist', {name: '已打开文档'}).querySelector('button button')).toBeNull();
     });
 

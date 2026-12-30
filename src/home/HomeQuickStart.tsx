@@ -109,8 +109,8 @@ export function HomeQuickStart({
           <FolderUp size={56} strokeWidth={1.5}/>
         </span>
                 <div className="quick-start-copy">
-                    <strong>{compact ? '打开 PDF' : '点击选择 PDF / 拖拽文件到此处'}</strong>
-                    <span id="home-import-description">{compact ? '可拖入文件或文件夹' : '单个 PDF 直接阅读，文件夹及子文件夹中的 PDF 自动批量导入'}</span>
+                    <strong>{compact ? '拖入 PDF 或文件夹' : '点击选择 PDF / 拖拽文件到此处'}</strong>
+                    <span id="home-import-description">{compact ? '单篇直接阅读，文件夹批量导入' : '单个 PDF 直接阅读，文件夹及子文件夹中的 PDF 自动批量导入'}</span>
                 </div>
                 <div className="quick-start-actions">
                     <button type="button" className="assist-link-button" onClick={onOpenFolder}>

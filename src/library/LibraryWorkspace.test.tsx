@@ -291,6 +291,25 @@ describe('library workspace', () => {
         expect(screen.queryByText('已选 1 篇')).not.toBeInTheDocument();
     });
 
+    it('keeps the decryption dialog available for retry when the protected PDF cannot be read', async () => {
+        const props = await setup();
+        const folder = await props.library.createFolder('测试分类');
+        await props.library.categorize(['paper-1'], [folder.id], 'move');
+        await props.library.encryptFolder(folder.id, 'vault password');
+        const protectedPdf = props.files.get('paper-1')!;
+        props.files.delete('paper-1');
+        render(<LibraryWorkspace {...props}/>);
+        fireEvent.change(screen.getByLabelText('文献分类筛选'), {target: {value: folder.id}});
+        chooseFolderAction('解除加密');
+        const dialog = within(screen.getByRole('dialog', {name: '解除文件夹加密'}));
+        fireEvent.click(dialog.getByRole('button', {name: '确认解除加密'}));
+        expect(await dialog.findByRole('alert')).toHaveTextContent('文件不存在');
+        props.files.set('paper-1', protectedPdf);
+        fireEvent.click(dialog.getByRole('button', {name: '确认解除加密'}));
+        expect(await screen.findByText('文件夹加密已解除。')).toBeInTheDocument();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
     it('shows actionable failures instead of silently ignoring unavailable AI configuration', async () => {
         const props = await setup();
         render(<LibraryWorkspace {...props} />);

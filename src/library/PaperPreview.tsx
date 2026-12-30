@@ -20,7 +20,12 @@ export type PaperPreviewProps = {
 };
 
 export function PaperPreview(props: PaperPreviewProps) {
-    return <PreviewContent key={props.paper.id} {...props} />;
+    // Keep the panel in the scroll layout while hover replaces the paper.
+    // Only document-specific controls and pending actions should be remounted.
+    const Container = props.showHeader === false ? 'div' : 'aside';
+    return <Container className="paper-preview" aria-label="文献预览">
+        <PreviewContent key={props.paper.id} {...props}/>
+    </Container>;
 }
 
 function PreviewContent({
@@ -84,11 +89,10 @@ function PreviewContent({
         }
     };
 
-    const Container = showHeader ? 'aside' : 'div';
     const hasDistinctFileName = Boolean(paper.metadata.title) && paper.metadata.title !== paper.fileName;
 
     return (
-        <Container className="paper-preview" aria-label="文献预览">
+        <>
             {showHeader ? <header className="paper-preview-header">
                 <span><FileText size={16} aria-hidden="true"/>文献信息</span>
                 <div>
@@ -175,7 +179,7 @@ function PreviewContent({
                     </section> : null}
                 </> : null}
             </div>
-        </Container>
+        </>
     );
 }
 

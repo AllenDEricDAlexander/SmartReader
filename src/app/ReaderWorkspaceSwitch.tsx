@@ -28,9 +28,9 @@ import type {ViewerActions, ViewerController} from '../viewer/viewerController';
 import type {ViewerDocumentInfo, ViewerSearchState,} from '../viewer/viewerTypes';
 import {AnnotationManagerWorkspace} from '../workspaces/AnnotationManagerWorkspace';
 import {BookmarkManagerWorkspace} from '../workspaces/BookmarkManagerWorkspace';
-import {CompareWorkspace} from '../workspaces/CompareWorkspace';
+import type {ComparisonControls} from '../reader/hooks/useReaderComparisons';
+import type {PdfRenderer} from '../viewer/DeferredPdfViewer';
 import {ImportWorkspace} from '../workspaces/ImportWorkspace';
-import {LibraryCompareWorkspace} from '../workspaces/LibraryCompareWorkspace';
 import {useResearch} from './ResearchContext';
 import type {AppWorkspace} from './appTypes';
 import {type ChangeMarkup, NoteDrafts} from '../reader/annotations/NoteDrafts';
@@ -46,6 +46,11 @@ type ReaderWorkspaceSwitchProps = {
     themeSwitcher?: ReactNode;
     workspaceContent?: ReactNode;
     importContent?: ReactNode;
+    comparison?: ComparisonControls;
+    readerReady?: boolean;
+    viewerRenderer?: PdfRenderer;
+    onComparePapers?(ids: [string, string]): void;
+    onOpenReference?(id: string, page: number): void;
     onImportFolder?(): void | Promise<void>;
     importing?: boolean;
     activeAnnotations: ReaderAnnotation[];
@@ -116,7 +121,6 @@ type ReaderWorkspaceSwitchProps = {
     jumpToActiveDocumentPage(page: number): void;
     jumpToPage(page: number): void;
     onTagsChange(update: SetStateAction<Tag[]>): void;
-    openCompareDocument(document: PersistedDocument): void | Promise<void>;
     openFavoriteDocument(document: FavoriteDocument): void | Promise<void | boolean>;
     openGlobalSearch(): void;
     openHomeSidebarPage(page: HomeSidebarPage): void;
@@ -149,6 +153,11 @@ export function ReaderWorkspaceSwitch({
                                           themeSwitcher,
                                           workspaceContent,
                                           importContent,
+                                          comparison,
+                                          readerReady,
+                                          viewerRenderer,
+                                          onComparePapers,
+                                          onOpenReference,
                                           onImportFolder,
                                           importing,
                                           activeAnnotations,
@@ -217,7 +226,6 @@ export function ReaderWorkspaceSwitch({
                                           jumpToActiveDocumentPage,
                                           jumpToPage,
                                           onTagsChange,
-                                          openCompareDocument,
                                           openFavoriteDocument,
                                           openGlobalSearch,
                                           openHomeSidebarPage,
@@ -277,14 +285,6 @@ export function ReaderWorkspaceSwitch({
                     canOpenNativePdf={canOpenNativePdf}
                     onClose={closeToolWorkspace}
                 />
-            ) : null}
-            {activeWorkspace === 'compare' ? (
-                research ? <LibraryCompareWorkspace library={research.library} onClose={closeToolWorkspace}/> :
-                    <CompareWorkspace
-                        recentDocuments={recentDocuments}
-                        onOpenDocument={openCompareDocument}
-                        onClose={closeToolWorkspace}
-                    />
             ) : null}
             {activeWorkspace === 'annotations' ? (
                 <AnnotationManagerWorkspace
@@ -346,6 +346,11 @@ export function ReaderWorkspaceSwitch({
                 <ReaderWorkspaceView
                     key={activeSession.id}
                     outline={outline}
+                    comparison={comparison}
+                    readerReady={readerReady}
+                    sessions={documents.sessions}
+                    viewerRenderer={viewerRenderer}
+                    onOpenReference={onOpenReference}
                     themeSwitcher={themeSwitcher}
                     activeAnnotations={activeAnnotations}
                     activeBookmarks={activeBookmarks}
@@ -467,7 +472,7 @@ export function ReaderWorkspaceSwitch({
                     canOpenNativePdf={canOpenNativePdf}
                     onOpenGlobalSearch={openGlobalSearch}
                     onOpenImport={() => openShortcutWorkspace('import')}
-                    onOpenCompare={() => openShortcutWorkspace('compare')}
+                    onComparePapers={onComparePapers}
                     onOpenAnnotations={() => openShortcutWorkspace('annotations')}
                     onOpenBookmarks={() => {
                         openHomeSidebarPage('bookmarks');
@@ -481,7 +486,6 @@ export function ReaderWorkspaceSwitch({
                     onOpenFolders={() => openHomeSidebarPage('folders')}
                     onOpenNotes={() => openHomeSidebarPage('notes')}
                     onOpenManuscripts={() => openHomeSidebarPage('manuscripts')}
-                    onOpenFullTextSearch={openGlobalSearch}
                     onOpenShortcutSettings={() => openSettingsWorkspace('shortcuts')}
                     onOpenSettings={() => openSettingsWorkspace()}
                     onOpenTags={() => openHomeSidebarPage('tags')}

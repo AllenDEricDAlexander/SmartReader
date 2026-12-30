@@ -10,6 +10,7 @@ import {fileMetadataMatch} from './fileMetadata';
 import type {HomeRecentViewMode} from '../preferences/preferencesModels';
 import type {Paper} from '../library/libraryModels';
 import type {Tag} from '../tags/tagModels';
+import {CompareSelectionButton} from '../workspaces/CompareSelectionButton';
 import {HomeActionNotice} from './HomeActionNotice';
 import {formatDateTime, formatProgressPercent, getDirectoryPath} from './homeDisplayUtils';
 import {
@@ -40,6 +41,7 @@ type HomeRecentFilesWorkspaceProps = {
     onRemoveRecentDocuments?(documents: PersistedDocument[]): void | Promise<void>;
     onClearRecentDocuments?(): void | Promise<void>;
     onOpenTags?(): void;
+    onComparePapers?(ids: [string, string]): void;
 };
 
 function formatPageProgress(document: PersistedDocument) {
@@ -78,6 +80,7 @@ export function HomeRecentFilesWorkspace({
                                              onRemoveRecentDocuments,
                                              onClearRecentDocuments,
                                              onOpenTags,
+                                             onComparePapers,
                                          }: HomeRecentFilesWorkspaceProps) {
     const [query, setQuery] = useState('');
     const [sortMode, setSortMode] = useState<RecentSortMode>('recent');
@@ -528,6 +531,14 @@ export function HomeRecentFilesWorkspace({
                                 <span>已选择 {selectedDocuments.length} 个文件</span>
                                 {selectedOutsidePage ?
                                     <span>其中 {selectedOutsidePage} 个不在当前显示范围</span> : null}
+                                {selectedDocuments.length === selectedDocumentKeys.size ? (
+                                    <CompareSelectionButton
+                                        selectedKeys={selectedDocumentKeys}
+                                        getPaperId={(key) => key.startsWith('paper:') ? papersByKey?.get(key)?.id : undefined}
+                                        disabled={confirmDialog !== null}
+                                        onCompare={onComparePapers}
+                                    />
+                                ) : null}
                                 <select
                                     value={batchTagId}
                                     aria-label="批量选择标签"

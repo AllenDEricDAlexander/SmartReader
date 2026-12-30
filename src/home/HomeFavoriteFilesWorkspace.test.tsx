@@ -2,6 +2,8 @@ import {act, fireEvent, screen, waitFor, within} from '@testing-library/react';
 import type {ComponentProps} from 'react';
 import {describe, expect, it, vi} from 'vitest';
 import type {FavoriteDocument} from '../favorites/favoriteModels';
+import {paperToPersistedDocument} from '../library/libraryPersistence';
+import {paperFixture} from '../library/libraryUiTestUtils';
 import type {Tag} from '../tags/tagModels';
 import {renderApp} from '../test/renderApp';
 import {HomeFavoriteFilesWorkspace} from './HomeFavoriteFilesWorkspace';
@@ -200,6 +202,65 @@ describe('HomeFavoriteFilesWorkspace', () => {
         fireEvent.click(screen.getByRole('button', {name: '列表视图'}));
         expect(screen.getByRole('checkbox', {name: '选择 Beta Research.pdf'})).toBeChecked();
         expect(screen.getByRole('checkbox', {name: '选择 Alpha Notes.pdf'})).toBeChecked();
+    });
+
+    it('supports comparison-only selection, preserves click order, and suppresses mixed or locked selections', () => {
+        const firstPaper = paperFixture('first');
+        const secondPaper = paperFixture('second');
+        const first = paperToPersistedDocument(firstPaper);
+        const second = paperToPersistedDocument(secondPaper);
+        const onComparePapers = vi.fn();
+        const props: ComponentProps<typeof HomeFavoriteFilesWorkspace> = {
+            documents: [first, second, documents[0]], tags,
+            papersByKey: new Map([[first.documentKey, firstPaper], [second.documentKey, secondPaper]]),
+            onComparePapers, onOpenPdf: vi.fn(), onOpenDocument: vi.fn(),
+            onToggleFavorite: vi.fn(), onLocateFile: vi.fn(), onOpenTags: vi.fn(),
+        };
+        const view = renderApp(<HomeFavoriteFilesWorkspace {...props}/>);
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 second.pdf'}));
+        expect(screen.queryByRole('button', {name: '对比所选'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: '批量取消收藏'})).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 Beta Research.pdf'}));
+        expect(screen.queryByRole('button', {name: '对比所选'})).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 Beta Research.pdf'}));
+        fireEvent.click(screen.getByRole('button', {name: '卡片视图'}));
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 first.pdf'}));
+        fireEvent.click(screen.getByRole('button', {name: '对比所选'}));
+        expect(onComparePapers).toHaveBeenCalledExactlyOnceWith(['second', 'first']);
+
+        view.rerender(<HomeFavoriteFilesWorkspace {...props}
+                                             papersByKey={new Map([[first.documentKey, firstPaper]])}/>);
+        expect(screen.queryByRole('button', {name: '对比所选'})).not.toBeInTheDocument();
+        expect(onComparePapers).toHaveBeenCalledTimes(1);
+        view.rerender(<HomeFavoriteFilesWorkspace {...props}/>);
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 Beta Research.pdf'}));
+        expect(screen.queryByRole('button', {name: '对比所选'})).not.toBeInTheDocument();
+    });
+
+    it('disables comparison during a pending batch and retains selection order when both unfavorites fail', async () => {
+        const firstPaper = paperFixture('first');
+        const secondPaper = paperFixture('second');
+        const first = paperToPersistedDocument(firstPaper);
+        const second = paperToPersistedDocument(secondPaper);
+        let finish!: (failed: string[]) => void;
+        const onBatchUnfavorite = vi.fn(() => new Promise<string[]>((resolve) => { finish = resolve; }));
+        const onComparePapers = vi.fn();
+        renderWorkspace({
+            documents: [first, second],
+            papersByKey: new Map([[first.documentKey, firstPaper], [second.documentKey, secondPaper]]),
+            onBatchUnfavorite, onComparePapers,
+        });
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 second.pdf'}));
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 first.pdf'}));
+        fireEvent.click(screen.getByRole('button', {name: '批量取消收藏'}));
+        expect(screen.getByRole('button', {name: '对比所选'})).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', {name: '对比所选'}));
+        expect(onComparePapers).not.toHaveBeenCalled();
+
+        await act(async () => finish([first.documentKey, second.documentKey]));
+        expect(await screen.findByRole('alert')).toHaveTextContent('2 个文件取消收藏失败');
+        fireEvent.click(screen.getByRole('button', {name: '对比所选'}));
+        expect(onComparePapers).toHaveBeenCalledExactlyOnceWith(['second', 'first']);
     });
 
     it('does not restore an invalidated selection when a pending batch finishes after access returns', async () => {

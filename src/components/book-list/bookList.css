@@ -69,7 +69,8 @@
 
 .book-list:not(.book-list--compact) tbody tr:hover .book-list-cell--actions,
 .book-list:not(.book-list--compact) tr.previewed .book-list-cell--actions {
-    background: var(--sr-hover-bg);
+    /* The hover token can be translucent. Keep the pinned column opaque over scrolling text. */
+    background: linear-gradient(var(--sr-hover-bg), var(--sr-hover-bg)), var(--sr-surface);
 }
 
 .book-list-columns-heading,

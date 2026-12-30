@@ -3,12 +3,14 @@ import {type CommandId, CommandRegistry, defaultShortcutAliases} from '../../com
 import {handleShortcutEvent, preventRegisteredShortcutDefault,} from '../../commands/shortcutController';
 import type {DocumentSession} from '../../documents/documentModels';
 import type {ViewerActions} from '../../viewer/viewerController';
+import type {FitMode} from './useReaderComparisons';
 
 const bookCommands = new Set<CommandId>(['file.open', 'tab.close', 'tab.previous', 'tab.next', 'preferences.open']);
 
 type UseReaderCommandsInput = {
     activeSession: DocumentSession | null;
     activeViewerController: ViewerActions;
+    setPaneFit?(mode: FitMode): void;
     addBookmarkForActivePage(): void | Promise<void>;
     addPageNote(): void | Promise<void>;
     closeActiveTab(): void;
@@ -29,6 +31,7 @@ type UseReaderCommandsInput = {
 export function useReaderCommands({
                                       activeSession,
                                       activeViewerController,
+                                      setPaneFit,
                                       addBookmarkForActivePage,
                                       addPageNote,
                                       closeActiveTab,
@@ -97,25 +100,25 @@ export function useReaderCommands({
             id: 'zoom.in',
             label: 'Zoom In',
             shortcut: shortcuts['zoom.in'],
-            run: () => activeViewerController.zoomIn(),
+            run: () => { setPaneFit?.(null); activeViewerController.zoomIn(); },
         });
         registry.register({
             id: 'zoom.out',
             label: 'Zoom Out',
             shortcut: shortcuts['zoom.out'],
-            run: () => activeViewerController.zoomOut(),
+            run: () => { setPaneFit?.(null); activeViewerController.zoomOut(); },
         });
         registry.register({
             id: 'zoom.fitWidth',
             label: 'Fit Width',
             shortcut: shortcuts['zoom.fitWidth'],
-            run: () => activeViewerController.fitWidth(),
+            run: () => setPaneFit ? setPaneFit('width') : activeViewerController.fitWidth(),
         });
         registry.register({
             id: 'zoom.fitPage',
             label: 'Fit Page',
             shortcut: shortcuts['zoom.fitPage'],
-            run: () => activeViewerController.fitPage(),
+            run: () => setPaneFit ? setPaneFit('page') : activeViewerController.fitPage(),
         });
         registry.register({
             id: 'history.back',
@@ -163,6 +166,7 @@ export function useReaderCommands({
         return registry;
     }, [
         activeViewerController,
+        setPaneFit,
         addBookmarkForActivePage,
         addPageNote,
         closeActiveTab,

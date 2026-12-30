@@ -94,7 +94,7 @@ type HomeDashboardProps = {
     canOpenNativePdf?(): boolean;
     onOpenGlobalSearch?(): void;
     onOpenImport?(): void;
-    onOpenCompare?(): void;
+    onComparePapers?(ids: [string, string]): void;
     onOpenAnnotations?(): void;
     onOpenBookmarks?(): void;
     onOpenHome?(): void;
@@ -105,7 +105,6 @@ type HomeDashboardProps = {
     onOpenFolders?(): void;
     onOpenNotes?(): void;
     onOpenManuscripts?(): void;
-    onOpenFullTextSearch?(): void;
     onOpenShortcutSettings?(): void;
     onSetupFileAssociation?(): void | Promise<void>;
     onCheckUpdates?(): void | Promise<void>;
@@ -159,7 +158,7 @@ export function HomeDashboard({
                                   canOpenNativePdf = () => true,
                                   onOpenGlobalSearch = noop,
                                   onOpenImport = noop,
-                                  onOpenCompare = noop,
+                                  onComparePapers,
                                   onOpenAnnotations = noop,
                                   onOpenBookmarks = noop,
                                   onOpenHome = noop,
@@ -170,7 +169,6 @@ export function HomeDashboard({
                                   onOpenFolders = noop,
                                   onOpenNotes = noop,
                                   onOpenManuscripts,
-                                  onOpenFullTextSearch = noop,
                                   onOpenShortcutSettings,
                                   onSetupFileAssociation,
                                   onCheckUpdates,
@@ -371,6 +369,7 @@ export function HomeDashboard({
                 onRemoveRecentDocuments={onRemoveRecentDocuments}
                 onClearRecentDocuments={onClearRecentDocuments}
                 onOpenTags={onOpenTags}
+                onComparePapers={onComparePapers}
             />
         </div>
     );
@@ -387,6 +386,7 @@ export function HomeDashboard({
                 onBatchUnfavorite={onBatchUnfavorite}
                 onLocateFile={handleLocateFile}
                 onOpenTags={onOpenTags}
+                onComparePapers={onComparePapers}
             />
         </div>
     );
@@ -439,12 +439,10 @@ export function HomeDashboard({
         <div className="home-dashboard-shell">
             <HomeTopBar
                 themeSwitcher={themeSwitcher}
+                searchShortcut={preferences.shortcuts['global.search.open']}
                 onOpenPdf={handleOpenPdf}
                 onOpenGlobalSearch={onOpenGlobalSearch}
                 onOpenImport={onOpenImport}
-                onOpenCompare={onOpenCompare}
-                onOpenAnnotations={onOpenAnnotations}
-                onOpenBookmarks={onOpenBookmarks}
                 onOpenSettings={onOpenSettings}
             />
             <input
@@ -469,12 +467,9 @@ export function HomeDashboard({
                     onOpenTags={onOpenTags}
                     onOpenNotes={onOpenNotes}
                     onOpenManuscripts={onOpenManuscripts}
-                    onOpenFullTextSearch={onOpenFullTextSearch}
                     onOpenAnnotations={onOpenAnnotations}
                     onOpenBookmarks={onOpenBookmarks}
-                    onOpenCompare={onOpenCompare}
                     onOpenAi={onOpenAi}
-                    onOpenSettings={onOpenSettings}
                 />
                 <div className="home-main" style={{zoom: preferences.homeZoom}}>{mainContent}</div>
             </section>

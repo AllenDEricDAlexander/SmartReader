@@ -10,6 +10,7 @@ import {fileMetadataMatch} from './fileMetadata';
 import type {HomeRecentViewMode} from '../preferences/preferencesModels';
 import type {Paper} from '../library/libraryModels';
 import type {Tag} from '../tags/tagModels';
+import {CompareSelectionButton} from '../workspaces/CompareSelectionButton';
 import {
     buildFavoriteDirectoryOptions,
     buildFavoriteRecommendations,
@@ -35,6 +36,7 @@ type HomeFavoriteFilesWorkspaceProps = {
     onOpenDocument(document: FavoriteDocument): void | Promise<void>;
     onToggleFavorite(documentKey: string, favorite: boolean): void | Promise<void>;
     onBatchUnfavorite?(documentKeys: string[]): Promise<string[]>;
+    onComparePapers?(ids: [string, string]): void;
     onLocateFile(document: FavoriteDocument): void | Promise<void>;
     onOpenTags(): void;
 };
@@ -47,6 +49,7 @@ export function HomeFavoriteFilesWorkspace({
                                                onOpenDocument,
                                                onToggleFavorite,
                                                onBatchUnfavorite,
+                                               onComparePapers,
                                                onLocateFile,
                                                onOpenTags,
                                            }: HomeFavoriteFilesWorkspaceProps) {
@@ -60,16 +63,18 @@ export function HomeFavoriteFilesWorkspace({
     const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
     const [batchBusy, setBatchBusy] = useState(false);
     const [batchError, setBatchError] = useState<string | null>(null);
+    const documentKeys = useMemo(() => new Set(documents.map((document) => document.documentKey)), [documents]);
     const batchRunning = useRef(false);
-    const availableKeys = useRef(new Set(documents.map((document) => document.documentKey)));
+    const availableKeys = useRef(documentKeys);
     const batchKeys = useRef<Set<string> | null>(null);
+    const selectionEnabled = Boolean(onBatchUnfavorite || onComparePapers);
 
     useLayoutEffect(() => {
-        availableKeys.current = new Set(documents.map((document) => document.documentKey));
+        availableKeys.current = documentKeys;
         if (batchKeys.current) {
             for (const key of batchKeys.current) if (!availableKeys.current.has(key)) batchKeys.current.delete(key);
         }
-    }, [documents]);
+    }, [documentKeys]);
 
     const tagOptions = useMemo(() => buildFavoriteTagOptions(documents, tags), [documents, tags]);
     const directoryOptions = useMemo(() => buildFavoriteDirectoryOptions(documents), [documents]);
@@ -95,12 +100,11 @@ export function HomeFavoriteFilesWorkspace({
     const tagsById = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags]);
 
     useEffect(() => {
-        const available = new Set(documents.map((document) => document.documentKey));
         setSelectedKeys((current) => {
-            const next = new Set([...current].filter((key) => available.has(key)));
+            const next = new Set([...current].filter((key) => documentKeys.has(key)));
             return next.size === current.size ? current : next;
         });
-    }, [documents]);
+    }, [documentKeys]);
 
     const selectKeys = (keys: readonly string[], checked: boolean) => setSelectedKeys((current) => {
         const next = new Set(current);
@@ -116,7 +120,10 @@ export function HomeFavoriteFilesWorkspace({
         batchKeys.current = new Set(selectedKeys);
         try {
             const failed = await onBatchUnfavorite([...selectedKeys]);
-            setSelectedKeys(new Set(failed.filter((key) => availableKeys.current.has(key) && batchKeys.current?.has(key))));
+            const failedKeys = new Set(failed);
+            setSelectedKeys(new Set([...(batchKeys.current ?? [])].filter(
+                (key) => availableKeys.current.has(key) && failedKeys.has(key),
+            )));
             if (failed.length) setBatchError(`${failed.length} 个文件取消收藏失败，请重试。`);
         } catch (failure) {
             setBatchError(failure instanceof Error ? failure.message : '批量取消收藏失败，请重试。');
@@ -201,7 +208,7 @@ export function HomeFavoriteFilesWorkspace({
                 className="favorite-workspace-card"
                 data-testid="favorite-workspace-document"
             >
-                {onBatchUnfavorite ? <label className="recent-selection"><input type="checkbox"
+                {selectionEnabled ? <label className="recent-selection"><input type="checkbox"
                                                                                 aria-label={`选择 ${document.displayName}`}
                                                                                 checked={selectedKeys.has(document.documentKey)}
                                                                                 disabled={batchBusy}
@@ -345,13 +352,22 @@ export function HomeFavoriteFilesWorkspace({
                             </label>
                         </div>
 
-                        {selectedKeys.size ? <div className="recent-batch-bar" aria-label="批量收藏操作">
+                        {selectionEnabled && selectedKeys.size ? <div className="recent-batch-bar" aria-label="批量收藏操作">
                             <span>已选择 {selectedKeys.size} 个文件</span>
                             {selectedOutsidePage ? <span>其中 {selectedOutsidePage} 个不在当前显示范围</span> : null}
-                            <button type="button" className="secondary-button"
-                                    disabled={batchBusy || !onBatchUnfavorite} onClick={() => void batchUnfavorite()}>
-                                {batchBusy ? '正在取消收藏…' : '批量取消收藏'}
-                            </button>
+                            <CompareSelectionButton
+                                selectedKeys={selectedKeys}
+                                getPaperId={(key) => documentKeys.has(key) && key.startsWith('paper:')
+                                    ? papersByKey?.get(key)?.id : undefined}
+                                disabled={batchBusy}
+                                onCompare={onComparePapers}
+                            />
+                            {onBatchUnfavorite ? (
+                                <button type="button" className="secondary-button"
+                                        disabled={batchBusy} onClick={() => void batchUnfavorite()}>
+                                    {batchBusy ? '正在取消收藏…' : '批量取消收藏'}
+                                </button>
+                            ) : null}
                             <button type="button" className="text-link-button" disabled={batchBusy}
                                     onClick={() => setSelectedKeys(new Set())}>取消选择
                             </button>
@@ -367,10 +383,10 @@ export function HomeFavoriteFilesWorkspace({
                                                   ...documentBookItem(document, papersByKey?.get(document.documentKey)),
                                                   favorite: true
                                               }))}
-                                              columns={onBatchUnfavorite ? ['selection', 'name', 'authors', 'journal', 'path', 'opened', 'progress', 'page', 'tags', 'actions'] : ['name', 'authors', 'journal', 'path', 'opened', 'progress', 'page', 'tags', 'actions']}
+                                              columns={selectionEnabled ? ['selection', 'name', 'authors', 'journal', 'path', 'opened', 'progress', 'page', 'tags', 'actions'] : ['name', 'authors', 'journal', 'path', 'opened', 'progress', 'page', 'tags', 'actions']}
                                               rowTestId="favorite-workspace-document"
                                               nameTestId="favorite-workspace-document-name"
-                                              selection={onBatchUnfavorite ? {
+                                              selection={selectionEnabled ? {
                                                   selectedKeys, isDisabled: () => batchBusy,
                                                   onChange: (item, checked) => selectKeys([item.key], checked),
                                                   onSelectPage: (checked) => selectKeys(page.items.map((document) => document.documentKey), checked)
@@ -380,7 +396,7 @@ export function HomeFavoriteFilesWorkspace({
                                               renderTags={(item) => renderTags(item.source, true)}
                                               renderActions={(item) => renderActions(item.source)}
                                               pagination={page.pagination}/>
-                                    {onBatchUnfavorite && visibleDocuments.length > page.items.length ?
+                                    {selectionEnabled && visibleDocuments.length > page.items.length ?
                                         <button type="button" className="text-link-button"
                                                 disabled={batchBusy}
                                                 onClick={() => selectKeys(visibleDocuments.map((document) => document.documentKey), true)}>

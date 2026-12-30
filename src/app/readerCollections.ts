@@ -10,7 +10,7 @@ export function collectionDemand(workspace: AppWorkspace, sidebar: HomeSidebarPa
     const home = workspace === 'home';
     const notes = home && sidebar === 'notes';
     return {
-        files: home || workspace === 'compare' || workspace === 'settings' || searchOpen,
+        files: home || workspace === 'settings' || searchOpen,
         bookmarks: notes || searchOpen || workspace === 'bookmarks' || (home && sidebar === 'bookmarks'),
         annotations: notes || searchOpen || workspace === 'annotations',
         notes,

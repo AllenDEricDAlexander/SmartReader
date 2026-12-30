@@ -1,0 +1,162 @@
+.compare-paper-picker-boundary {
+    display: contents;
+}
+
+.library-dialog:has(> .compare-paper-picker) {
+    width: min(640px, 100%);
+}
+
+.compare-paper-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    min-height: 0;
+}
+
+.compare-paper-picker-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+}
+
+.compare-paper-search {
+    position: relative;
+    flex: 1 1 240px;
+    min-width: 0;
+}
+
+.compare-paper-search > svg {
+    position: absolute;
+    left: 11px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--sr-text-muted);
+    pointer-events: none;
+}
+
+.compare-paper-picker .compare-paper-search input {
+    min-height: 36px;
+    padding-left: 34px;
+}
+
+.compare-paper-local {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 0 12px;
+    white-space: nowrap;
+}
+
+.compare-paper-checking,
+.compare-paper-file-error {
+    margin: 0;
+}
+
+.compare-paper-checking {
+    color: var(--sr-text-muted);
+    font-size: 12px;
+}
+
+.compare-paper-picker .book-list-table-wrap {
+    max-height: min(53vh, 440px);
+    overscroll-behavior: contain;
+}
+
+.compare-paper-picker .book-list-table {
+    table-layout: fixed;
+}
+
+.compare-paper-picker .book-list-table tbody tr {
+    cursor: pointer;
+}
+
+.compare-paper-picker .book-list-table tr.compare-paper-current {
+    background: var(--sr-primary-soft);
+}
+
+.compare-paper-picker .book-list-name {
+    min-width: 0;
+    align-items: flex-start;
+}
+
+.compare-paper-picker .book-list-name-content {
+    flex: 1;
+}
+
+.compare-paper-picker .book-list-open {
+    display: block;
+    line-height: 1.45;
+    text-align: left;
+}
+
+.compare-paper-picker .book-list-open strong {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+}
+
+.compare-paper-picker .book-list-name-content > small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+}
+
+.compare-paper-statuses {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.compare-paper-status {
+    padding: 2px 7px;
+    border: 1px solid var(--sr-border);
+    border-radius: var(--sr-radius-sm);
+    background: var(--sr-surface-muted);
+    color: var(--sr-text-muted);
+    font-size: 11px;
+    line-height: 1.3;
+}
+
+.compare-paper-status.is-current {
+    border-color: var(--sr-primary-border);
+    background: var(--sr-primary-soft);
+    color: var(--sr-primary-text);
+}
+
+.compare-paper-picker .book-list-pager {
+    gap: 8px;
+    padding-top: 12px;
+}
+
+.compare-paper-picker .book-list-pager label {
+    margin: 0;
+}
+
+.compare-paper-empty {
+    margin: 0;
+    padding: 28px 12px;
+    border: 1px solid var(--sr-border);
+    border-radius: var(--sr-radius);
+    background: var(--sr-surface-muted);
+    color: var(--sr-text-muted);
+    font-size: 13px;
+    text-align: center;
+}
+
+@media (max-width: 520px) {
+    .library-dialog-backdrop:has(> .library-dialog > .compare-paper-picker) {
+        padding: 12px;
+    }
+
+    .library-dialog:has(> .compare-paper-picker) {
+        padding: 16px;
+    }
+
+    .compare-paper-picker .book-list-name {
+        gap: 7px;
+    }
+}

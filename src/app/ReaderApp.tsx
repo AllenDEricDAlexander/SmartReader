@@ -47,6 +47,7 @@ import {useReaderDecorations} from '../reader/hooks/useReaderDecorations';
 import {useReaderNavigation} from '../reader/hooks/useReaderNavigation';
 import {useReaderPersistence} from '../reader/hooks/useReaderPersistence';
 import {useSessionRestore} from '../reader/hooks/useSessionRestore';
+import {useReaderComparisons} from '../reader/hooks/useReaderComparisons';
 import {ReaderTabs} from '../reader/ReaderTabs';
 import {useBookTabs} from '../manuscripts/useBookTabs';
 import {flushBookWriters} from '../manuscripts/bookLifetime';
@@ -167,9 +168,18 @@ export function ReaderApp({
         };
     }, [documents, research, libraryView.papers]);
     const activeSession = displayDocuments.sessions.find((session) => session.id === displayDocuments.activeSessionId) ?? null;
+    const {comparison, attach: attachReference} = useReaderComparisons(
+        displayDocuments.sessions, activeSession, research?.library,
+        viewerSource && viewerSource.sessionId === activeSession?.id ? viewerSource.url : undefined,
+    );
     const activeDocumentKey = activeSession?.documentKey;
-    const sidebarOpen = activeDocumentKey ? sidebarOpenByDocument[activeDocumentKey] ?? defaultSidebarOpen : defaultSidebarOpen;
+    const normalSidebarOpen = activeDocumentKey ? sidebarOpenByDocument[activeDocumentKey] ?? defaultSidebarOpen : defaultSidebarOpen;
+    const sidebarOpen = comparison.state?.sidebarOpen ?? normalSidebarOpen;
     const setSidebarOpen = useCallback((update: SetStateAction<boolean>) => {
+        if (comparison.state) {
+            comparison.update({sidebarOpen: typeof update === 'function' ? update(comparison.state.sidebarOpen) : update});
+            return;
+        }
         if (!activeDocumentKey) {
             setDefaultSidebarOpen(update);
             return;
@@ -179,7 +189,7 @@ export function ReaderApp({
             [activeDocumentKey]: typeof update === 'function'
                 ? update(current[activeDocumentKey] ?? defaultSidebarOpen) : update,
         }));
-    }, [activeDocumentKey, defaultSidebarOpen]);
+    }, [activeDocumentKey, defaultSidebarOpen, comparison.state, comparison.update]);
     const activeWorkspace: AppWorkspace =
         workspaceOverride ?? (activeSession ? 'reader' : 'home');
     const {
@@ -268,7 +278,7 @@ export function ReaderApp({
 
     const {sessionRestoreCount, onStoredSession, discardProgress, discardLocked, handleDocumentOpened, scheduleProgress, flushCheckpoints} =
         useReaderCheckpoints({
-            persistence, documents: displayDocuments, activeDocumentKey, sidebarOpen,
+            persistence, documents: displayDocuments, activeDocumentKey, sidebarOpen: normalSidebarOpen,
             managed: Boolean(research), setRecentDocuments, onError: setAppError,
         });
     const {restoreSession} = useSessionRestore({
@@ -419,10 +429,11 @@ export function ReaderApp({
         flushLibrary: research ? () => research.library.waitForPendingWrites() : undefined,
     }));
 
-    const openResearchPaper = useCallback(async (id: string, page?: number) => {
+    const openResearchPaper = useCallback(async (id: string, page?: number, referenceId?: string) => {
         try {
             const access = research?.library.captureAccess();
             if (access === undefined || !research?.library.canAccess(id, access)) throw new Error('请先解锁文献所在的文件夹。');
+            if (referenceId && !research.library.canAccess(referenceId, access)) throw new Error('对照文献已不可用，请重新选择。');
             const existing = documents.sessions.find((session) => session.documentKey === `paper:${id}`);
             const url = existing ? blobUrlCache.getForSession(existing.id) : null;
             if (existing && url) {
@@ -439,10 +450,17 @@ export function ReaderApp({
             } else {
                 await openLibraryPaper(id, page);
             }
+            if (referenceId && research.library.canAccess(id, access) && research.library.canAccess(referenceId, access)) {
+                attachReference(existing?.id ?? createSessionId(`paper:${id}`), {kind: 'paper', paperId: referenceId});
+            }
         } catch (error) {
             setAppError(errorMessage(error));
         }
-    }, [activeSession?.id, activeViewerController, activeWorkspace, blobUrlCache, documents.sessions, openLibraryPaper, research]);
+    }, [activeSession?.id, activeViewerController, activeWorkspace, attachReference, blobUrlCache, documents.sessions, openLibraryPaper, research]);
+
+    const openPair = useCallback(([primary, reference]: [string, string]) => {
+        void openResearchPaper(primary, undefined, reference);
+    }, [openResearchPaper]);
 
     useEffect(() => {
         const showUnhandled = (event: PromiseRejectionEvent) => {
@@ -592,7 +610,7 @@ export function ReaderApp({
     }, [activeSession, activeWorkspace, books.current, books.close, closeSettingsWorkspace, handleCloseReaderSession]);
 
     const openShortcutWorkspace = useCallback(
-        (workspace: Extract<AppWorkspace, 'import' | 'compare' | 'annotations' | 'bookmarks'>) => {
+        (workspace: Extract<AppWorkspace, 'import' | 'annotations' | 'bookmarks'>) => {
             if (workspace === 'annotations') {
                 refreshGlobalSearchAnnotations();
             }
@@ -671,8 +689,11 @@ export function ReaderApp({
     const selectAnnotation = useCallback((documentKey: string, id: AnnotationKey | null, locate: boolean) => {
         annotationRequest.current++;
         setAnnotationTarget(id === null ? null : {documentKey, id, locate});
-        if (id !== null) setSidebarOpenByDocument(current => current[documentKey] ? current : {...current, [documentKey]: true});
-    }, []);
+        if (id !== null) {
+            if (documentKey === activeDocumentKey && comparison.state) comparison.update({sidebarOpen: true});
+            else setSidebarOpenByDocument(current => current[documentKey] ? current : {...current, [documentKey]: true});
+        }
+    }, [activeDocumentKey, comparison.state, comparison.update]);
 
     const openViewerNote = useStableCallback((id: AnnotationKey) => {
         if (activeDocumentKey) selectAnnotation(activeDocumentKey, id, false);
@@ -696,6 +717,7 @@ export function ReaderApp({
     const {commandRegistry} = useReaderCommands({
         activeSession,
         activeViewerController,
+        setPaneFit: comparison.state ? primaryFit => comparison.update({primaryFit}) : undefined,
         addBookmarkForActivePage,
         addPageNote,
         closeActiveTab,
@@ -1012,19 +1034,6 @@ export function ReaderApp({
         await openRecordPage(result.documentKey, result.path, result.page ?? 1, false);
     }, [activeViewerController, openRecordPage]);
 
-    const openCompareDocument = useCallback(
-        async (document: PersistedDocument) => {
-            const opened = await reopenRecentDocument(document);
-
-            if (!opened) {
-                return;
-            }
-
-            setWorkspaceOverride(null);
-        },
-        [reopenRecentDocument],
-    );
-
     const openFavoriteDocument = useCallback(
         async (document: FavoriteDocument) => {
             const paperId = paperIdFromDocumentKey(document.documentKey);
@@ -1147,7 +1156,10 @@ export function ReaderApp({
     const handleViewerProgress = useStableCallback((progress: ViewerProgress) => {
         if (progress.sessionId !== viewerSource?.sessionId || progress.sessionId !== activeSession?.id) return;
         if (progress.totalPages !== null) setViewerReadyIdentity(`${viewerSource.sessionId}:${viewerSource.url}`);
-        const {page, totalPages, zoom} = progress;
+        const {page, totalPages} = progress;
+        // Split view scales fit a narrower pane; keep them out of the normal reading checkpoint.
+        if (comparison.state) comparison.update({primaryZoom: progress.zoom});
+        const zoom = comparison.state ? activeSession.zoom : progress.zoom;
         setDocuments(current => updateSessionProgress(current, progress.sessionId, {page, totalPages, zoom}));
 
         // A toolbar jump may already have moved the session. Compare with the
@@ -1197,6 +1209,7 @@ export function ReaderApp({
 
     useLayoutEffect(() => {
         lastPosition.current = null;
+        setViewerReadyIdentity(null);
         setDocumentInfo(null);
         setSearchText('');
         setSearchState(emptySearchState);
@@ -1204,13 +1217,19 @@ export function ReaderApp({
         searchDispatched.current = false;
     }, [viewerSource?.sessionId, viewerSource?.url]);
 
+    useLayoutEffect(() => {
+        if (activeWorkspace !== 'reader') setViewerReadyIdentity(null);
+    }, [activeWorkspace]);
+
     // Memoised so viewer props only change when the document, its annotations or
     // the controller actually change — not on every progress update.
     const viewerContent = useMemo(
         () => (
             <ReaderViewerContent
                 activeSession={activeSession}
-                viewerSource={viewerSource}
+                viewerSource={viewerSource && comparison.state && activeSession ? {
+                    ...viewerSource, restore: {page: activeSession.page, zoom: comparison.state.primaryZoom ?? activeSession.zoom},
+                } : viewerSource}
                 annotations={activeAnnotations}
                 annotationTarget={selectedAnnotation}
                 onOpenAnnotation={openViewerNote}
@@ -1227,6 +1246,7 @@ export function ReaderApp({
         ),
         [
             activeSession,
+            comparison.state?.primaryZoom,
             viewerSource,
             activeAnnotations,
             selectedAnnotation,
@@ -1255,7 +1275,7 @@ export function ReaderApp({
     };
     const libraryWorkspace = research ?
         <LibraryWorkspace library={research.library} ai={research.ai} persistence={persistence} tags={availableTags}
-                          onExportError={reportExportError}
+                          onCompare={openPair} onExportError={reportExportError}
                           onOpenPaper={openResearchPaper} onImport={async (folderId) => {
             await importPdfs(folderId);
         }} onOpenAiSettings={() => openSettingsWorkspace('ai')}
@@ -1289,9 +1309,19 @@ export function ReaderApp({
                                              onOpenDocument={reopenRecentDocument}
                                              onRestore={() => restoreSession(undefined, true)}/> : null;
 
+    const homeOnly = activeWorkspace === 'home' && !displayDocuments.sessions.length && !books.tabs.length && !settingsOpen;
+    const workbenchRef = useRef<HTMLElement>(null);
+    const previousHomeOnly = useRef(homeOnly);
+    useLayoutEffect(() => {
+        if (homeOnly && !previousHomeOnly.current) {
+            workbenchRef.current?.querySelector<HTMLElement>('.home-nav [aria-current="page"]')?.focus({preventScroll: true});
+        }
+        previousHomeOnly.current = homeOnly;
+    }, [homeOnly]);
     const workbench = (
         <main
-            className={`app-shell ${activeWorkspace}-mode`}
+            ref={workbenchRef}
+            className={`app-shell ${activeWorkspace}-mode${homeOnly ? ' home-only' : ''}`}
             aria-label="SmartReader workbench"
             onDragOver={handleWorkbenchDragOver}
             onDrop={handleWorkbenchDrop}
@@ -1304,7 +1334,7 @@ export function ReaderApp({
                 }}>关闭
                 </button>
             </div> : null}
-            {activeWorkspace === 'home' || activeWorkspace === 'reader' || activeWorkspace === 'settings' || activeWorkspace === 'manuscript' ? (
+            {!homeOnly && ['home', 'reader', 'settings', 'manuscript'].includes(activeWorkspace) ? (
                 <ReaderTabs
                     activeBookId={activeWorkspace === 'manuscript' ? books.current?.id : undefined}
                     books={books.tabs.map(book => ({
@@ -1336,6 +1366,11 @@ export function ReaderApp({
                 </section>
             ))}
             <ReaderWorkspaceSwitch
+                comparison={comparison}
+                readerReady={Boolean(viewerSource && viewerReadyIdentity === `${viewerSource.sessionId}:${viewerSource.url}`)}
+                viewerRenderer={viewerRenderer}
+                onComparePapers={research ? openPair : undefined}
+                onOpenReference={openResearchPaper}
                 themeSwitcher={
                     <ThemeSwitcher
                         theme={readerPreferences.theme}
@@ -1349,7 +1384,7 @@ export function ReaderApp({
                     ai={research.ai}
                     persistence={persistence}
                     tags={availableTags}
-                    onExportError={reportExportError}
+                    onCompare={openPair} onExportError={reportExportError}
                     onOpenPaper={openResearchPaper}
                     onImport={async (folderId) => {
                         await importPdfs(folderId);
@@ -1433,7 +1468,6 @@ export function ReaderApp({
                 onTagsChange={(update) => {
                     setAvailableTags(update);
                 }}
-                openCompareDocument={openCompareDocument}
                 openFavoriteDocument={openFavoriteDocument}
                 openGlobalSearch={openGlobalSearch}
                 openHomeSidebarPage={openHomeSidebarPage}

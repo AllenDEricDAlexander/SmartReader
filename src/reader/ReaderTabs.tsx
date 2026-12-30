@@ -209,7 +209,7 @@ export function ReaderTabs({
                 ) : null}
             </div>
 
-            <div className="reader-tabs-actions">
+            {!homeActive && <div className="reader-tabs-actions">
                 <button
                     type="button"
                     className="reader-new-file-button"
@@ -228,7 +228,7 @@ export function ReaderTabs({
                     tabIndex={-1}
                     onChange={onBrowserFileChange}
                 />
-            </div>
+            </div>}
         </header>
     );
 }

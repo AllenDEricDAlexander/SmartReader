@@ -1,8 +1,12 @@
 import {
     type Dispatch,
+    lazy,
     type ReactNode,
     type RefObject,
     type SetStateAction,
+    Suspense,
+    useEffect,
+    useLayoutEffect,
     useRef,
     useState,
     type WheelEvent
@@ -22,9 +26,22 @@ import type {ReaderOutline} from '../reader/hooks/useReaderOutline';
 import type {ViewerActions} from '../viewer/viewerController';
 import type {ViewerDocumentInfo, ViewerSearchState,} from '../viewer/viewerTypes';
 import type {SettingsSection} from '../settings/SettingsWorkspace';
+import type {ComparisonControls} from '../reader/hooks/useReaderComparisons';
+import type {PdfRenderer} from '../viewer/DeferredPdfViewer';
+import {ComparePane, ComparisonActions} from '../workspaces/ComparePane';
+import {useComparePane} from '../workspaces/useComparePane';
+import {useLibraryView, useResearch} from './ResearchContext';
+
+const ComparePaperPicker = lazy(() => import('../workspaces/ComparePaperPicker')
+    .then(({ComparePaperPicker}) => ({default: ComparePaperPicker})));
 
 type ReaderWorkspaceViewProps = {
     themeSwitcher?: ReactNode;
+    comparison?: ComparisonControls;
+    sessions?: DocumentSession[];
+    viewerRenderer?: PdfRenderer;
+    readerReady?: boolean;
+    onOpenReference?(id: string, page: number): void;
     activeAnnotations: ReaderAnnotation[];
     activeBookmarks: PersistedBookmark[];
     activeSession: DocumentSession;
@@ -64,6 +81,11 @@ type ReaderWorkspaceViewProps = {
 
 export function ReaderWorkspaceView({
                                         themeSwitcher,
+                                        comparison,
+                                        sessions = [],
+                                        viewerRenderer,
+                                        readerReady,
+                                        onOpenReference,
                                         activeAnnotations,
                                         activeBookmarks,
                                         activeSession,
@@ -105,6 +127,45 @@ export function ReaderWorkspaceView({
     const outlineButton = useRef<HTMLButtonElement>(null);
     const documentInfoButton = useRef<HTMLButtonElement>(null);
     const aiButton = useRef<HTMLButtonElement>(null);
+    const compareButton = useRef<HTMLButtonElement>(null);
+    const primaryViewport = useRef<HTMLElement>(null);
+    const library = useResearch()?.library;
+    const {papers} = useLibraryView(library);
+    const [picking, setPicking] = useState(false);
+    const state = comparison?.state;
+    const wasComparing = useRef(false);
+    const continueAt = useRef<number | null>(null);
+    const primaryId = activeSession.source.kind === 'library' ? activeSession.source.paperId : '';
+    const peer = useComparePane(library, comparison, primaryId);
+    const primary = {
+        page: activeSession.page, pageCount: activeSession.totalPages,
+        ready: readerReady ?? activeSession.status === 'ready', controller: activeViewerController,
+    };
+    const split = state && comparison ? {state, primary, peer, update: comparison.update} : null;
+    useLayoutEffect(() => library?.onLocked(() => setPicking(false)), [library]);
+    useEffect(() => {
+        if (wasComparing.current && !state) {
+            // PDF.js restores the old scroll anchor when the scale changes.
+            // Navigate only after restoring the single-column scale.
+            activeViewerController.zoomTo(activeSession.zoom);
+            if (continueAt.current !== null) {
+                jumpToPage(continueAt.current);
+                continueAt.current = null;
+            }
+            compareButton.current?.focus({preventScroll: true});
+        }
+        wasComparing.current = Boolean(state);
+    }, [state, activeSession.zoom, activeViewerController, jumpToPage]);
+    const toggleComparison = () => {
+        if (state) comparison?.close();
+        else setPicking(true);
+    };
+    const readReference = () => {
+        if (peer.sameBook) {
+            continueAt.current = peer.page;
+            comparison?.close();
+        } else if (peer.paper) onOpenReference?.(peer.paper.id, peer.page);
+    };
     const outlineVisible = outlineOpen && activeSession.status !== 'error';
     const activeDocumentInfo = documentInfo?.sessionId === activeSession.id ? documentInfo : null;
     const goToAdjacentPage = (delta: number) => {
@@ -119,6 +180,9 @@ export function ReaderWorkspaceView({
             toolbar={
                 <ReaderToolbar
                     themeSwitcher={themeSwitcher}
+                    compareButtonRef={compareButton}
+                    onToggleCompare={comparison ? toggleComparison : undefined}
+                    comparisonActions={split ? <ComparisonActions {...split}/> : undefined}
                     activeSession={activeSession}
                     searchText={searchText}
                     searchState={searchState}
@@ -201,9 +265,40 @@ export function ReaderWorkspaceView({
                 </ReaderLeftPanel>
             ) : null}
             viewer={
-                <section className="viewer-surface" aria-label="PDF viewer surface" onWheel={handleViewerWheel}>
-                    {viewerContent}
-                </section>
+                <div className={state ? 'reader-spread is-comparing' : 'reader-spread'}
+                     data-swapped={state?.swapped}
+                     style={state ? {gridTemplateColumns: `minmax(0, ${state.split}fr) 12px minmax(0, ${100 - state.split}fr)`} : undefined}>
+                    <section className="viewer-surface" ref={primaryViewport} aria-label="PDF viewer surface"
+                             onWheel={event => {
+                                 if (state && (event.metaKey || event.ctrlKey)) comparison?.update({primaryFit: null});
+                                 handleViewerWheel(event);
+                             }}>
+                        {viewerContent}
+                    </section>
+                    {split && comparison && <ComparePane {...split} primaryRef={primaryViewport}
+                        primaryTitle={library?.getPaper(primaryId)?.metadata.title || activeSession.title}
+                        primaryAnnotations={activeAnnotations}
+                        primaryZoom={split.state.primaryZoom ?? activeSession.zoom} renderer={viewerRenderer}
+                        onJump={jumpToPage} onPick={() => setPicking(true)} onClose={comparison.close}
+                        onOpenReference={peer.sameBook || (peer.paper && onOpenReference) ? readReference : undefined}/>}
+                    {picking && comparison && <Suspense fallback={<p className="compare-picker-loading" role="status">正在载入文献列表…</p>}>
+                        <ComparePaperPicker papers={papers} otherId={primaryId} currentId={peer.paper?.id ?? ''}
+                            openIds={sessions.flatMap(session => session.source.kind === 'library' ? [session.source.paperId] : [])}
+                            onClose={() => setPicking(false)}
+                            onCompareCurrent={!primaryId ? () => {
+                                comparison.select({kind: 'current'});
+                                setPicking(false);
+                            } : undefined}
+                            onSelect={paperId => {
+                                comparison.select(paperId === primaryId ? {kind: 'current'} : {kind: 'paper', paperId});
+                                setPicking(false);
+                            }}
+                            onSelectFile={file => {
+                                comparison.select({kind: 'file', file});
+                                setPicking(false);
+                            }}/>
+                    </Suspense>}
+                </div>
             }
             documentInfoDrawer={documentInfoOpen ? (
                 <ReaderDocumentInfoDrawer
@@ -224,7 +319,8 @@ export function ReaderWorkspaceView({
                 readerAi.setOpen(false);
                 aiButton.current?.focus({preventScroll: true});
             }) : null}
-            statusBar={<ReaderStatusBar activeSession={activeSession} controller={activeViewerController}/>}
+            statusBar={<ReaderStatusBar activeSession={activeSession} controller={activeViewerController}
+                                        comparisonOffset={state?.pageOffset}/>}
         />
     );
 }

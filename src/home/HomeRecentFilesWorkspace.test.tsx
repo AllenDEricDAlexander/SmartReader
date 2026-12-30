@@ -3,6 +3,7 @@ import type {ComponentProps} from 'react';
 import {describe, expect, it, vi} from 'vitest';
 import type {PersistedDocument} from '../persistence/persistenceApi';
 import {paperFixture} from '../library/libraryUiTestUtils';
+import {paperToPersistedDocument} from '../library/libraryPersistence';
 import type {Tag} from '../tags/tagModels';
 import {renderApp} from '../test/renderApp';
 import {HomeRecentFilesWorkspace} from './HomeRecentFilesWorkspace';
@@ -349,6 +350,58 @@ describe('HomeRecentFilesWorkspace', () => {
         fireEvent.click(screen.getByRole('button', {name: '批量移出最近'}));
         fireEvent.click(screen.getByRole('button', {name: '确认移出'}));
         expect(props.onRemoveRecentDocuments).toHaveBeenCalledWith([documents[0], documents[2]]);
+    });
+
+    it('compares exactly two managed papers in selection order across list and card views', () => {
+        const firstPaper = paperFixture('first');
+        const secondPaper = paperFixture('second');
+        const first = paperToPersistedDocument(firstPaper);
+        const second = paperToPersistedDocument(secondPaper);
+        const onComparePapers = vi.fn();
+        renderWorkspace({
+            documents: [first, second, documents[0]],
+            papersByKey: new Map([[first.documentKey, firstPaper], [second.documentKey, secondPaper],
+                [documents[0].documentKey, paperFixture('legacy-alias')]]),
+            onComparePapers,
+        });
+
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 second.pdf'}));
+        expect(screen.queryByRole('button', {name: '对比所选'})).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 Beta Research.pdf'}));
+        expect(screen.queryByRole('button', {name: '对比所选'})).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 Beta Research.pdf'}));
+
+        fireEvent.click(screen.getByRole('button', {name: '卡片视图'}));
+        expect(screen.getByRole('checkbox', {name: '选择 second.pdf'})).toBeChecked();
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 first.pdf'}));
+        fireEvent.click(screen.getByRole('button', {name: '对比所选'}));
+        expect(onComparePapers).toHaveBeenCalledExactlyOnceWith(['second', 'first']);
+
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 Beta Research.pdf'}));
+        expect(screen.queryByRole('button', {name: '对比所选'})).not.toBeInTheDocument();
+    });
+
+    it('removes the compare action when a selected paper loses access even before its recent record disappears', () => {
+        const firstPaper = paperFixture('first');
+        const secondPaper = paperFixture('second');
+        const first = paperToPersistedDocument(firstPaper);
+        const second = paperToPersistedDocument(secondPaper);
+        const onComparePapers = vi.fn();
+        const props: ComponentProps<typeof HomeRecentFilesWorkspace> = {
+            documents: [first, second], favoriteDocumentKeys: new Set(), tags,
+            papersByKey: new Map([[first.documentKey, firstPaper], [second.documentKey, secondPaper]]),
+            onComparePapers, onOpenPdf: vi.fn(), onReopenDocument: vi.fn(),
+            onToggleFavorite: vi.fn(), onLocateFile: vi.fn(),
+        };
+        const view = renderApp(<HomeRecentFilesWorkspace {...props}/>);
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 first.pdf'}));
+        fireEvent.click(screen.getByRole('checkbox', {name: '选择 second.pdf'}));
+        expect(screen.getByRole('button', {name: '对比所选'})).toBeInTheDocument();
+
+        view.rerender(<HomeRecentFilesWorkspace {...props}
+                                            papersByKey={new Map([[first.documentKey, firstPaper]])}/>);
+        expect(screen.queryByRole('button', {name: '对比所选'})).not.toBeInTheDocument();
+        expect(onComparePapers).not.toHaveBeenCalled();
     });
 
     it('selects a page or all filtered results without losing selections on other pages', () => {

@@ -189,10 +189,18 @@
 }
 
 .library-batch-toolbar {
-    padding: 9px 10px;
-    background: var(--sr-primary-soft, #eff6ff);
-    border: 1px solid var(--sr-primary-border, #dbeafe);
-    border-radius: 8px;
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    padding: 6px 8px;
+    gap: 5px;
+    background: linear-gradient(var(--sr-primary-soft), var(--sr-primary-soft)), var(--sr-surface);
+    border: 1px solid var(--sr-primary-border);
+    border-radius: var(--sr-radius-sm);
+}
+
+.library-workspace:has(> .library-batch-toolbar) {
+    scroll-padding-top: min(86px, 30%);
 }
 
 .library-batch-toolbar strong {
@@ -202,6 +210,35 @@
 
 .library-batch-toolbar button {
     min-height: 29px;
+    padding-inline: 6px;
+    gap: 4px;
+}
+
+.library-batch-toolbar > .secondary-button {
+    color: var(--sr-primary-text);
+    border-color: var(--sr-primary-border);
+    font-weight: 600;
+}
+
+@container library-space (max-width: 43em) {
+    .library-batch-toolbar button[aria-label] > span {
+        display: none;
+    }
+
+    .library-batch-toolbar button[aria-label] {
+        min-width: 29px;
+    }
+}
+
+@container library-space (max-width: 33em) {
+    .library-batch-toolbar {
+        padding-inline: 4px;
+        gap: 3px;
+    }
+
+    .library-batch-toolbar button {
+        padding-inline: 4px;
+    }
 }
 
 .library-progress, .library-ai-progress {
@@ -790,7 +827,7 @@
     }
 
     .library-layout > .paper-preview, .library-preview-empty {
-        flex: 0 0 auto;
+        flex: 0 0 clamp(200px, 48dvh, 360px);
         min-height: 200px;
         max-height: 360px;
     }

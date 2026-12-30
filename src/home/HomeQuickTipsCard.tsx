@@ -1,4 +1,4 @@
-import {Bookmark, ChevronRight, Highlighter, Keyboard, type LucideIcon, Search, X,} from 'lucide-react';
+import {Bookmark, ChevronRight, Highlighter, type LucideIcon, Search, X,} from 'lucide-react';
 
 type HomeQuickTipsCardProps = {
     disabled?: boolean;
@@ -12,7 +12,6 @@ type HomeQuickTipsCardProps = {
 type QuickTip = {
     title: string;
     description: string;
-    shortcut: string;
     Icon: LucideIcon;
     onClick: () => void;
 };
@@ -29,30 +28,20 @@ export function HomeQuickTipsCard({
         {
             title: '搜索文件与内容',
             description: '使用顶部搜索框快速查找文件、书签、批注与全文内容。',
-            shortcut: '⌘K',
             Icon: Search,
             onClick: onOpenGlobalSearch,
         },
         {
             title: '书签管理',
             description: '使用书签标记重要页面，支持层级与标签分类。',
-            shortcut: '⌘D',
             Icon: Bookmark,
             onClick: onOpenBookmarks,
         },
         {
             title: '批注与高亮',
             description: '在阅读中添加批注、高亮与划线，支持导出。',
-            shortcut: '⌘E',
             Icon: Highlighter,
             onClick: onOpenAnnotations,
-        },
-        {
-            title: '快捷键总览',
-            description: '查看所有快捷键，提升阅读与管理效率。',
-            shortcut: '⌘/',
-            Icon: Keyboard,
-            onClick: onOpenShortcutSettings,
         },
     ];
 
@@ -61,7 +50,7 @@ export function HomeQuickTipsCard({
             <div className="assist-card-heading">
                 <h2 id="home-quick-tips-title">快速上手</h2>
                 <button type="button" className="assist-link-button" onClick={onOpenShortcutSettings}>
-                    <span>更多技巧</span>
+                    <span>快捷键总览</span>
                     <ChevronRight size={14} aria-hidden="true"/>
                 </button>
                 <button
@@ -85,7 +74,7 @@ export function HomeQuickTipsCard({
               <strong>{tip.title}</strong>
               <span>{tip.description}</span>
             </span>
-                        <kbd>{tip.shortcut}</kbd>
+                        <ChevronRight size={14} aria-hidden="true"/>
                     </button>
                 ))}
             </div>

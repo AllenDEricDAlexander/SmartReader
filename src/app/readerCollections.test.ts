@@ -15,7 +15,6 @@ describe('workspace projections', () => {
             .toEqual({files: true, annotations: true, bookmarks: true, notes: false});
         expect(collectionDemand('home', 'notes', false))
             .toEqual({files: true, annotations: true, bookmarks: true, notes: true});
-        expect(collectionDemand('compare', 'home', false).files).toBe(true);
         expect(collectionDemand('bookmarks', 'home', false).annotations).toBe(false);
         expect(collectionDemand('annotations', 'home', false).bookmarks).toBe(false);
     });

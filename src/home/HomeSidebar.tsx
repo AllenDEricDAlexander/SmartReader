@@ -4,14 +4,11 @@ import {
     BookOpenText,
     FileClock,
     FolderOpen,
-    GitCompare,
     Highlighter,
     Home,
     Library,
     type LucideIcon,
     NotebookPen,
-    Search,
-    Settings,
     Sparkles,
     Star,
     Tags,
@@ -29,11 +26,9 @@ type HomeSidebarPage =
     | 'tags'
     | 'notes'
     | 'manuscripts'
-    | 'fullTextSearch'
     | 'annotations'
     | 'bookmarks'
-    | 'ai'
-    | 'compare';
+    | 'ai';
 
 type HomeSidebarCounts = {
     recentFiles: number;
@@ -53,12 +48,9 @@ type HomeSidebarProps = {
     onOpenTags(): void;
     onOpenNotes(): void;
     onOpenManuscripts?(): void;
-    onOpenFullTextSearch(): void;
     onOpenAnnotations(): void;
     onOpenBookmarks(): void;
-    onOpenCompare(): void;
     onOpenAi?(): void;
-    onOpenSettings(): void;
 };
 
 type SidebarItem = {
@@ -130,12 +122,9 @@ export function HomeSidebar({
                                 onOpenTags,
                                 onOpenNotes,
                                 onOpenManuscripts,
-                                onOpenFullTextSearch,
                                 onOpenAnnotations,
                                 onOpenBookmarks,
-                                onOpenCompare,
                                 onOpenAi,
-                                onOpenSettings,
                             }: HomeSidebarProps) {
     const navigationItems: SidebarItem[] = [
         {
@@ -203,12 +192,6 @@ export function HomeSidebar({
     const toolItems: SidebarItem[] = [
         ...(onOpenAi ? [{page: 'ai' as const, label: 'AI 科研助手', Icon: Sparkles, onClick: onOpenAi}] : []),
         {
-            page: 'fullTextSearch',
-            label: '全文搜索',
-            Icon: Search,
-            onClick: onOpenFullTextSearch,
-        },
-        {
             page: 'annotations',
             label: '批注管理',
             Icon: Highlighter,
@@ -219,12 +202,6 @@ export function HomeSidebar({
             label: '书签管理',
             Icon: Bookmark,
             onClick: onOpenBookmarks,
-        },
-        {
-            page: 'compare',
-            label: '对比阅读',
-            Icon: GitCompare,
-            onClick: onOpenCompare,
         },
     ];
 
@@ -237,11 +214,6 @@ export function HomeSidebar({
             </nav>
             <div className="home-sidebar-actions">
                 <AccountCenter activePage={activePage}/>
-                <button type="button" className="home-sidebar-action" aria-label="打开设置" title="设置"
-                        onClick={onOpenSettings}>
-                    <Settings size={16} aria-hidden="true"/>
-                    <span className="home-nav-label">设置</span>
-                </button>
             </div>
         </aside>
     );
