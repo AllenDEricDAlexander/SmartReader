@@ -12,7 +12,7 @@ import { AiService } from '../../src/ai/aiService';
 import { requestCompletion } from '../../src/ai/openAiClient';
 import type { AiTransport } from '../../src/ai/aiTransport';
 
-GlobalWorkerOptions.workerSrc = resolve('node_modules/pdfjs-dist/build/pdf.worker.js');
+GlobalWorkerOptions.workerSrc = resolve('node_modules/pdfjs-dist/build/pdf.worker.mjs');
 const fixtureDirectory = process.argv[2] ?? '/tmp/smartreader-qa-papers';
 const baseUrl = `http://127.0.0.1:${process.env.SMARTREADER_QA_PORT || 17861}`;
 let revision = 0;

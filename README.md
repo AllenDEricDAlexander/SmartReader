@@ -275,6 +275,8 @@ flowchart LR
 ├── src-tauri/src/
 │   ├── account/            # Native auth flow and macOS Keychain / in-memory session storage
 │   ├── db.rs               # SQLite initialization and incremental migrations (001..013)
+│   ├── db/                 # SQLite document and annotation reads, tag projections and row decoding
+│   ├── file_commands/      # Read-only PDF operations, directory scans and file manager integration
 │   ├── library_storage.rs  # Atomic paper + PDF BLOB transactions and revision enforcement
 │   ├── manuscript_files.rs # UTF-8 manuscript I/O, symlink checks, batch save, and export writers
 │   ├── notes_export.rs     # Exclusive file creation, chunked notes PDF writing, and failure cleanup
@@ -304,6 +306,10 @@ bun run test
 
 # Production frontend bundle verification
 bun run build
+
+# Check startup dependencies and library operation counts
+bun scripts/qa/verify-startup-bundle.ts
+bun scripts/qa/verify-architecture.ts
 
 # Rust formatting check
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
@@ -425,6 +431,7 @@ When you migrate storage in **Settings → Cache**, `storage-location.json` in t
 
 ## Design and Validation Docs
 
+- [Architecture, performance measurements and verification (Chinese)](docs/SmartReader-架构与性能.md)
 - [Research Library & AI Implementation Plan](docs/superpowers/plans/2026-10-11-research-library-ai.md)
 - [Desktop Research Feature Validation Report](docs/superpowers/reports/2026-10-11-desktop-research-validation.md)
 - [Knowledge Base Semantic Search Plan](docs/superpowers/plans/2026-10-13-knowledge-vectors.md)

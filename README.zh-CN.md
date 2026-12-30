@@ -275,6 +275,8 @@ flowchart LR
 ├── src-tauri/src/
 │   ├── account/            # 原生登录授权回调与 macOS 钥匙串 / 进程内会话存储
 │   ├── db.rs               # SQLite 初始化与增量迁移管理 (001..013)
+│   ├── db/                 # 文献与批注的 SQLite 读查询、标签投影与行解码
+│   ├── file_commands/      # 原生 PDF 只读操作、目录扫描与文件管理器集成
 │   ├── library_storage.rs  # 文献状态、PDF BLOB 原子事务提交与 revision 校验
 │   ├── manuscript_files.rs # UTF-8 书稿读写、符号链接拦截、批量保存与导出写入
 │   ├── notes_export.rs     # 笔记汇总 PDF 独占创建、分块写入与失败自动清理
@@ -304,6 +306,10 @@ bun run test
 
 # 前端生产构建验证
 bun run build
+
+# 首屏依赖和文献库操作次数复测
+bun scripts/qa/verify-startup-bundle.ts
+bun scripts/qa/verify-architecture.ts
 
 # Rust 代码格式检查
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
@@ -421,6 +427,7 @@ bun run postinstall
 
 ## 设计与验收文档
 
+- [架构分层、性能对照与复测方法](docs/SmartReader-架构与性能.md)
 - [桌面文献库与 AI 实施计划](docs/superpowers/plans/2026-10-11-research-library-ai.md)
 - [桌面科研功能验收记录](docs/superpowers/reports/2026-10-11-desktop-research-validation.md)
 - [知识库语义检索实施计划](docs/superpowers/plans/2026-10-13-knowledge-vectors.md)
