@@ -374,13 +374,17 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 bunx tauri build --target universal-apple-darwin --bundles dmg
 ```
 
+### In-app updates
+
+Starting with 0.3.1, choose **Check for updates** in the Home status bar or **Settings → Version information** to see the latest stable [GitHub Release](https://github.com/AllenDEricDAlexander/SmartReader/releases/latest), its notes and the package size. Checks run only on request. Users of public releases through 0.3.0 need one manual upgrade. On macOS, choose the DMG for your processor and move SmartReader to Applications before launching it.
+
+You can cancel the download or postpone installation. The app verifies the package size, SHA-256, signature, version and platform before offering **Install and restart**. A verified package stays in memory until you quit. The app saves manuscripts, reading progress and sessions before restarting. Resolve any pending edits or save errors, then retry. A link to the release page is available for manual installation.
+
 ### Multi-Platform CI Releases
 
-Pushing a semantic version tag matching `vMAJOR.MINOR.PATCH` (for example, `v0.3.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
+Keep the dedicated signing key matching the app's public key outside Git, back it up securely and set it as the repository Actions secret `TAURI_SIGNING_PRIVATE_KEY`. Update the application version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`. Refresh [RELEASE_NOTES.md](RELEASE_NOTES.md), run `bun scripts/release/verify-manifest.mjs` and push the commit to the default branch before pushing the matching `vMAJOR.MINOR.PATCH` tag.
 
-1. Verifies that `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` all match the tag version.
-2. Builds and verifies `macos-arm64` (`.dmg`), `macos-intel` (`.dmg`), `windows-x64` (`-setup.exe`), and `linux-x64` (`.deb` and `.rpm`) installers.
-3. Generates `SHA256SUMS` and publishes all artifacts to GitHub Releases.
+The [release workflow](.github/workflows/release.yml) validates the tag and commit, then builds DMGs and update archives for both Mac architectures, Windows x64 NSIS and Linux x64 DEB and RPM packages. The publishing job signs and verifies five update packages, generates `SHA256SUMS` and `latest.json`, then checks the nine uploaded assets against their digests before publishing the draft. Existing releases and drafts are never overwritten. macOS builds use ad hoc code signing and do not include Apple notarization.
 
 ## Compatibility and Limits
 

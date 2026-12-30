@@ -7,16 +7,67 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.3.0)'
+        description: 'Release tag to build and publish (e.g. v0.3.1)'
         required: true
         type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
+  resolve:
+    name: Resolve trusted release tag
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - name: Check out default branch and tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release reference
+        id: release
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            test "$EVENT_REF" = "refs/heads/$DEFAULT_BRANCH"
+            tag="$INPUT_TAG"
+          else
+            tag="${EVENT_REF#refs/tags/}"
+            test "$EVENT_REF" = "refs/tags/$tag"
+          fi
+          if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Expected release tag vMAJOR.MINOR.PATCH' >&2
+            exit 1
+          fi
+          commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+          git merge-base --is-ancestor "$commit" "refs/remotes/origin/$DEFAULT_BRANCH"
+          if [[ "$EVENT_NAME" == push ]]; then
+            test "$commit" = "$(git rev-parse --verify "$EVENT_SHA^{commit}")"
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.platform }}
+    needs: resolve
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -42,6 +93,8 @@ jobs:
     env:
       CARGO_NET_RETRY: 5
       CARGO_INCREMENTAL: 0
+      TAG: ${{ needs.resolve.outputs.tag }}
+      VERSION: ${{ needs.resolve.outputs.version }}
     defaults:
       run:
         shell: bash
@@ -49,7 +102,7 @@ jobs:
       - name: Check out release source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.resolve.outputs.commit }}
           persist-credentials: false
 
       - name: Set up Bun
@@ -59,18 +112,8 @@ jobs:
 
       - name: Verify tag, version, and Rust toolchain
         env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
           EXPECTED_HOST: ${{ matrix.expected_host }}
         run: |
-          TAG="${INPUT_TAG:-$REF_NAME}"
-          case "$TAG" in
-            v[0-9]*.[0-9]*.[0-9]*) VERSION="${TAG#v}" ;;
-            *) echo "Expected release tag like v0.3.0, got: $TAG" >&2; exit 1 ;;
-          esac
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-
           VERSION="$VERSION" bun -e '
             const fs = require("fs");
             const expected = process.env.VERSION;
@@ -139,6 +182,13 @@ jobs:
           test "$(lipo -archs mac-stage/SmartReader.app/Contents/MacOS/smartreader)" = "$expected_arch"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' mac-stage/SmartReader.app/Contents/Info.plist)" = com.smartreader.app
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' mac-stage/SmartReader.app/Contents/Info.plist)" = "$VERSION"
+          updater_path="release-assets/SmartReader_${TAG}_${dmg_suffix}.app.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "$updater_path" -C mac-stage SmartReader.app
+          tar -tzf "$updater_path" | awk '
+            /^SmartReader\.app\/?$/ { root = 1 }
+            !/^SmartReader\.app(\/|$)/ || /(^|\/)\._/ || /(^|\/)\.\.($|\/)/ { exit 1 }
+            END { if (!root) exit 1 }
+          '
           ln -s /Applications mac-stage/Applications
           dmg_path="release-assets/SmartReader_${TAG}_${dmg_suffix}.dmg"
           hdiutil create -volname "SmartReader ${VERSION}" -srcfolder mac-stage -format UDZO "$dmg_path"
@@ -171,8 +221,10 @@ jobs:
           bunx --no-install tauri build --ci --bundles deb,rpm -- --locked
           debs=(src-tauri/target/release/bundle/deb/*.deb)
           rpms=(src-tauri/target/release/bundle/rpm/*.rpm)
-          test "${#debs[@]}" -eq 1 && test -f "${debs[0]}"
-          test "${#rpms[@]}" -eq 1 && test -f "${rpms[0]}"
+          test "${#debs[@]}" -eq 1
+          test -f "${debs[0]}"
+          test "${#rpms[@]}" -eq 1
+          test -f "${rpms[0]}"
           test "$(dpkg-deb -f "${debs[0]}" Architecture)" = amd64
           test "$(dpkg-deb -f "${debs[0]}" Version)" = "$VERSION"
           test "$(rpm -qp --qf '%{ARCH}' "${rpms[0]}")" = x86_64
@@ -217,61 +269,71 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 40
+    concurrency:
+      group: publish-smartreader-release
+      cancel-in-progress: false
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.resolve.outputs.commit }}
     steps:
+      - name: Check out verified release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+
+      - name: Install locked frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Test release manifest validation
+        run: bun scripts/release/verify-manifest.mjs
+
       - name: Download build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           path: artifacts
-          pattern: smartreader-*
+          pattern: smartreader-${{ env.TAG }}-*
           merge-multiple: true
 
-      - name: Verify release assets and generate SHA256SUMS
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          TAG="${INPUT_TAG:-$REF_NAME}"
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
+      - name: Verify and collect build assets
+        run: bun scripts/release/collect-assets.mjs "$TAG" artifacts publish-assets
 
-          mkdir -p publish-assets
-          expected_files=(
-            "SmartReader_${TAG}_aarch64.dmg"
+      - name: Sign updater packages
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo 'Updater signing secret is missing' >&2; exit 1; }
+          updater_packages=(
+            "SmartReader_${TAG}_aarch64.app.tar.gz"
+            "SmartReader_${TAG}_x86_64.app.tar.gz"
+            "SmartReader_${TAG}_windows_x64-setup.exe"
             "SmartReader_${TAG}_linux_amd64.deb"
             "SmartReader_${TAG}_linux_x86_64.rpm"
-            "SmartReader_${TAG}_windows_x64-setup.exe"
-            "SmartReader_${TAG}_x86_64.dmg"
           )
-
-          for name in "${expected_files[@]}"; do
-            test -s "artifacts/$name"
-            cp "artifacts/$name" "publish-assets/$name"
+          for name in "${updater_packages[@]}"; do
+            if ! bunx --no-install tauri signer sign --app-version "$VERSION" "publish-assets/$name" >/dev/null 2>&1; then
+              echo "Updater signing failed for $name" >&2
+              exit 1
+            fi
           done
 
-          cat artifacts/SHA256SUMS.* | LC_ALL=C sort > publish-assets/SHA256SUMS
-          test "$(wc -l < publish-assets/SHA256SUMS | tr -d ' ')" -eq "${#expected_files[@]}"
-          (
-            cd publish-assets
-            sha256sum -c SHA256SUMS
-          )
-          cat publish-assets/SHA256SUMS
+      - name: Verify updater signatures and generate latest.json
+        run: bun scripts/release/prepare-manifest.mjs "$TAG" publish-assets
 
-      - name: Create or update GitHub Release
+      - name: Upload and publish verified GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: |
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" publish-assets/* --clobber --repo "$REPO"
-          else
-            gh release create "$TAG" publish-assets/* \
-              --repo "$REPO" \
-              --verify-tag \
-              --title "SmartReader $TAG" \
-              --generate-notes \
-              --latest
-          fi
+        run: bash scripts/release/publish-release.sh "$TAG" "$RELEASE_COMMIT" publish-assets

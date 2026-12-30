@@ -370,13 +370,17 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 bunx tauri build --target universal-apple-darwin --bundles dmg
 ```
 
+### 应用内更新
+
+从 0.3.1 起，在首页底栏或「设置 → 版本信息」点击「检查更新」，即可查看 [GitHub Releases](https://github.com/AllenDEricDAlexander/SmartReader/releases/latest) 上的最新稳定版、更新说明和安装包大小。应用启动时不会自动查询更新。使用 0.3.0 及更早公开版本的用户需要先手动安装一次新版。macOS 用户请选择对应芯片的 DMG，将 SmartReader 放入「应用程序」后再运行。
+
+点击「下载更新」后可以查看进度或取消。应用核对包大小、SHA-256、签名、版本和目标平台后才允许「安装并重启」。选择「稍后安装」会在本次运行期间保留已验证的安装包，退出后需重新下载。安装前会保存书稿、阅读进度和会话。如有未保存的编辑或写入失败，请按提示处理后重试。网络或权限问题也可通过「GitHub 发布页」手动下载安装。
+
 ### 多平台自动化发布流水线
 
-向仓库推送语义化版本标签 `vMAJOR.MINOR.PATCH`（例如 `v0.3.0`）会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：
+维护者将与应用公钥配对的专用签名私钥配置为仓库 Actions Secret `TAURI_SIGNING_PRIVATE_KEY`，并在仓库外安全备份。不要在版本库中保存私钥。每次发布前同步 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 中的应用版本，更新 [RELEASE_NOTES.md](RELEASE_NOTES.md)，执行 `bun scripts/release/verify-manifest.mjs`，将提交推送到默认分支后再推送对应的 `vMAJOR.MINOR.PATCH` 标签。
 
-1. 校验 `package.json`、`src-tauri/tauri.conf.json` 与 `src-tauri/Cargo.toml` 三处版本号完全一致；
-2. 并行构建并校验 `macos-arm64`（`.dmg`）、`macos-intel`（`.dmg`）、`windows-x64`（`-setup.exe`）与 `linux-x64`（`.deb` / `.rpm`）安装包；
-3. 汇总生成 `SHA256SUMS` 并自动发布至 GitHub Releases。
+[发布工作流](.github/workflows/release.yml) 校验标签和提交，构建 macOS 双架构 DMG 及应用内更新包、Windows x64 NSIS、Linux x64 DEB 和 RPM。发布任务单独对五个更新包签名并验签，生成 `SHA256SUMS` 和 `latest.json`。全部九个文件上传到草稿并通过远端摘要校验后才发布。工作流不会覆盖已存在的发布或草稿。macOS 构建采用临时签名，更新包签名与 Apple 公证是两个独立步骤。
 
 ## 兼容性与限制
 
